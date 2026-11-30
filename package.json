@@ -53,17 +53,20 @@
     "example:sheet-editor": "vite dev examples/sheet-editor",
     "example:website": "npm run build:website-playground && npm run dev -w gea-website",
     "vendor:e2e-babel": "node scripts/fetch-e2e-babel-vendor.mjs",
-    "test:e2e": "node tests/e2e/run-e2e.mjs"
+    "test:e2e": "node tests/e2e/run-e2e.mjs",
+    "prepare": "husky"
   },
   "devDependencies": {
     "@changesets/changelog-github": "^0.6.0",
     "@changesets/cli": "^2.30.0",
     "@eslint/js": "^10.0.1",
+    "@gglint/cli": "^0.6.0",
     "@playwright/test": "^1.58.2",
     "eslint": "^10.0.3",
     "eslint-config-prettier": "^10.1.8",
     "eslint-plugin-prettier": "^5.5.5",
     "globals": "^17.4.0",
+    "husky": "9.1.7",
     "prettier": "^3.8.1",
     "typescript-eslint": "^8.57.0",
     "vitepress": "^1.6.4",
