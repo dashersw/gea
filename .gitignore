@@ -15,3 +15,4 @@ website/docs
 .worktrees
 .claude/worktrees
 .playwright-mcp
+.claude/settings.local.json
