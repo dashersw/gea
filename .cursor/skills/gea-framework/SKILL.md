@@ -362,7 +362,7 @@ Gea JSX differs from React JSX in several ways:
 | Lists with keys    | `{arr.map(item => <Item key={item.id} />)}` | Same                                            |
 | Dynamic classes    | ``class={`btn ${active ? 'on' : ''}`}``     | Same (with `className`)                         |
 
-Both native-style (`click`, `change`) and React-style (`onClick`, `onChange`) event attribute names are supported for standard lowercase DOM events. Native-style is preferred by convention — and required for camelCase custom events, because the compiler lowercases the name after `on`.
+Both native-style (`click`, `change`) and React-style (`onClick`, `onChange`) event attribute names are supported for standard lowercase DOM events. Native-style is preferred by convention — and required for recognized camelCase events (such as `@geajs/mobile` gestures), because the compiler lowercases the name after `on`. Arbitrary custom event names not recognized by the compiler are treated as HTML attributes and need an explicit event listener instead.
 
 Supported event attributes include mouse, keyboard, form, drag, touch, pointer, wheel, scroll, animation, and transition events: `click`, `dblclick`, `input`, `change`, `submit`, `keydown`, `keyup`, `blur`, `focus`, `pointerdown`, `pointerup`, `pointermove`, `touchstart`, `touchmove`, `touchend`, `wheel`, `scroll`, `dragstart`, `dragend`, `dragover`, `dragleave`, `drop`, `animationstart`, `animationend`, `transitionstart`, `transitionend`, and related variants.
 
