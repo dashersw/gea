@@ -362,7 +362,7 @@ Gea JSX differs from React JSX in several ways:
 | Lists with keys    | `{arr.map(item => <Item key={item.id} />)}` | Same                                            |
 | Dynamic classes    | ``class={`btn ${active ? 'on' : ''}`}``     | Same (with `className`)                         |
 
-Both native-style (`click`, `change`) and React-style (`onClick`, `onChange`) event attribute names are supported for standard lowercase DOM events. Native-style is preferred by convention — and required for recognized camelCase events (such as `@geajs/mobile` gestures), because the compiler lowercases the name after `on`. Arbitrary custom event names not recognized by the compiler are treated as HTML attributes and need an explicit event listener instead.
+Both native-style (`click`, `change`) and React-style (`onClick`, `onChange`) event attribute names are supported for standard lowercase DOM events. Native-style is preferred by convention — and required for recognized camelCase events (such as `@geajs/mobile` gestures), because the compiler lowercases the name after `on`. For custom events outside the built-in list, lowercase names can use `on*` (e.g. `onFoo` for `foo`), while unrecognized bare names are treated as HTML attributes and arbitrary camelCase custom events need an explicit event listener.
 
 Supported event attributes include mouse, keyboard, form, drag, touch, pointer, wheel, scroll, animation, and transition events: `click`, `dblclick`, `input`, `change`, `submit`, `keydown`, `keyup`, `blur`, `focus`, `pointerdown`, `pointerup`, `pointermove`, `touchstart`, `touchmove`, `touchend`, `wheel`, `scroll`, `dragstart`, `dragend`, `dragover`, `dragleave`, `drop`, `animationstart`, `animationend`, `transitionstart`, `transitionend`, and related variants.
 
@@ -423,7 +423,7 @@ The Gea compiler throws clear errors for JSX patterns it cannot compile. These a
 | `@dec template() { ... }` | Decorators on `template()` are not supported | Decorate another method instead |
 | `<ns:Tag />` | Namespaced JSX tags are not supported | Use the tag without the namespace |
 | `<Obj.Comp />` | Member-expression JSX tags are not supported | Import or bind the component to a plain identifier (`<Comp />`) |
-| `let x = 0; x++` in `template()` or a function component | Reassigning locals inside `template()` or a function component is not supported | Store mutable state on a class field (`this.x`) or in a `Store` |
+| `let x = 0; x++` directly before `return` in `template()` or a function component | Reassigning top-level locals inside `template()` or a function component is not supported | Store mutable state on a class field (`this.x`) or in a `Store` |
 | `function Foo([a])` | Non-identifier/object props parameter in function component | Name the parameter (`props`) or destructure an object (`{ label }`) |
 
 Spreading onto a component tag (`<Comp {...props} />`) is not supported yet, and it raises no error: the compiler drops the spread, so the component receives none of those props ([#198](https://github.com/dashersw/gea/issues/198)). Pass the props individually.
