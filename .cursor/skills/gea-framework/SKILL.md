@@ -330,7 +330,7 @@ Use `matchRoute` for manual route matching:
 import { matchRoute } from '@geajs/core'
 
 const result = matchRoute('/users/:id', '/users/42')
-// { path: '/users/42', pattern: '/users/:id', params: { id: '42' } }
+// { pattern: '/users/:id', params: { id: '42' } }
 ```
 
 ### RouterView
@@ -362,11 +362,11 @@ Gea JSX differs from React JSX in several ways:
 | Lists with keys    | `{arr.map(item => <Item key={item.id} />)}` | Same                                            |
 | Dynamic classes    | ``class={`btn ${active ? 'on' : ''}`}``     | Same (with `className`)                         |
 
-Both native-style (`click`, `change`) and React-style (`onClick`, `onChange`) event attribute names are supported. Native-style is preferred by convention.
+Both native-style (`click`, `change`) and React-style (`onClick`, `onChange`) event attribute names are supported for standard lowercase DOM events. Native-style is preferred by convention — and required for camelCase custom events, because the compiler lowercases the name after `on`.
 
 Supported event attributes include mouse, keyboard, form, drag, touch, pointer, wheel, scroll, animation, and transition events: `click`, `dblclick`, `input`, `change`, `submit`, `keydown`, `keyup`, `blur`, `focus`, `pointerdown`, `pointerup`, `pointermove`, `touchstart`, `touchmove`, `touchend`, `wheel`, `scroll`, `dragstart`, `dragend`, `dragover`, `dragleave`, `drop`, `animationstart`, `animationend`, `transitionstart`, `transitionend`, and related variants.
 
-With `@geajs/mobile`: `tap`, `longTap`, `swipeRight`, `swipeUp`, `swipeLeft`, `swipeDown`.
+With `@geajs/mobile` (use native-style names, e.g. `longTap={fn}`, not `onLongTap={fn}`): `tap`, `longTap`, `swipeRight`, `swipeUp`, `swipeLeft`, `swipeDown`.
 
 ### Style Objects
 
@@ -420,10 +420,11 @@ The Gea compiler throws clear errors for JSX patterns it cannot compile. These a
 
 | Pattern | Error | Fix |
 | --- | --- | --- |
-| `<{DynamicTag} />` | Dynamic component tags not supported | Use conditional rendering (`{isA ? <A /> : <B />}`) |
-| `{() => <div />}` | Function-as-child not supported | Use render props with named attributes instead |
-| `export function Foo() { return <div /> }` | Named JSX component exports not supported | Use `export default function` |
-| `<>{items.map(...)}</>` | Fragments as `.map()` item roots not supported | Wrap each item in a single root element |
+| `@dec template() { ... }` | Decorators on `template()` are not supported | Decorate another method instead |
+| `<ns:Tag />` | Namespaced JSX tags are not supported | Use the tag without the namespace |
+| `<Obj.Comp />` | Member-expression JSX tags are not supported | Import or bind the component to a plain identifier (`<Comp />`) |
+| `let x = 0; x++` in `template()` or a function component | Reassigning locals inside `template()` or a function component is not supported | Store mutable state on a class field (`this.x`) or in a `Store` |
+| `function Foo([a])` | Non-identifier/object props parameter in function component | Name the parameter (`props`) or destructure an object (`{ label }`) |
 
 Spreading onto a component tag (`<Comp {...props} />`) is not supported yet, and it raises no error: the compiler drops the spread, so the component receives none of those props ([#198](https://github.com/dashersw/gea/issues/198)). Pass the props individually.
 
