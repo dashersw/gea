@@ -27,6 +27,7 @@ export interface RelationalClassMatch {
   itemKeyProp: string
   /** CSS class to toggle (non-empty string literal). */
   cls: string
+  useByKey?: boolean
 }
 
 /**
@@ -37,8 +38,7 @@ export interface RelationalClassMatch {
  * Only the ROOT element's class attribute is considered — the per-row
  * `relationalClass` setup registers `root` (the cloned DOM root of the
  * createItem body), so nested elements wouldn't match. Also, applying the
- * optimization to nested elements would require extra ref captures; the
- * benchmark-shaped layouts only need the root case.
+ * optimization to nested elements would require extra ref captures.
  */
 export function detectAndStripRelationalClass(jsxEl: any, itemName: string, ctx: EmitContext): RelationalClassMatch[] {
   const open = jsxEl.openingElement
@@ -173,7 +173,7 @@ export function injectRelationalClassIntoCreateItem(
     const mapId = t.identifier('__rowEls_' + m.id)
     // __rowEls_N[item.Y] = root  (skipped when useByKey: relational class
     // looks up via keyedList's byKey Map — no per-row stash needed).
-    if (!(m as any).useByKey) {
+    if (!m.useByKey) {
       const keyReadForReg = t.memberExpression(itemId, t.identifier(m.itemKeyProp))
       perRow.push(
         t.expressionStatement(
@@ -205,7 +205,7 @@ export function injectRelationalClassIntoCreateItem(
     // NOTE: the `delete __rowEls_N[item.Y]` cleanup is hoisted from per-row
     // `d.add(...)` into the keyed-list's `onRemove` config. Keeping it out
     // of the row's disposer lets the `noRowDisposer` flag kick in on
-    // benchmark-style rows with no other cleanup work, eliminating a full
+    // rows with no other cleanup work, eliminating a full
     // Disposer + fns[] + child-bridge-closure allocation per row.
   }
   block.body.splice(insertAt, 0, ...perRow)
@@ -219,13 +219,14 @@ export function emitRelationalClassSetup(
   options: { inlineDirectProp?: boolean } = {},
 ): void {
   const helperName = m.storePath.length === 1 ? 'relationalClassProp' : 'relationalClass'
-  ctx.importsNeeded.add(helperName)
+  const direct = options.inlineDirectProp && m.useByKey && helperName === 'relationalClassProp'
+  if (!direct) ctx.importsNeeded.add(helperName)
   const pathOrPropArg =
     helperName === 'relationalClassProp'
       ? t.stringLiteral(m.storePath[0])
       : t.arrayExpression(m.storePath.map((p) => t.stringLiteral(p)))
 
-  if ((m as any).useByKey) {
+  if (m.useByKey) {
     // byKey-reuse path: declare a `let __byKey_<id>` placeholder. The
     // enclosing keyedList call will set it via `onByKeyCreated`. Pass a
     // lookup function `(k) => __byKey_<id>.get(String(k))?.element` to
@@ -233,8 +234,7 @@ export function emitRelationalClassSetup(
     // onRemove cleanup. Saves per-row create + per-row clear overhead.
     const byKeyId = t.identifier('__byKey_' + m.id)
     stmts.push(t.variableDeclaration('let', [t.variableDeclarator(byKeyId, t.nullLiteral())]))
-    if (options.inlineDirectProp && helperName === 'relationalClassProp') {
-      ctx.importsNeeded.delete(helperName)
+    if (direct) {
       emitDirectByKeyRelationalClassProp(m, byKeyId, stmts, ctx)
       return
     }
@@ -369,9 +369,18 @@ function emitDirectByKeyRelationalClassProp(
       ),
     ]),
     t.expressionStatement(
-      t.callExpression(t.memberExpression(t.cloneNode(m.storeRoot), t.identifier('GEA_OBSERVE_DIRECT'), true), [
-        t.stringLiteral(m.storePath[0]),
-        t.cloneNode(updateId),
+      t.callExpression(t.memberExpression(t.identifier(ctx.names.disposer), t.identifier('add')), [
+        t.callExpression(
+          t.memberExpression(
+            t.logicalExpression(
+              '||',
+              t.memberExpression(t.cloneNode(m.storeRoot), t.identifier('GEA_OBSERVE_DIRECT'), true),
+              t.memberExpression(t.cloneNode(m.storeRoot), t.identifier('observe')),
+            ),
+            t.identifier('call'),
+          ),
+          [t.cloneNode(m.storeRoot), t.stringLiteral(m.storePath[0]), t.cloneNode(updateId)],
+        ),
       ]),
     ),
   )

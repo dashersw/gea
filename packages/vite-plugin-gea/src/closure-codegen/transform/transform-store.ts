@@ -81,7 +81,7 @@ export function transformCompiledStoreModule(
   }
 
   if (classDecls.length === 1) {
-    const leanResult = transformLeanDataSelectedStore(ast, classDecls[0], imported, moduleId, constants)
+    const leanResult = transformLeanListStore(ast, classDecls[0], imported, moduleId, constants)
     if (leanResult) return { ...leanResult, irs: leanResult.ir ? [leanResult.ir] : undefined }
   }
 
@@ -115,29 +115,27 @@ export function transformCompiledStoreModule(
   }
 }
 
-const LEAN_DATA_SELECTED_STORE_SOURCE = `
+const LEAN_LIST_STORE_SOURCE = `
 const __rowProxy = new WeakMap();
 let __data = __DATA_INIT__;
 let __dataProxy = null;
-let __selected = __SELECTED_INIT__;
+let __scalar = __VALUE_INIT__;
 const __obs = new Map();
 const __direct = new Set();
 let __pending = new Map();
-let __scheduled = false;
-let __ready = false;
 const __raw = (v) => v && v[GEA_PROXY_RAW] || v;
 const __flush = () => {
-  __scheduled = false;
-  if (__pending.size === 0) return;
   const pending = __pending;
   __pending = new Map();
   for (const [prop, changes] of pending) {
     const bucket = __obs.get(prop);
     if (bucket) for (const h of bucket) h(__store[prop], changes);
   }
+  if (__obs.has("")) for (const h of __obs.get("")) h(__store, [...pending.values()].flat());
 };
 const __queue = (prop, rec) => {
-  if (!__ready || !__obs.has(prop)) return;
+  if (!__obs.has(prop) && !__obs.has("")) return;
+  if (!__pending.size) queueMicrotask(__flush);
   rec.prop = prop;
   rec.pathParts = [prop];
   rec.type ??= "update";
@@ -145,10 +143,6 @@ const __queue = (prop, rec) => {
   const arr = __pending.get(prop);
   if (arr) arr.push(rec);
   else __pending.set(prop, [rec]);
-  if (!__scheduled) {
-    __scheduled = true;
-    queueMicrotask(__flush);
-  }
 };
 const __wrapRow = (row) => {
   let proxy = __rowProxy.get(row);
@@ -164,7 +158,7 @@ const __wrapRow = (row) => {
       if (old === value) return true;
       obj[prop] = value;
       obj[GEA_DIRTY] = true;
-      __queue("data", { row: obj, field: prop, previousValue: old, newValue: value });
+      __queue(__LIST_PROP__, { row: obj, field: prop, previousValue: old, newValue: value });
       return true;
     }
   });
@@ -176,17 +170,15 @@ const __wrapData = (arr) => __dataProxy || (__dataProxy = new Proxy(arr, {
     if (prop === GEA_PROXY_RAW) return obj;
     if (prop === "push") return (...items) => {
       const start = obj.length;
-      const result = Array.prototype.push.apply(obj, items.map(__raw));
-      if (obj.length > start) __queue("data", { type: "append", start, count: obj.length - start });
+      const result = obj.push(...items.map(__raw));
+      if (obj.length > start) __queue(__LIST_PROP__, { type: "append", start, count: obj.length - start });
       return result;
     };
     if (prop === "splice") return (...args) => {
-      const before = obj.length;
-      const start = args[0] | 0;
-      const result = Array.prototype.splice.apply(obj, args.length > 2 ? [args[0], args[1], ...args.slice(2).map(__raw)] : args);
-      const after = obj.length;
-      if (after < before) __queue("data", { type: "remove", start, count: before - after });
-      else __queue("data", { type: "reorder" });
+      const start = args[0];
+      const result = obj.splice(...args.map(__raw));
+      if (args.length <= 2 && Number.isInteger(start) && start >= 0) __queue(__LIST_PROP__, { type: "remove", start, count: result.length });
+      else __queue(__LIST_PROP__, { type: "reorder" });
       return result;
     };
     const value = obj[prop];
@@ -197,46 +189,50 @@ const __wrapData = (arr) => __dataProxy || (__dataProxy = new Proxy(arr, {
     const old = obj[prop];
     if (old === value) return true;
     obj[prop] = value;
-    const idx = +prop;
+    const idx = typeof prop === "string" ? +prop : NaN;
     if (idx === (idx | 0)) {
-      __queue("data", { aipu: true, arix: idx, previousValue: old, newValue: value });
+      __queue(__LIST_PROP__, { aipu: true, arix: idx, previousValue: old, newValue: value });
       return true;
     }
-    __queue("data", { previousValue: old, newValue: value });
+    __queue(__LIST_PROP__, { previousValue: old, newValue: value });
     return true;
   }
 }));
 const __store = {
-  get data() {
+  get __LIST_KEY__() {
     return __wrapData(__data);
   },
-  set data(value) {
+  set __LIST_KEY__(value) {
     value = __raw(value);
     const old = __data;
     if (old === value) return;
     __data = value;
     __dataProxy = null;
-    __queue("data", { previousValue: old, newValue: value });
+    __queue(__LIST_PROP__, { previousValue: old, newValue: value });
   },
-  get selected() {
-    return __selected;
+  get __VALUE_KEY__() {
+    return __scalar;
   },
-  set selected(value) {
-    const old = __selected;
+  set __VALUE_KEY__(value) {
+    const old = __scalar;
     if (old === value) return;
-    __selected = value;
+    __scalar = value;
     for (const h of __direct) h(value);
-    __queue("selected", { previousValue: old, newValue: value });
+    __queue(__VALUE_PROP__, { previousValue: old, newValue: value });
   },
   observe(prop, handler) {
-    __ready = true;
+    if (Array.isArray(prop)) {
+      const [key, ...path] = prop;
+      return __store.observe(key, path.length ? (v, changes) => handler(path.reduce((x,k) => x?.[k],v), changes) : handler);
+    }
+    prop ||= "";
     let bucket = __obs.get(prop);
     if (!bucket) __obs.set(prop, bucket = new Set());
     bucket.add(handler);
     return () => bucket.delete(handler);
   },
   [GEA_OBSERVE_DIRECT](prop, handler) {
-    __ready = true;
+    if (prop !== __VALUE_PROP__) return __store.observe(prop, handler);
     __direct.add(handler);
     return () => __direct.delete(handler);
   }
@@ -244,7 +240,7 @@ const __store = {
 export default __store;
 `
 
-function transformLeanDataSelectedStore(
+function transformLeanListStore(
   ast: File,
   classDecl: ClassDeclaration,
   imported: { importDecl: ImportDeclaration; localName: string },
@@ -258,9 +254,10 @@ function transformLeanDataSelectedStore(
   const defaultExportIndex = findDefaultNewStoreExportIndex(ast, classDecl.id.name)
   if (defaultExportIndex < 0) return null
 
-  const fields = collectLeanStoreFields(classDecl)
+  const fields = collectLeanStoreFields(classDecl, ast)
   if (!fields) return null
-  if (!isBenchmarkOperationStoreShape(classDecl)) return null
+  // The inlined helper shares module scope with user code.
+  if (hasListStoreConflict(ast, classDecl, defaultExportIndex)) return null
   const storeIr = buildStoreIr(classDecl, moduleId, 'lean', constants, ast)
 
   const methodProps = buildLeanStoreMethods(classDecl)
@@ -268,13 +265,14 @@ function transformLeanDataSelectedStore(
 
   removeStoreSpecifier(imported.importDecl, imported.localName)
 
-  const helperAst = parse(LEAN_DATA_SELECTED_STORE_SOURCE, {
-    sourceType: 'module',
-    plugins: ['typescript', 'classProperties'],
-  })
+  const helperAst = t.cloneNode(listStoreTemplate, true)
   replaceLeanPlaceholders(helperAst, {
-    __DATA_INIT__: fields.dataInit,
-    __SELECTED_INIT__: fields.selectedInit,
+    __DATA_INIT__: fields.list.value,
+    __VALUE_INIT__: fields.scalar.value,
+    __LIST_KEY__: fields.list.key,
+    __VALUE_KEY__: fields.scalar.key,
+    __LIST_PROP__: t.stringLiteral(fields.list.key.name),
+    __VALUE_PROP__: t.stringLiteral(fields.scalar.key.name),
   })
   appendStoreMethods(helperAst, methodProps)
 
@@ -440,17 +438,6 @@ function literalConstant(name: string, value: Expression): GeaIrConstant | null 
   return null
 }
 
-function isBenchmarkOperationStoreShape(classDecl: ClassDeclaration): boolean {
-  const methods = new Set<string>()
-  for (const member of classDecl.body.body as any[]) {
-    if (!t.isClassMethod(member) || member.static || member.computed || member.kind !== 'method') continue
-    if (!t.isIdentifier(member.key)) return false
-    methods.add(member.key.name)
-  }
-  const expected = ['run', 'runLots', 'add', 'update', 'clear', 'swapRows', 'select', 'remove']
-  return methods.size === expected.length && expected.every((name) => methods.has(name))
-}
-
 function findDefaultNewStoreExportIndex(ast: File, className: string): number {
   return ast.program.body.findIndex((node) => {
     if (!t.isExportDefaultDeclaration(node)) return false
@@ -459,41 +446,132 @@ function findDefaultNewStoreExportIndex(ast: File, className: string): number {
   })
 }
 
-function collectLeanStoreFields(
-  classDecl: ClassDeclaration,
-): { dataInit: Expression; selectedInit: Expression } | null {
-  let dataInit: Expression | null = null
-  let selectedInit: Expression | null = null
-  for (const member of classDecl.body.body as any[]) {
-    if (!t.isClassProperty(member)) continue
-    if (member.static || member.computed || !t.isIdentifier(member.key)) return null
-    if (member.key.name === 'data') {
-      if (!member.value || !t.isArrayExpression(member.value)) return null
-      dataInit = member.value
-    } else if (member.key.name === 'selected') {
-      if (!member.value) return null
-      selectedInit = member.value as Expression
-    } else {
-      return null
-    }
-  }
-  return dataInit && selectedInit ? { dataInit, selectedInit } : null
+// The list proxy tracks one level of row fields. Keep nested or unknown
+// shapes on the recursive store, even when their initial array is empty.
+function isScalarType(type: t.TSType): boolean {
+  return (
+    t.isTSStringKeyword(type) ||
+    t.isTSNumberKeyword(type) ||
+    t.isTSBooleanKeyword(type) ||
+    t.isTSNullKeyword(type) ||
+    t.isTSUndefinedKeyword(type) ||
+    (t.isTSUnionType(type) && type.types.every(isScalarType))
+  )
 }
 
-function buildLeanStoreMethods(classDecl: ClassDeclaration): any[] | null {
-  const props: any[] = []
-  for (const member of classDecl.body.body as any[]) {
+function isFlatRecordArray(type: t.TSType | undefined, ast: File): boolean {
+  let row = t.isTSArrayType(type)
+    ? type.elementType
+    : t.isTSTypeReference(type) && t.isIdentifier(type.typeName, { name: 'Array' })
+      ? type.typeParameters?.params[0]
+      : null
+  if (t.isTSTypeReference(row) && t.isIdentifier(row.typeName)) {
+    const name = row.typeName.name
+    const decl = ast.program.body
+      .map((node) => (t.isExportNamedDeclaration(node) ? node.declaration : node))
+      .find((node) => (t.isTSTypeAliasDeclaration(node) || t.isTSInterfaceDeclaration(node)) && node.id.name === name)
+    if (t.isTSTypeAliasDeclaration(decl)) row = decl.typeAnnotation
+    else if (t.isTSInterfaceDeclaration(decl) && !decl.extends?.length) row = t.tsTypeLiteral(decl.body.body)
+    else return false
+  }
+  return (
+    t.isTSTypeLiteral(row) &&
+    row.members.length > 0 &&
+    row.members.every(
+      (m) => t.isTSPropertySignature(m) && m.typeAnnotation && isScalarType(m.typeAnnotation.typeAnnotation),
+    )
+  )
+}
+
+type ListStoreField = { key: t.Identifier; value: Expression }
+
+function collectLeanStoreFields(classDecl: ClassDeclaration, ast: File) {
+  let list: ListStoreField | undefined
+  let scalar: ListStoreField | undefined
+  for (const member of classDecl.body.body) {
+    if (!t.isClassProperty(member)) continue
+    const { key, value, typeAnnotation } = member
+    if (member.static || member.computed || !t.isIdentifier(key) || !value || key.name === 'observe') return null
+    const type = t.isTSTypeAnnotation(typeAnnotation) ? typeAnnotation.typeAnnotation : undefined
+    if (t.isArrayExpression(value) && !list && !value.elements.length && isFlatRecordArray(type, ast)) {
+      list = { key, value }
+    } else if (
+      !scalar &&
+      (!type || isScalarType(type)) &&
+      (t.isBooleanLiteral(value) ||
+        t.isStringLiteral(value) ||
+        t.isNumericLiteral(value) ||
+        (type && t.isNullLiteral(value)))
+    ) {
+      scalar = { key, value }
+    } else return null
+  }
+  return list && scalar ? { list, scalar } : null
+}
+
+const listStoreTemplate = parse(LEAN_LIST_STORE_SOURCE, { sourceType: 'module' })
+const listHelperNames = new Set([
+  ...listStoreTemplate.program.body.flatMap((node) => Object.keys(t.getOuterBindingIdentifiers(node))),
+  'GEA_PROXY_RAW',
+  'GEA_DIRTY',
+  'GEA_OBSERVE_DIRECT',
+])
+
+function hasListStoreConflict(ast: File, classDecl: ClassDeclaration, defaultExportIndex: number): boolean {
+  const exp = ast.program.body[defaultExportIndex]
+  if (!t.isExportDefaultDeclaration(exp) || !t.isNewExpression(exp.declaration)) return true
+  const callee = exp.declaration.callee
+  let conflict = false
+  t.traverseFast(ast, (node) => {
+    if (!t.isIdentifier(node)) return
+    // Inlining removes the class. References other than its declaration
+    // and the default singleton construction still need a real class.
+    if (node.name === classDecl.id!.name && node !== classDecl.id && node !== callee) conflict = true
+    if (listHelperNames.has(node.name)) conflict = true
+  })
+  return conflict
+}
+
+function buildLeanStoreMethods(classDecl: ClassDeclaration): t.ObjectProperty[] | null {
+  const props: t.ObjectProperty[] = []
+  for (const member of classDecl.body.body) {
     if (!t.isClassMethod(member)) continue
     if (member.static || member.computed || member.kind !== 'method' || !t.isIdentifier(member.key)) return null
-    if (!member.params.every((param) => !t.isTSParameterProperty(param))) return null
-    const body = t.cloneNode(member.body, true)
-    replaceThisExpressions(body, t.identifier('__store'))
-    props.push(t.objectProperty(t.identifier(member.key.name), t.arrowFunctionExpression(member.params, body)))
+    if (member.params.some((param) => t.isTSParameterProperty(param))) return null
+    if (member.generator || member.key.name === 'observe' || member.key.name === '__proto__') return null
+    let unsafe = false
+    t.traverseFast(member, (node) => {
+      if (
+        // Methods become bound arrows. Dynamic this, deleted properties and
+        // unsupported structural changes need the standard class/proxy.
+        (t.isCallExpression(node) &&
+          t.isMemberExpression(node.callee) &&
+          t.isIdentifier(node.callee.property) &&
+          node.callee.property.name !== 'splice' &&
+          UNSUPPORTED_LEAN_ARRAY_MUTATIONS.has(node.callee.property.name)) ||
+        (t.isAssignmentExpression(node) &&
+          t.isMemberExpression(node.left) &&
+          t.isIdentifier(node.left.property, { name: 'length' })) ||
+        t.isSuper(node) ||
+        t.isFunctionExpression(node) ||
+        t.isFunctionDeclaration(node) ||
+        t.isObjectMethod(node) ||
+        t.isClass(node) ||
+        t.isIdentifier(node, { name: 'arguments' }) ||
+        t.isUnaryExpression(node, { operator: 'delete' })
+      )
+        unsafe = true
+    })
+    if (unsafe) return null
+    const method = t.cloneNode(member, true)
+    const fn = t.arrowFunctionExpression(method.params as t.FunctionParameter[], method.body, method.async)
+    replaceThisExpressions(fn, t.identifier('__store'))
+    props.push(t.objectProperty(t.identifier(member.key.name), fn))
   }
   return props
 }
 
-function appendStoreMethods(helperAst: File, methods: any[]): void {
+function appendStoreMethods(helperAst: File, methods: t.ObjectProperty[]): void {
   for (const node of helperAst.program.body) {
     if (!t.isVariableDeclaration(node)) continue
     for (const decl of node.declarations) {

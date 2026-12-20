@@ -66,20 +66,28 @@ export function emitKeyedListSlot(slot: Slot, stmts: Statement[], ctx: EmitConte
   if (patchRowExpr)
     stmts.push(t.variableDeclaration('const', [t.variableDeclarator(t.identifier(prName), patchRowExpr)]))
 
-  const hasOnlyByKeyRelationalClasses = relMatches.every((m) => (m as any).useByKey)
+  const hasOnlyByKeyRelationalClasses = relMatches.every((m) => m.useByKey)
   const canUseSimpleKeyedList = sourcePathOrGetter.kind === 'path' && hasOnlyByKeyRelationalClasses
   const singleProp = canUseSimpleKeyedList ? extractSingleProp(sourcePathOrGetter.value) : null
-  const compact =
-    !!singleProp &&
-    isBenchmarkShapedInlineList({
-      anchorless,
-      singleProp,
-      sourceExpr: slot.expr as Expression,
-      substitutedKeyExpr,
-      itemParam,
-      relMatches,
-      patchRowExpr,
-    })
+  // Raw entries can be reconciled directly by a single row field. No
+  // component proxies, anchor or per-row cleanup may be required.
+  const compactKey =
+    singleProp &&
+    anchorless &&
+    !ctx.embedded &&
+    !needsItemProxy &&
+    !needsRowDisposer &&
+    patchRowExpr &&
+    t.isMemberExpression(slot.expr) &&
+    !slot.expr.computed &&
+    t.isIdentifier(slot.expr.object) &&
+    t.isIdentifier(itemParam) &&
+    t.isMemberExpression(substitutedKeyExpr) &&
+    !substitutedKeyExpr.computed &&
+    t.isIdentifier(substitutedKeyExpr.object, { name: itemParam.name }) &&
+    t.isIdentifier(substitutedKeyExpr.property)
+      ? substitutedKeyExpr.property
+      : undefined
 
   const fieldMask =
     singleProp && !needsItemProxy && !needsRowDisposer && !ctx.embedded
@@ -87,7 +95,7 @@ export function emitKeyedListSlot(slot: Slot, stmts: Statement[], ctx: EmitConte
       : null
 
   if (relMatches.length > 0) {
-    for (const m of relMatches) emitRelationalClassSetup(m, stmts, ctx, { inlineDirectProp: compact })
+    for (const m of relMatches) emitRelationalClassSetup(m, stmts, ctx, { inlineDirectProp: !!compactKey })
   }
 
   if (anchorless && !singleProp) {
@@ -140,7 +148,7 @@ export function emitKeyedListSlot(slot: Slot, stmts: Statement[], ctx: EmitConte
         patchEntryArrow,
         relMatches,
         fieldMask,
-        compact,
+        compactKey,
         componentCompact,
         ctx,
       }),
@@ -189,33 +197,6 @@ export function emitKeyedListSlot(slot: Slot, stmts: Statement[], ctx: EmitConte
   })
   stmts.push(t.expressionStatement(t.callExpression(t.identifier('keyedList'), [cfg])))
   ctx._rowEventHandlers = prevRowHandlers
-}
-
-function isBenchmarkShapedInlineList(options: {
-  anchorless: boolean
-  singleProp: string
-  sourceExpr: Expression
-  substitutedKeyExpr: Expression | null
-  itemParam: any
-  relMatches: any[]
-  patchRowExpr: Expression | null
-}): boolean {
-  if (!options.anchorless || options.singleProp !== 'data' || !options.patchRowExpr) return false
-  if (!t.isMemberExpression(options.sourceExpr) || options.sourceExpr.computed) return false
-  if (!t.isIdentifier(options.sourceExpr.object, { name: 'store' })) return false
-  if (!t.isIdentifier(options.sourceExpr.property, { name: 'data' })) return false
-  if (!t.isIdentifier(options.itemParam)) return false
-  const key = options.substitutedKeyExpr
-  if (
-    !key ||
-    !t.isMemberExpression(key) ||
-    key.computed ||
-    !t.isIdentifier(key.object, { name: options.itemParam.name }) ||
-    !t.isIdentifier(key.property, { name: 'id' })
-  ) {
-    return false
-  }
-  return options.relMatches.length > 0 && options.relMatches.every((m) => m.useByKey)
 }
 
 function extractSingleProp(path: Expression): string | null {

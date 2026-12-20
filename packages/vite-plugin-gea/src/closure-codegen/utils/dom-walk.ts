@@ -36,7 +36,7 @@ export function emitWalkExpr(
   //
   // Why this gate: a prior attempt emitted `.firstChild` / firstElementChild
   // chains unconditionally and caused a saas-dashboard-jsdom OOM. The safe
-  // subset here covers the js-framework-benchmark hot path (row templates
+  // subset here covers row templates (layouts
   // where every descent is through element children) while leaving mixed-
   // child trees (like Tabs' items.map with Node-valued content slots) on
   // the proven childNodes path until the interaction is isolated.
@@ -50,8 +50,8 @@ export function emitWalkExpr(
     for (const i of walk) {
       // `.firstChild` is a direct reference-returning getter; `.childNodes[0]`
       // also works but V8 sometimes materializes the live NodeList object.
-      // Benchmark-shaped templates have many childNodes[0] steps (first child
-      // of td, first child of a, etc.) — ~7 per row × 1k rows on 01/07.
+      // Deeply nested templates have many childNodes[0] steps (first child
+      // of td, first child of a, etc.).
       // Using `firstChild` saves ~50ns per step → ~350μs per 1k rows script.
       if (i === 0) {
         out = t.memberExpression(out, t.identifier('firstChild'))

@@ -118,7 +118,7 @@ function markRelationalClassesUsingByKey(
       t.isIdentifier(itemParam) &&
       substitutedKeyExpr.object.name === itemParam.name
     ) {
-      ;(m as any).useByKey = true
+      m.useByKey = true
     }
   }
 }

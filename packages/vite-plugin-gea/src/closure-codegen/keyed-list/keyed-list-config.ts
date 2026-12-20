@@ -70,8 +70,8 @@ export function buildPropKeyedListConfig(options: KeyedListConfigOptions & { pro
 function addRelationalClassCallbacks(cfgProps: any[], relMatches: RelationalClassMatch[], itemParam: any): void {
   if (relMatches.length === 0 || !t.isIdentifier(itemParam)) return
   const eId = t.identifier('e')
-  const byKeyMatches = relMatches.filter((m) => (m as any).useByKey)
-  const mapMatches = relMatches.filter((m) => !(m as any).useByKey)
+  const byKeyMatches = relMatches.filter((m) => m.useByKey)
+  const mapMatches = relMatches.filter((m) => !m.useByKey)
 
   if (mapMatches.length > 0) {
     const body = mapMatches.map((m) => {

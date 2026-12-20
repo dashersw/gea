@@ -17,7 +17,7 @@ export interface InlinePropKeyedListOptions {
   patchEntryArrow: Expression
   relMatches: RelationalClassMatch[]
   fieldMask?: Expression | null
-  compact?: boolean
+  compactKey?: t.Identifier
   componentCompact?: boolean
   ctx: EmitContext
 }
@@ -327,25 +327,27 @@ const INLINE_PROP_LIST_COMPACT_ANCHORLESS_SOURCE = `{
     __kl_init(arr, changes);
   };
   const __kl_init = (firstArr, firstChanges) => {
-    let __kl_entries = [];
-    const __kl_byKey = new Map();
-    __BYKEY_CREATED__;
+    const __kl_entries = [];
+    let __kl_byKey;
+    const __kl_reset = () => {
+      __kl_byKey = new Map();
+      __BYKEY_CREATED__;
+    };
+    __kl_reset();
     __MASK_LOOKUP__
     const __kl_clean = (item) => {
-      if (item && typeof item === "object") {
-        item[GEA_DIRTY] = false;
-        item[GEA_DIRTY_PROPS]?.clear();
-      }
+      if (typeof item !== "object") return;
+      item[GEA_DIRTY] = false;
+      item[GEA_DIRTY_PROPS]?.clear();
     };
     const __kl_remove = (entry) => {
       __DISPOSE_ENTRY__
       __kl_byKey.delete(entry.key);
       entry.element.remove();
     };
-    const __kl_make = (arr, start, end) => {
-      const raw = __kl_raw(arr);
+    const __kl_make = (raw) => {
       const frag = document.createDocumentFragment();
-      for (let i = start; i < end; i++) {
+      for (let i = __kl_entries.length; i < raw.length; i++) {
         const item = raw[i];
         const entry = __kl_create(item, i);
         __kl_entries.push(entry);
@@ -355,84 +357,74 @@ const INLINE_PROP_LIST_COMPACT_ANCHORLESS_SOURCE = `{
       }
       __kl_container.appendChild(frag);
     };
-    const __kl_replaceAll = (raw, newLen) => {
-      __DISPOSE_ALL__
-      __kl_byKey.clear();
-      const nextEntries = new Array(newLen);
+    const __kl_replaceAll = (raw) => {
+      const newLen = raw.length;
+      const retained = __kl_byKey;
+      __kl_reset();
+      __kl_entries.length = newLen;
       const nextNodes = new Array(newLen);
       for (let i = 0; i < newLen; i++) {
-        const entry = __kl_create(raw[i], i);
-        nextEntries[i] = entry;
+        const item = raw[i];
+        let entry = retained.get(item.__KEY_FIELD__);
+        if (entry) __kl_patch(entry, item, i);
+        else entry = __kl_create(item, i);
+        __kl_clean(item);
+        __kl_entries[i] = entry;
         nextNodes[i] = entry.element;
         __kl_byKey.set(entry.key, entry);
       }
       __kl_container.replaceChildren(...nextNodes);
-      __kl_entries = nextEntries;
     };
     const __kl_real_reconcile = (arr, changes = []) => {
       if (!Array.isArray(arr)) arr = [];
+      const raw = __kl_raw(arr);
+      const same = raw === __kl_prev && __kl_entries.length === raw.length;
+      __kl_prev = raw;
       let structural = false;
       let appended = 0;
-      let aipuOnly = changes.length > 0;
-      if (aipuOnly) {
-        let aipuPatchable = true;
-        for (let i = 0; i < changes.length; i++) {
-          const change = changes[i];
-          appended = change.type === "append" ? appended + change.count : NaN;
-          if (change.aipu) {
-            structural = true;
-            const idx = change.arix;
-            if (aipuOnly && aipuPatchable && (idx < 0 || idx >= __kl_entries.length || (!change.itemDirty && __kl_entries[idx].key !== change.newValue?.id))) aipuPatchable = false;
-          } else {
-            aipuOnly = false;
-            if (change.type && change.type !== "update") structural = true;
-            __PREPARE_MASK__
-          }
-        }
-        if (aipuOnly && aipuPatchable) {
-          const last = changes.length > 1 ? new Map() : null;
-          if (last) for (let i = 0; i < changes.length; i++) last.set(changes[i].arix, i);
-          for (let i = 0; i < changes.length; i++) {
-            const idx = changes[i].arix;
-            if (last && last.get(idx) !== i) continue;
-            const item = changes[i].newValue;
-            __kl_patch(__kl_entries[idx], item, idx);
-            __kl_clean(item);
-          }
-          return;
-        }
+      let indexed = changes.length > 0;
+      for (const change of changes) {
+        appended = change.type === "append" ? appended + change.count : NaN;
+        if (!change.aipu) indexed = false;
+        if (change.aipu || change.type !== "update" || change.field === __KEY_NAME__) structural = true;
+        __PREPARE_MASK__
+      }
+      if (same) {
         const row = changes.length === 1 && changes[0].row;
-        if (row && arr === __kl_prev) {
-          const entry = __kl_byKey.get(row.id);
-          if (entry && entry.item === row) {
+        if (row && !structural) {
+          const entry = __kl_byKey.get(row.__KEY_FIELD__);
+          if (entry?.item === row) {
             __kl_patch(entry, row);
             __kl_clean(row);
             return;
           }
         }
-      }
-      const raw = __kl_raw(arr);
-      if (raw === __kl_raw(__kl_prev) && __kl_entries.length === arr.length) {
-        if (aipuOnly && changes.length === 2) {
+        if (indexed && changes.length === 2) {
           const a = changes[0].arix;
           const b = changes[1].arix;
           const entryA = __kl_entries[a];
           const entryB = __kl_entries[b];
-          if (entryA && entryB && entryA.key === raw[b].id && entryB.key === raw[a].id) {
+          if (a < b && entryA.item === raw[b] && entryB.item === raw[a]) {
             const refB = entryB.element.nextSibling;
             __kl_container.insertBefore(entryB.element, entryA.element);
             __kl_container.insertBefore(entryA.element, refB);
             __kl_entries[a] = entryB;
             __kl_entries[b] = entryA;
-            if (__kl_raw(raw[a]) !== entryB.item) __kl_patch(entryB, raw[a], a);
-            if (__kl_raw(raw[b]) !== entryA.item) __kl_patch(entryA, raw[b], b);
             return;
           }
+        }
+        if (indexed) {
+          for (const {arix: i} of changes) {
+            if (__kl_entries[i].key !== raw[i].__KEY_FIELD__) return __kl_replaceAll(raw);
+            __kl_patch(__kl_entries[i], raw[i], i);
+            __kl_clean(raw[i]);
+          }
+          return;
         }
         if (!structural) {
           for (let i = 0; i < raw.length; i++) {
             const item = raw[i];
-            if (item && typeof item === "object" && item[GEA_DIRTY]) {
+            if (item[GEA_DIRTY]) {
               __STORE_FIELDS__
               __kl_patch(__kl_entries[i], item, i);
               __kl_clean(item);
@@ -442,9 +434,8 @@ const INLINE_PROP_LIST_COMPACT_ANCHORLESS_SOURCE = `{
         }
       }
 
-      if (appended && appended === arr.length - __kl_entries.length) {
-        __kl_make(arr, __kl_entries.length, arr.length);
-        __kl_prev = arr;
+      if (!__kl_entries.length || (appended && appended === arr.length - __kl_entries.length)) {
+        __kl_make(raw);
         return;
       }
 
@@ -454,30 +445,20 @@ const INLINE_PROP_LIST_COMPACT_ANCHORLESS_SOURCE = `{
           __kl_remove(__kl_entries[idx]);
           __kl_entries.splice(idx, 1);
         }
-        __kl_prev = arr;
         return;
       }
 
-      const newLen = arr.length;
-      const oldLen = __kl_entries.length;
-      if (newLen === 0) {
-        if (__kl_container.childNodes.length === oldLen) {
+      if (!raw.length) {
+        if (__kl_container.childNodes.length === __kl_entries.length) {
           __DISPOSE_ALL__
           __kl_container.textContent = "";
-        } else for (let i = oldLen - 1; i >= 0; i--) __kl_remove(__kl_entries[i]);
-        __kl_entries = [];
+        } else for (let i = __kl_entries.length - 1; i >= 0; i--) __kl_remove(__kl_entries[i]);
+        __kl_entries.length = 0;
         __kl_byKey.clear();
-        __kl_prev = arr;
-        return;
-      }
-      if (oldLen === 0) {
-        __kl_make(arr, 0, newLen);
-        __kl_prev = arr;
         return;
       }
 
-      __kl_replaceAll(raw, newLen);
-      __kl_prev = arr;
+      __kl_replaceAll(raw);
     };
 
     __kl_reconcile = __kl_real_reconcile;
@@ -740,7 +721,7 @@ export function buildInlinePropKeyedListBlock(options: InlinePropKeyedListOption
     sourceBlock = INLINE_PROP_LIST_COMPONENT_ID_BLOCK
   } else if (options.componentCompact) {
     sourceBlock = INLINE_PROP_LIST_COMPONENT_BLOCK
-  } else if (options.compact && options.anchorless) {
+  } else if (options.compactKey && options.anchorless) {
     sourceBlock = options.fieldMask ? MASKED_COMPACT_BLOCK : INLINE_PROP_LIST_COMPACT_ANCHORLESS_BLOCK
   } else if (options.anchorless) {
     sourceBlock = options.fieldMask ? MASKED_INLINE_PROP_LIST_ANCHORLESS_BLOCK : INLINE_PROP_LIST_ANCHORLESS_BLOCK
@@ -758,6 +739,9 @@ export function buildInlinePropKeyedListBlock(options: InlinePropKeyedListOption
     __DISPOSER__: t.identifier(options.ctx.names.disposer),
     __PROP__: t.stringLiteral(options.prop),
     __KEY__: options.keyFn,
+    ...(options.compactKey
+      ? { __KEY_FIELD__: options.compactKey, __KEY_NAME__: t.stringLiteral(options.compactKey.name) }
+      : {}),
     __CREATE__: options.createEntryArrow,
     __PATCH__: options.patchEntryArrow,
     ...(options.fieldMask ? { __BIT__: options.fieldMask } : {}),
@@ -768,8 +752,7 @@ export function buildInlinePropKeyedListBlock(options: InlinePropKeyedListOption
   // observer callback's `_value` arg is empty. Re-read the field via
   // `__kl_resolve()` instead. The web reactive store DOES pass the array as
   // `_value`, so on web we keep `_value` — re-resolving + copying it on every
-  // notify is a measured perf regression the js-framework-benchmark suite
-  // guards against. Gated on `ctx.embedded` (set only for the geatsc/IR build)
+  // notify is redundant. Gated on `ctx.embedded` (set only for the geatsc/IR build)
   // so the two targets emit the form each one needs.
   if (options.ctx.embedded) rewriteObserveReconcileForEmbedded(block)
   return block
@@ -815,7 +798,7 @@ function isDirectIdKey(expr: Expression): boolean {
 function replaceByKeyMarker(node: any, relMatches: RelationalClassMatch[]): void {
   const createByKeyAssignments = () =>
     relMatches
-      .filter((m) => (m as any).useByKey)
+      .filter((m) => m.useByKey)
       .map((m) =>
         t.expressionStatement(t.assignmentExpression('=', t.identifier('__byKey_' + m.id), t.identifier('__kl_byKey'))),
       )
