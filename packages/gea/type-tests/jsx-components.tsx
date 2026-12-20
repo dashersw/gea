@@ -48,6 +48,9 @@ class RefHost extends Component {
     // @ts-expect-error an input ref cannot target a textarea field.
     const wrongInput = <input ref={this.textareaEl} />
 
+    // @ts-expect-error Gea refs are assignment targets, not React callback refs.
+    const callbackRef = <input ref={(element) => { this.inputEl = element }} />
+
     return document.createDocumentFragment()
   }
 }
