@@ -167,7 +167,8 @@ jobs:
   e2e-tests:
     needs: [discover, build]
     if: "!cancelled() && needs.build.result == 'success'"
-    runs-on: ubuntu-latest
+    # Playwright 1.59.1 has Chromium builds for Ubuntu 24.04, but not 26.04.
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
