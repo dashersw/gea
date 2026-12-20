@@ -1,5 +1,11 @@
 # @geajs/vite-plugin
 
+## 1.5.2
+
+### Patch Changes
+
+- Generate smaller update code for keyed lists with known fields. Avoid name collisions between generated bindings and user parameters, and fix compiler TypeScript errors.
+
 ## 1.5.0
 
 ### Minor Changes

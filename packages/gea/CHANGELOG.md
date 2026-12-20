@@ -1,5 +1,11 @@
 # @geajs/core
 
+## 1.5.2
+
+### Patch Changes
+
+- Reduce the work needed to update keyed rows by tracking which fields changed. Keep row updates targeted correctly when conditional children appear or disappear.
+
 ## 1.5.1
 
 ### Patch Changes
