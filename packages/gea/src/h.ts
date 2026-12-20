@@ -11,20 +11,26 @@ import { styleProp, styleValue } from './runtime/style-value'
 
 const GEA_FRAGMENT_HTML_PREFIX = '<!--gea-fragment-->'
 const fragmentHtmlValues = new Set<string>()
+const generatedHtmlValues = new Set<string>()
 
 export function createFragmentHTML(html: string): string {
   const value = GEA_FRAGMENT_HTML_PREFIX + html
   fragmentHtmlValues.add(value)
-  // Bound retained serialization metadata in long-lived runtime-only apps.
-  if (fragmentHtmlValues.size > 1024) {
-    const oldest = fragmentHtmlValues.values().next().value
-    if (oldest !== undefined) fragmentHtmlValues.delete(oldest)
-  }
   return value
 }
 
 export function isFragmentHTML(value: string): boolean {
   return fragmentHtmlValues.has(value)
+}
+
+/** Marks HTML emitted by Gea's own runtime JSX factory for safe composition. */
+export function markGeneratedHTML(html: string): string {
+  generatedHtmlValues.add(html)
+  return markGeneratedHTML(html)
+}
+
+export function isGeneratedHTML(value: string): boolean {
+  return generatedHtmlValues.has(value)
 }
 
 type Props = Record<string, any> | null
@@ -57,7 +63,7 @@ export function h(tag: any, props: Props, ...rest: any[]): string {
   // Component class: instantiate and stringify via toString (returns HTML).
   if (typeof tag === 'function') {
     const inst = new tag(props || {})
-    return String(inst)
+    return markGeneratedHTML(String(inst))
   }
   let html = '<' + tag
   if (props) {
@@ -87,7 +93,7 @@ export function h(tag: any, props: Props, ...rest: any[]): string {
       }
     }
   }
-  if (_VOID_ELS.has(tag)) return html + ' />'
+  if (_VOID_ELS.has(tag)) return markGeneratedHTML(html + ' />')
   html += '>'
   for (const c of children) {
     if (c == null || c === false || c === true) continue
