@@ -26,7 +26,7 @@ export function isFragmentHTML(value: string): boolean {
 /** Marks HTML emitted by Gea's own runtime JSX factory for safe composition. */
 export function markGeneratedHTML(html: string): string {
   generatedHtmlValues.add(html)
-  return markGeneratedHTML(html)
+  return html
 }
 
 export function isGeneratedHTML(value: string): boolean {
@@ -107,5 +107,5 @@ export function h(tag: any, props: Props, ...rest: any[]): string {
     else html += String(c)
   }
   html += `</${tag}>`
-  return html
+  return markGeneratedHTML(html)
 }
