@@ -12,6 +12,6 @@
     "skipLibCheck": true,
     "jsx": "preserve"
   },
-  "include": ["src/**/*.ts", "src/**/*.tsx", "src/**/*.d.ts"],
+  "include": ["src/**/*.ts", "src/**/*.tsx", "src/**/*.d.ts", "type-tests/**/*.tsx"],
   "exclude": ["dist", "node_modules"]
 }
