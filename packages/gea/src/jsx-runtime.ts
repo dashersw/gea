@@ -1,7 +1,9 @@
 import type { JSX as ReactJSX, Ref } from 'react'
 import { h } from './h'
-import type { ComponentCtor, ComponentInstance } from './runtime/mount'
+import type { Disposer } from './runtime/disposer'
+import type { ComponentInstance } from './runtime/mount'
 import type { Renderable } from './runtime/renderable'
+import { GEA_SET_PROPS } from './runtime/internal-symbols'
 
 type BivariantHandler<E extends Event> = {
   bivarianceHack(event: E): void
@@ -12,9 +14,8 @@ type GeaEvent<E extends Event, T extends Element> = Omit<E, 'currentTarget'> & {
   readonly currentTarget: T
 }
 
-type GeaInputEvent<T extends Element> = Omit<InputEvent, 'currentTarget' | 'target'> & {
+type GeaInputEvent<T extends Element> = Omit<InputEvent, 'currentTarget'> & {
   readonly currentTarget: T
-  readonly target: T
 }
 
 type GeaEventAttributes<T extends Element> = {
@@ -97,9 +98,29 @@ type GeaIntrinsicElements = {
   [K in keyof ReactJSX.IntrinsicElements]: GeaElementProps<ReactJSX.IntrinsicElements[K]>
 }
 
+// A class tag must expose the prop-installation hook used by mount(). Merely
+// having a structurally compatible ComponentInstance is insufficient: mount()
+// constructs class tags without arguments and only delivers JSX props through
+// GEA_SET_PROPS. Function factories may still return structural instances
+// because they receive the props directly.
+type GeaComponentClass<P> = new () => ComponentInstance<P> & {
+  [GEA_SET_PROPS]: (...args: any[]) => void
+}
+
+type GeaFunctionComponent<P> = (
+  props: P,
+  disposer?: Disposer,
+) => ComponentInstance<P> | Node | string | null | undefined
+
+type GeaLibraryManagedAttributes<P> = P extends unknown
+  ? 'children' extends keyof P
+    ? P
+    : P & { children?: Renderable }
+  : never
+
 export declare namespace JSX {
   export type Element = Node | string
-  export type ElementType = keyof IntrinsicElements | ComponentCtor<any>
+  export type ElementType = keyof IntrinsicElements | GeaComponentClass<any> | GeaFunctionComponent<any>
   export interface ElementClass extends ComponentInstance<any> {}
   export interface ElementAttributesProperty {
     props: {}
@@ -108,11 +129,11 @@ export declare namespace JSX {
     children: {}
   }
   /**
-   * The compiler supplies JSX children independently of the component's
-   * declared props shape. Runtime Component/mount prop protocols always
-   * install an optional `children` thunk when JSX children are present.
+   * JSX children are an independent runtime channel when a component does
+   * not declare children. An explicit children property remains authoritative
+   * (including its optionality and narrower value type).
    */
-  export type LibraryManagedAttributes<C, P> = Omit<P, 'children'> & { children?: Renderable }
+  export type LibraryManagedAttributes<C, P> = GeaLibraryManagedAttributes<P>
   export interface IntrinsicAttributes {
     key?: string | number
   }
@@ -132,7 +153,23 @@ export function jsx(type: any, props: any, key?: string): string {
 
 export const jsxs = jsx
 
-export function Fragment(props: { children?: any }): string {
-  const children = props?.children
-  return Array.isArray(children) ? children.join('') : (children ?? '')
+function escapeFragmentText(value: string): string {
+  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+}
+
+function serializeFragmentChild(child: any): string {
+  if (child == null || typeof child === 'boolean') return ''
+  if (Array.isArray(child)) return child.map(serializeFragmentChild).join('')
+  if (typeof child === 'string' || typeof child === 'number') return String(child)
+  if (typeof child === 'object' && typeof child.nodeType === 'number') {
+    if (typeof child.outerHTML === 'string') return child.outerHTML
+    if (child.nodeType === 3) return escapeFragmentText(child.textContent ?? '')
+    if (child.nodeType === 11) return Array.from(child.childNodes).map(serializeFragmentChild).join('')
+    return ''
+  }
+  return String(child)
+}
+
+export function Fragment(props: { children?: Renderable }): string {
+  return serializeFragmentChild(props?.children)
 }
