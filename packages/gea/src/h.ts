@@ -9,6 +9,8 @@
  */
 import { styleProp, styleValue } from './runtime/style-value'
 
+export const GEA_FRAGMENT_HTML_PREFIX = '<!--gea-fragment-->'
+
 type Props = Record<string, any> | null
 
 const _VOID_ELS = new Set([
@@ -73,7 +75,10 @@ export function h(tag: any, props: Props, ...rest: any[]): string {
   html += '>'
   for (const c of children) {
     if (c == null || c === false || c === true) continue
-    if (typeof c === 'string') html += c.startsWith('<') ? c : _escapeText(c)
+    if (typeof c === 'string') {
+      if (c.startsWith(GEA_FRAGMENT_HTML_PREFIX)) html += c.slice(GEA_FRAGMENT_HTML_PREFIX.length)
+      else html += c.startsWith('<') ? c : _escapeText(c)
+    }
     else if (typeof c === 'number') html += String(c)
     else if (c && typeof (c as any).nodeType === 'number') html += (c as HTMLElement).outerHTML
     else html += String(c)
