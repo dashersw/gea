@@ -4,8 +4,8 @@
 import assert from 'node:assert/strict'
 import { describe, it, beforeEach, afterEach } from 'node:test'
 import { JSDOM } from 'jsdom'
-import { h } from '../src/h'
-import { Fragment } from '../src/jsx-runtime'
+import { GEA_FRAGMENT_HTML_PREFIX, h } from '../src/h'
+import { Fragment, jsx } from '../src/jsx-runtime'
 
 let restore: () => void
 function installDom() {
@@ -139,17 +139,33 @@ describe('runtime-only Fragment', () => {
   afterEach(() => restore())
 
   it('serializes scalar children to strings', () => {
-    assert.equal(Fragment({ children: 'hello' }), 'hello')
-    assert.equal(Fragment({ children: 42 }), '42')
-    assert.equal(Fragment({ children: false }), '')
-    assert.equal(Fragment({ children: true }), '')
-    assert.equal(Fragment({ children: null }), '')
+    assert.equal(Fragment({ children: 'hello' }), `${GEA_FRAGMENT_HTML_PREFIX}hello`)
+    assert.equal(Fragment({ children: 42 }), `${GEA_FRAGMENT_HTML_PREFIX}42`)
+    assert.equal(Fragment({ children: false }), GEA_FRAGMENT_HTML_PREFIX)
+    assert.equal(Fragment({ children: true }), GEA_FRAGMENT_HTML_PREFIX)
+    assert.equal(Fragment({ children: null }), GEA_FRAGMENT_HTML_PREFIX)
   })
 
   it('serializes nested arrays and DOM nodes', () => {
     const element = document.createElement('strong')
     element.textContent = 'bold'
     const text = document.createTextNode('<safe>')
-    assert.equal(Fragment({ children: ['a', [42, element], text, 'z'] }), 'a42<strong>bold</strong>&lt;safe&gt;z')
+    assert.equal(
+      Fragment({ children: ['a', [42, element], text, 'z'] }),
+      `${GEA_FRAGMENT_HTML_PREFIX}a42<strong>bold</strong>&lt;safe&gt;z`,
+    )
   })
+  it('routes JSX Fragments directly and preserves nested markup safely', () => {
+    const strong = document.createElement('strong')
+    strong.textContent = 'bold'
+    const fragment = jsx(Fragment, { children: ['a', strong] })
+    assert.equal(fragment, `${GEA_FRAGMENT_HTML_PREFIX}a<strong>bold</strong>`)
+    assert.equal(jsx('div', { children: fragment }), '<div>a<strong>bold</strong></div>')
+  })
+
+  it('escapes literal text inside Fragments before preserving their HTML', () => {
+    const fragment = jsx(Fragment, { children: '<img src=x onerror=alert(1)>' })
+    assert.equal(jsx('div', { children: fragment }), '<div>&lt;img src=x onerror=alert(1)&gt;</div>')
+  })
+
 })
