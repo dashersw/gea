@@ -5,6 +5,7 @@ import assert from 'node:assert/strict'
 import { describe, it, beforeEach, afterEach } from 'node:test'
 import { JSDOM } from 'jsdom'
 import { h } from '../src/h'
+import { Fragment } from '../src/jsx-runtime'
 
 let restore: () => void
 function installDom() {
@@ -129,5 +130,26 @@ describe('h — component tags', () => {
     }
     const out = h(MyComp, { data: '42' })
     assert.equal(out, '<my-comp data="42" />')
+  })
+})
+
+
+describe('runtime-only Fragment', () => {
+  beforeEach(() => installDom())
+  afterEach(() => restore())
+
+  it('serializes scalar children to strings', () => {
+    assert.equal(Fragment({ children: 'hello' }), 'hello')
+    assert.equal(Fragment({ children: 42 }), '42')
+    assert.equal(Fragment({ children: false }), '')
+    assert.equal(Fragment({ children: true }), '')
+    assert.equal(Fragment({ children: null }), '')
+  })
+
+  it('serializes nested arrays and DOM nodes', () => {
+    const element = document.createElement('strong')
+    element.textContent = 'bold'
+    const text = document.createTextNode('<safe>')
+    assert.equal(Fragment({ children: ['a', [42, element], text, 'z'] }), 'a42<strong>bold</strong>&lt;safe&gt;z')
   })
 })
