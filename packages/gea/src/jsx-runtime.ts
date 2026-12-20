@@ -1,5 +1,5 @@
 import type { JSX as ReactJSX, Ref } from 'react'
-import { h } from './h'
+import { GEA_FRAGMENT_HTML_PREFIX, h } from './h'
 import type { Disposer } from './runtime/disposer'
 import type { ComponentInstance } from './runtime/mount'
 import type { Renderable } from './runtime/renderable'
@@ -11,11 +11,11 @@ type BivariantHandler<E extends Event> = {
 
 type ClassValue = string | number | false | null | undefined | ClassValue[] | Record<string, unknown>
 type GeaEvent<E extends Event, T extends Element> = Omit<E, 'currentTarget'> & {
-  readonly currentTarget: T
+  readonly currentTarget: T | null
 }
 
 type GeaInputEvent<T extends Element> = Omit<InputEvent, 'currentTarget'> & {
-  readonly currentTarget: T
+  readonly currentTarget: T | null
 }
 
 type GeaEventAttributes<T extends Element> = {
@@ -109,7 +109,7 @@ type GeaComponentClass<P> = new () => ComponentInstance<P> & {
 
 type GeaFunctionComponent<P> = (
   props: P,
-  disposer?: Disposer,
+  disposer: Disposer,
 ) => ComponentInstance<P> | Node | string | null | undefined
 
 type GeaLibraryManagedAttributes<P> = P extends unknown
@@ -148,6 +148,7 @@ export function jsx(type: any, props: any, key?: string): string {
   const children = normalized.children
   delete normalized.children
   if (key !== undefined) normalized.key = key
+  if (type === Fragment) return Fragment({ ...normalized, children })
   return Array.isArray(children) ? h(type, normalized, ...children) : h(type, normalized, children)
 }
 
@@ -160,7 +161,10 @@ function escapeFragmentText(value: string): string {
 function serializeFragmentChild(child: any): string {
   if (child == null || typeof child === 'boolean') return ''
   if (Array.isArray(child)) return child.map(serializeFragmentChild).join('')
-  if (typeof child === 'string' || typeof child === 'number') return String(child)
+  if (typeof child === 'string') {
+    return child.startsWith(GEA_FRAGMENT_HTML_PREFIX) ? child : escapeFragmentText(child)
+  }
+  if (typeof child === 'number') return String(child)
   if (typeof child === 'object' && typeof child.nodeType === 'number') {
     if (typeof child.outerHTML === 'string') return child.outerHTML
     if (child.nodeType === 3) return escapeFragmentText(child.textContent ?? '')
@@ -171,5 +175,5 @@ function serializeFragmentChild(child: any): string {
 }
 
 export function Fragment(props: { children?: Renderable }): string {
-  return serializeFragmentChild(props?.children)
+  return GEA_FRAGMENT_HTML_PREFIX + serializeFragmentChild(props?.children)
 }
