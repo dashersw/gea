@@ -173,7 +173,7 @@ function serializeFragmentChild(child: any): string {
     if (typeof child.outerHTML === 'string') {
       // Raw-text elements serialize their text without HTML escaping. Escape
       // the complete subtree before it crosses the string/reparse boundary.
-      const rawTextTags = new Set(['script', 'style', 'textarea', 'title', 'xmp', 'iframe', 'noembed', 'noframes', 'plaintext'])
+      const rawTextTags = new Set(['script', 'style', 'xmp', 'iframe', 'noembed', 'noframes', 'plaintext'])
       const containsRawText = (element: Element): boolean => {
         if (rawTextTags.has(element.tagName.toLowerCase())) return true
         return Array.from(element.children).some(containsRawText)
