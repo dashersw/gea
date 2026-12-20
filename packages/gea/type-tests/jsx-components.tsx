@@ -108,21 +108,27 @@ const booleanFragmentResult: string = Fragment({ children: false })
 const intrinsic = <button
   type="button"
   click={(event) => {
-    const button: HTMLButtonElement = event.currentTarget
-    button.disabled = true
+    if (event.currentTarget) {
+      const button: HTMLButtonElement = event.currentTarget
+      button.disabled = true
+    }
   }}
 >
   Save
 </button>
 const intrinsicForm = <form input={(event) => {
-  const form: HTMLFormElement = event.currentTarget
-  // @ts-expect-error target is not guaranteed to be the form receiving the handler.
-  const originatingForm: HTMLFormElement = event.target
-  void [form, originatingForm]
+  if (event.currentTarget) {
+    const form: HTMLFormElement = event.currentTarget
+    // @ts-expect-error target is not guaranteed to be the form receiving the handler.
+    const originatingForm: HTMLFormElement = event.target
+    void [form, originatingForm]
+  }
 }} />
 const intrinsicTextarea = <textarea input={(event) => {
-  const textarea: HTMLTextAreaElement = event.currentTarget
-  textarea.rows = 3
+  if (event.currentTarget) {
+    const textarea: HTMLTextAreaElement = event.currentTarget
+    textarea.rows = 3
+  }
 }} />
 
 // The compiler assigns the rendered element into the referenced member.
