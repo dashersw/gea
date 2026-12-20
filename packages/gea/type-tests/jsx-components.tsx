@@ -66,6 +66,29 @@ function TypedChildren(props: { children?: string }): Node {
   return document.createTextNode(String(props.children ?? ''))
 }
 
+// JSX-returning functions are valid components even when TypeScript infers Node | string.
+function Forward() {
+  return <div />
+}
+const forward = <Forward />
+
+// Union props retain each discriminated branch and its required fields.
+type ChoiceProps =
+  | { kind: 'text'; text: string }
+  | { kind: 'count'; count: number }
+
+function Choice(_props: ChoiceProps): Node {
+  return document.createTextNode('choice')
+}
+
+const textChoice = <Choice kind="text" text="ok" />
+const countChoice = <Choice kind="count" count={3} />
+
+// @ts-expect-error the selected text branch requires text.
+const missingTextChoice = <Choice kind="text" />
+// @ts-expect-error the selected count branch does not accept text.
+const wrongTextChoice = <Choice kind="count" text="no" />
+
 // Both optimized direct functions and mount-mediated functions are valid tags.
 function DirectLabel(props: { text: string }): Node {
   return document.createTextNode(props.text)
@@ -78,6 +101,8 @@ function InstanceLabel(props: { text: string }, _disposer: Disposer): ComponentI
 // Runtime-only factories serialize to HTML strings.
 const runtimeResult: string = runtimeJsx('div', {})
 const fragmentResult: string = Fragment({ children: 'content' })
+const numericFragmentResult: string = Fragment({ children: 42 })
+const booleanFragmentResult: string = Fragment({ children: false })
 
 // Intrinsic attributes must retain useful DOM/event typing.
 const intrinsic = <button
@@ -89,6 +114,12 @@ const intrinsic = <button
 >
   Save
 </button>
+const intrinsicForm = <form input={(event) => {
+  const form: HTMLFormElement = event.currentTarget
+  // @ts-expect-error target is not guaranteed to be the form receiving the handler.
+  const originatingForm: HTMLFormElement = event.target
+  void [form, originatingForm]
+}} />
 const intrinsicTextarea = <textarea input={(event) => {
   const textarea: HTMLTextAreaElement = event.currentTarget
   textarea.rows = 3
@@ -115,6 +146,7 @@ class RefHost extends Component {
 
 // Class component props are inferred from Component<P>.
 const card = <Card title="Overview" count={2} />
+// @ts-expect-error class tags must implement the runtime props-installation hook.
 const structuralCard = <StructuralCard title="Structural" />
 const structuralFactory = <StructuralFactory title="Factory" />
 
@@ -127,6 +159,7 @@ const instanceLabel = <InstanceLabel text="Mounted" />
 const panelWithChildren = <Panel title="Details">Panel body</Panel>
 const panelWithoutChildren = <Panel title="Empty" />
 const typedChildrenWithText = <TypedChildren>plain text</TypedChildren>
+// @ts-expect-error TypedChildren only accepts string children.
 const typedChildrenWithNode = <TypedChildren>{document.createTextNode('node')}</TypedChildren>
 type _RenderableChildren = Assert<Equal<Renderable, Node | string | number | boolean | null | undefined | readonly Renderable[]>>
 
@@ -142,4 +175,4 @@ const missingText = <Label />
 // @ts-expect-error function component rejects unknown props.
 const unknownFunctionProp = <Label text="Status" typo />
 
-void [runtimeResult, fragmentResult, intrinsic, intrinsicTextarea, card, structuralCard, structuralFactory, label, directLabel, instanceLabel, panelWithChildren, panelWithoutChildren, typedChildrenWithText, typedChildrenWithNode, missingTitle, unknownProp, missingText, unknownFunctionProp, RefHost]
+void [runtimeResult, fragmentResult, numericFragmentResult, booleanFragmentResult, intrinsic, intrinsicForm, intrinsicTextarea, card, structuralCard, structuralFactory, label, directLabel, instanceLabel, forward, textChoice, countChoice, missingTextChoice, wrongTextChoice, panelWithChildren, panelWithoutChildren, typedChildrenWithText, typedChildrenWithNode, missingTitle, unknownProp, missingText, unknownFunctionProp, RefHost]
