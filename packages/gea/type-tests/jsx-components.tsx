@@ -33,6 +33,35 @@ function Label(props: { text: string }, _disposer: Disposer): Node {
 
 class Panel extends Component<{ title: string }> {}
 
+// ComponentInstance is a structural runtime contract, not a required base class.
+class StructuralCard {
+  props: { title: string } = { title: '' }
+  el: Element | null = null
+  rendered = false
+
+  render(parent: Node): void {
+    const node = document.createElement('div')
+    node.textContent = this.props.title
+    parent.appendChild(node)
+    this.el = node
+    this.rendered = true
+  }
+
+  dispose(): void {
+    this.el?.parentNode?.removeChild(this.el)
+    this.el = null
+  }
+}
+
+function StructuralFactory(
+  props: { title: string },
+  _disposer: Disposer,
+): StructuralCard {
+  const instance = new StructuralCard()
+  instance.props = props
+  return instance
+}
+
 function TypedChildren(props: { children?: string }): Node {
   return document.createTextNode(String(props.children ?? ''))
 }
@@ -74,6 +103,8 @@ class RefHost extends Component {
 
 // Class component props are inferred from Component<P>.
 const card = <Card title="Overview" count={2} />
+const structuralCard = <StructuralCard title="Structural" />
+const structuralFactory = <StructuralFactory title="Factory" />
 
 // Function component props are inferred from the first parameter.
 const label = <Label text="Status" />
@@ -99,4 +130,4 @@ const missingText = <Label />
 // @ts-expect-error function component rejects unknown props.
 const unknownFunctionProp = <Label text="Status" typo />
 
-void [runtimeResult, fragmentResult, intrinsic, card, label, directLabel, instanceLabel, panelWithChildren, panelWithoutChildren, typedChildrenWithText, typedChildrenWithNode, missingTitle, unknownProp, missingText, unknownFunctionProp, RefHost]
+void [runtimeResult, fragmentResult, intrinsic, card, structuralCard, structuralFactory, label, directLabel, instanceLabel, panelWithChildren, panelWithoutChildren, typedChildrenWithText, typedChildrenWithNode, missingTitle, unknownProp, missingText, unknownFunctionProp, RefHost]
