@@ -168,4 +168,13 @@ describe('runtime-only Fragment', () => {
     assert.equal(jsx('div', { children: fragment }), '<div>&lt;img src=x onerror=alert(1)&gt;</div>')
   })
 
+  it('does not treat user text that resembles the Fragment marker as trusted HTML', () => {
+    const userText = `${GEA_FRAGMENT_HTML_PREFIX}<img src=x onerror=alert(1)>`
+    const fragment = jsx(Fragment, { children: userText })
+    assert.equal(
+      jsx('div', { children: fragment }),
+      '<div>&lt;!--gea-fragment--&gt;&lt;img src=x onerror=alert(1)&gt;</div>',
+    )
+  })
+
 })
