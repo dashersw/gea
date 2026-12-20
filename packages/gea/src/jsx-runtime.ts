@@ -161,9 +161,7 @@ function escapeFragmentText(value: string): string {
 function serializeFragmentChild(child: any): string {
   if (child == null || typeof child === 'boolean') return ''
   if (Array.isArray(child)) return child.map(serializeFragmentChild).join('')
-  if (typeof child === 'string') {
-    return child.startsWith(GEA_FRAGMENT_HTML_PREFIX) ? child : escapeFragmentText(child)
-  }
+  if (typeof child === 'string') return escapeFragmentText(child)
   if (typeof child === 'number') return String(child)
   if (typeof child === 'object' && typeof child.nodeType === 'number') {
     if (typeof child.outerHTML === 'string') return child.outerHTML
