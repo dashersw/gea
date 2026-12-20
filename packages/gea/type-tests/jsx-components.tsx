@@ -3,6 +3,21 @@
 import type { Disposer } from '../src/runtime/disposer'
 import { Component } from '../src/runtime/component'
 
+import type { JSX } from '../src/jsx-runtime'
+
+type IsAny<T> = 0 extends 1 & T ? true : false
+type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2
+  ? (<T>() => T extends B ? 1 : 2) extends <T>() => T extends A ? 1 : 2
+    ? true
+    : false
+  : false
+type Assert<T extends true> = T
+
+// JSX.Element must represent the two actual JSX execution outputs:
+// compiler-generated DOM nodes and runtime-only HTML strings.
+type _ElementIsNotAny = Assert<IsAny<JSX.Element> extends false ? true : false>
+type _ElementOutputContract = Assert<Equal<JSX.Element, Node | string>>
+
 interface CardProps {
   title: string
   count?: number
