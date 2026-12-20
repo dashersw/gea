@@ -2,7 +2,8 @@
   "extends": "../tsconfig.json",
   "compilerOptions": {
     "jsx": "react-jsx",
-    "noEmit": true
+    "noEmit": true,
+    "strict": true
   },
   "include": ["./**/*.tsx"],
   "exclude": ["node_modules"]
