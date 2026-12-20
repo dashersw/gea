@@ -1,9 +1,6 @@
 import type { JSX as ReactJSX } from 'react'
 import { h } from './h'
-import type { Component } from './runtime/component'
-
-type GeaComponentConstructor<P extends Record<string, any> = any> = new (...args: any[]) => Component<P>
-type GeaFunctionComponent<P = any> = (props: P) => any
+import type { ComponentCtor, ComponentInstance } from './runtime/mount'
 
 type BivariantHandler<E extends Event> = {
   bivarianceHack(event: E): void
@@ -84,9 +81,9 @@ type GeaIntrinsicElements = {
 }
 
 export declare namespace JSX {
-  export type Element = any
-  export type ElementType = keyof IntrinsicElements | GeaFunctionComponent<any> | GeaComponentConstructor<any>
-  export interface ElementClass extends Component<any> {}
+  export type Element = Node | string
+  export type ElementType = keyof IntrinsicElements | ComponentCtor<any>
+  export interface ElementClass extends ComponentInstance<any> {}
   export interface ElementAttributesProperty {
     props: {}
   }
