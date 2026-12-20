@@ -1,4 +1,4 @@
-import type { JSX as ReactJSX } from 'react'
+import type { JSX as ReactJSX, Ref } from 'react'
 import { h } from './h'
 import type { ComponentCtor, ComponentInstance } from './runtime/mount'
 
@@ -68,12 +68,18 @@ type GeaEventAttributes = {
   transitioncancel?: BivariantHandler<TransitionEvent>
 }
 
+type GeaRefTarget<P> = P extends { ref?: infer R }
+  ? NonNullable<R> extends Ref<infer T>
+    ? T | null
+    : never
+  : never
+
 type GeaElementProps<P> = Omit<P, 'className' | 'htmlFor' | 'ref'> &
   GeaEventAttributes & {
     class?: ClassValue
     for?: P extends { htmlFor?: infer F } ? F : string
     htmlFor?: P extends { htmlFor?: infer F } ? F : string
-    ref?: any
+    ref?: GeaRefTarget<P>
   }
 
 type GeaIntrinsicElements = {
