@@ -2,6 +2,7 @@
 
 import type { Disposer } from '../src/runtime/disposer'
 import type { Renderable } from '../src/runtime/renderable'
+import type { ComponentInstance } from '../src/runtime/mount'
 import { Component } from '../src/runtime/component'
 
 import { Fragment, jsx as runtimeJsx, type JSX } from '../src/jsx-runtime'
@@ -33,7 +34,16 @@ function Label(props: { text: string }, _disposer: Disposer): Node {
 class Panel extends Component<{ title: string }> {}
 
 function TypedChildren(props: { children?: string }): Node {
-  return document.createTextNode(props.children ?? '')
+  return document.createTextNode(String(props.children ?? ''))
+}
+
+// Both optimized direct functions and mount-mediated functions are valid tags.
+function DirectLabel(props: { text: string }): Node {
+  return document.createTextNode(props.text)
+}
+
+function InstanceLabel(props: { text: string }, _disposer: Disposer): ComponentInstance<{ text: string }> | Node {
+  return document.createTextNode(props.text)
 }
 
 // Runtime-only factories serialize to HTML strings.
@@ -67,6 +77,15 @@ const card = <Card title="Overview" count={2} />
 
 // Function component props are inferred from the first parameter.
 const label = <Label text="Status" />
+const directLabel = <DirectLabel text="Direct" />
+const instanceLabel = <InstanceLabel text="Mounted" />
+
+// Children are an independent runtime channel, even when P omits the field.
+const panelWithChildren = <Panel title="Details">Panel body</Panel>
+const panelWithoutChildren = <Panel title="Empty" />
+const typedChildrenWithText = <TypedChildren>plain text</TypedChildren>
+const typedChildrenWithNode = <TypedChildren>{document.createTextNode('node')}</TypedChildren>
+type _RenderableChildren = Assert<Equal<Renderable, Node | string | number | boolean | null | undefined | readonly Renderable[]>>
 
 // @ts-expect-error title is required.
 const missingTitle = <Card count={2} />
@@ -80,4 +99,4 @@ const missingText = <Label />
 // @ts-expect-error function component rejects unknown props.
 const unknownFunctionProp = <Label text="Status" typo />
 
-void [runtimeResult, fragmentResult, intrinsic, card, label, panelWithChildren, panelWithoutChildren, typedChildrenWithText, typedChildrenWithNode, missingTitle, unknownProp, missingText, unknownFunctionProp, RefHost]
+void [runtimeResult, fragmentResult, intrinsic, card, label, directLabel, instanceLabel, panelWithChildren, panelWithoutChildren, typedChildrenWithText, typedChildrenWithNode, missingTitle, unknownProp, missingText, unknownFunctionProp, RefHost]
