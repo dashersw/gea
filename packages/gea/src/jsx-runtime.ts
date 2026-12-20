@@ -99,7 +99,7 @@ export declare namespace JSX {
   export interface IntrinsicElements extends GeaIntrinsicElements {}
 }
 
-export function jsx(type: any, props: any, key?: string): any {
+export function jsx(type: any, props: any, key?: string): string {
   const normalized = props == null ? {} : { ...props }
   const children = normalized.children
   delete normalized.children
@@ -109,7 +109,7 @@ export function jsx(type: any, props: any, key?: string): any {
 
 export const jsxs = jsx
 
-export function Fragment(props: { children?: any }): any {
+export function Fragment(props: { children?: any }): string {
   const children = props?.children
   return Array.isArray(children) ? children.join('') : (children ?? '')
 }
