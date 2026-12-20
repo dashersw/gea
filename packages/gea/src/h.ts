@@ -9,30 +9,6 @@
  */
 import { styleProp, styleValue } from './runtime/style-value'
 
-const GEA_FRAGMENT_HTML_PREFIX = '<!--gea-fragment-->'
-const fragmentHtmlValues = new Set<string>()
-const generatedHtmlValues = new Set<string>()
-
-export function createFragmentHTML(html: string): string {
-  const value = GEA_FRAGMENT_HTML_PREFIX + html
-  fragmentHtmlValues.add(value)
-  return value
-}
-
-export function isFragmentHTML(value: string): boolean {
-  return fragmentHtmlValues.has(value)
-}
-
-/** Marks HTML emitted by Gea's own runtime JSX factory for safe composition. */
-export function markGeneratedHTML(html: string): string {
-  generatedHtmlValues.add(html)
-  return html
-}
-
-export function isGeneratedHTML(value: string): boolean {
-  return generatedHtmlValues.has(value)
-}
-
 type Props = Record<string, any> | null
 
 const _VOID_ELS = new Set([
@@ -63,7 +39,7 @@ export function h(tag: any, props: Props, ...rest: any[]): string {
   // Component class: instantiate and stringify via toString (returns HTML).
   if (typeof tag === 'function') {
     const inst = new tag(props || {})
-    return markGeneratedHTML(String(inst))
+    return String(inst)
   }
   let html = '<' + tag
   if (props) {
@@ -93,19 +69,15 @@ export function h(tag: any, props: Props, ...rest: any[]): string {
       }
     }
   }
-  if (_VOID_ELS.has(tag)) return markGeneratedHTML(html + ' />')
+  if (_VOID_ELS.has(tag)) return html + ' />'
   html += '>'
   for (const c of children) {
     if (c == null || c === false || c === true) continue
-    if (typeof c === 'string') {
-      if (c.startsWith(GEA_FRAGMENT_HTML_PREFIX)) {
-        html += isFragmentHTML(c) ? c.slice(GEA_FRAGMENT_HTML_PREFIX.length) : _escapeText(c)
-      } else html += c.startsWith('<') ? c : _escapeText(c)
-    }
+    if (typeof c === 'string') html += c.startsWith('<') ? c : _escapeText(c)
     else if (typeof c === 'number') html += String(c)
     else if (c && typeof (c as any).nodeType === 'number') html += (c as HTMLElement).outerHTML
     else html += String(c)
   }
   html += `</${tag}>`
-  return markGeneratedHTML(html)
+  return html
 }
