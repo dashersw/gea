@@ -86,8 +86,9 @@ type GeaEventTarget<P> = [GeaRefTarget<P>] extends [never]
     ? NonNullable<GeaRefTarget<P>>
     : Element
 
-type GeaElementProps<P> = Omit<P, 'className' | 'htmlFor' | 'ref'> &
+type GeaElementProps<P> = Omit<P, 'className' | 'htmlFor' | 'ref' | 'children'> &
   GeaEventAttributes<GeaEventTarget<P>> & {
+    children?: Renderable
     class?: ClassValue
     for?: P extends { htmlFor?: infer F } ? F : string
     htmlFor?: P extends { htmlFor?: infer F } ? F : string
