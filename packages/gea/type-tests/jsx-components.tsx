@@ -142,11 +142,13 @@ class RefHost extends Component {
     const input = <input ref={this.inputEl} />
     const textarea = <textarea ref={this.textareaEl} />
 
-    // A broad Element destination can safely receive a concrete input.
-    const broadInput = <input ref={this.broadEl} />
+    // A broad destination is intentionally not accepted because it also
+    // admits incompatible concrete element refs.
 
     // @ts-expect-error a non-element destination cannot receive an input.
     const invalidInput = <input ref={this.invalidRef} />
+    // @ts-expect-error a textarea destination cannot receive an input.
+    const incompatibleInput = <input ref={this.textareaEl} />
 
     // @ts-expect-error Gea refs are assignment targets, not React callback refs.
     const callbackRef = <input ref={(element) => { this.inputEl = element }} />
