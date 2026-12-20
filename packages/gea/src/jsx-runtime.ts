@@ -1,5 +1,5 @@
 import type { JSX as ReactJSX, Ref } from 'react'
-import { createFragmentHTML, h, isFragmentHTML } from './h'
+import { createFragmentHTML, h, isFragmentHTML, isGeneratedHTML } from './h'
 import type { Disposer } from './runtime/disposer'
 import type { ComponentInstance } from './runtime/mount'
 import type { Renderable } from './runtime/renderable'
@@ -165,13 +165,21 @@ function serializeFragmentChild(child: any): string {
   if (child == null || typeof child === 'boolean') return ''
   if (Array.isArray(child)) return child.map(serializeFragmentChild).join('')
   if (typeof child === 'string') {
-    return isFragmentHTML(child)
-      ? child.slice('<!--gea-fragment-->'.length)
-      : escapeFragmentText(child)
+    if (isFragmentHTML(child)) return child.slice('<!--gea-fragment-->'.length)
+    return isGeneratedHTML(child) ? child : escapeFragmentText(child)
   }
   if (typeof child === 'number') return String(child)
   if (typeof child === 'object' && typeof child.nodeType === 'number') {
-    if (typeof child.outerHTML === 'string') return child.outerHTML
+    if (typeof child.outerHTML === 'string') {
+      // Raw-text elements serialize their text without HTML escaping. Escape
+      // the complete subtree before it crosses the string/reparse boundary.
+      const rawTextTags = new Set(['script', 'style', 'textarea', 'title', 'xmp', 'iframe', 'noembed', 'noframes', 'plaintext'])
+      const containsRawText = (element: Element): boolean => {
+        if (rawTextTags.has(element.tagName.toLowerCase())) return true
+        return Array.from(element.children).some(containsRawText)
+      }
+      return containsRawText(child) ? escapeFragmentText(child.outerHTML) : child.outerHTML
+    }
     if (child.nodeType === 3) return escapeFragmentText(child.textContent ?? '')
     if (child.nodeType === 11) return Array.from(child.childNodes).map(serializeFragmentChild).join('')
     return ''
