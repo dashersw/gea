@@ -1,10 +1,12 @@
 import type { Expression } from '@babel/types'
 
+import type { EmitContext } from '../emit/emit-context.ts'
 import { t } from '../../utils/babel-interop.ts'
 
 import type { RelationalClassMatch } from './relational-class.ts'
 
 export interface KeyedListConfigOptions {
+  names: EmitContext['names']
   anchorId: Expression
   listRoot: Expression
   pendingName: string
@@ -20,7 +22,7 @@ export function buildKeyedListConfig(options: KeyedListConfigOptions): Expressio
   const cfgProps: any[] = [
     t.objectProperty(t.identifier('container'), t.memberExpression(options.anchorId, t.identifier('parentNode'))),
     t.objectProperty(t.identifier('anchor'), options.anchorId),
-    t.objectProperty(t.identifier('disposer'), t.identifier('d')),
+    t.objectProperty(t.identifier('disposer'), t.identifier(options.names.disposer)),
     t.objectProperty(t.identifier('root'), options.listRoot),
     t.objectProperty(t.identifier('pending'), t.identifier(options.pendingName)),
     t.objectProperty(t.identifier('path'), options.path),
@@ -37,7 +39,7 @@ export function buildSimpleKeyedListConfig(options: KeyedListConfigOptions): Exp
   const cfgProps: any[] = [
     t.objectProperty(t.identifier('container'), t.memberExpression(options.anchorId, t.identifier('parentNode'))),
     t.objectProperty(t.identifier('anchor'), options.anchorId),
-    t.objectProperty(t.identifier('disposer'), t.identifier('d')),
+    t.objectProperty(t.identifier('disposer'), t.identifier(options.names.disposer)),
     t.objectProperty(t.identifier('root'), options.listRoot),
     t.objectProperty(t.identifier('path'), options.path),
     t.objectProperty(t.identifier('key'), options.keyFn),
@@ -53,7 +55,7 @@ export function buildPropKeyedListConfig(options: KeyedListConfigOptions & { pro
   const cfgProps: any[] = [
     t.objectProperty(t.identifier('container'), t.memberExpression(options.anchorId, t.identifier('parentNode'))),
     t.objectProperty(t.identifier('anchor'), options.anchorId),
-    t.objectProperty(t.identifier('disposer'), t.identifier('d')),
+    t.objectProperty(t.identifier('disposer'), t.identifier(options.names.disposer)),
     t.objectProperty(t.identifier('root'), options.listRoot),
     t.objectProperty(t.identifier('prop'), t.stringLiteral(options.prop)),
     t.objectProperty(t.identifier('key'), options.keyFn),

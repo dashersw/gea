@@ -10,6 +10,7 @@ import { compilerError } from '../utils/compile-error.ts'
 
 import type { DirectFnComponentParams } from './emit.ts'
 import { buildCreateTemplateMethod, createEmitContext, lowerJsxInStatement } from './emit.ts'
+import { parameterNames } from './emit/emit-context.ts'
 import { extractTemplateJsx, findTemplateMethod } from './generator.ts'
 import {
   componentIrId,
@@ -92,7 +93,7 @@ export function transformFile(source: string, _filename?: string, options: Trans
   // file uncompiled.
   const ast = parseModule(source)
 
-  const ctx = createEmitContext()
+  const ctx = createEmitContext(undefined, parameterNames(ast))
   ctx.irTemplates = []
   ctx.embedded = options.embedded
   ctx.directFnComponents = collectDirectFnComponents(ast)
@@ -258,7 +259,9 @@ export function transformFile(source: string, _filename?: string, options: Trans
       ctx.importsNeeded.add(templateSymbol)
       const method = buildCreateTemplateMethod(jsx, ctx, preceding, templateSymbol, propsLocals)
       const useStaticElementComponent =
-        useStaticCompiledComponent && isStaticBuiltinElementRoot(jsx) && !nodeContainsIdentifier(method.body, 'd')
+        useStaticCompiledComponent &&
+        isStaticBuiltinElementRoot(jsx) &&
+        !nodeContainsIdentifier(method.body, ctx.names.disposer)
       if (useStaticElementComponent && ctx.irTemplates) {
         for (const template of ctx.irTemplates) {
           if (template.component === className) template.runtimeBase = 'static-element'

@@ -1,4 +1,4 @@
-import type { Expression, Statement } from '@babel/types'
+import type { Expression, IfStatement, Statement } from '@babel/types'
 
 import { t } from '../../utils/babel-interop.ts'
 
@@ -10,7 +10,7 @@ type PatchKind = 'text' | 'attr' | 'value'
 export type PatchWriteResult =
   | { kind: 'keep' }
   | { kind: 'drop' }
-  | { kind: 'write'; patchStmt: Statement; initStmt: Statement; deadBindings: string[] }
+  | { kind: 'write'; field: string; patchStmt: IfStatement; initStmt: Statement; deadBindings: string[] }
 
 export interface PatchWriteInput {
   kind: PatchKind
@@ -27,8 +27,18 @@ export interface PatchWriteInput {
 }
 
 export function buildPatchWrite(input: PatchWriteInput): PatchWriteResult {
-  const itemPath = extractItemPath(input.getterBody, input.itemName)
+  // Text writes already normalize null and undefined to the empty string.
+  const body = input.getterBody
+  const value =
+    input.kind === 'text' &&
+    t.isLogicalExpression(body, { operator: '??' }) &&
+    t.isStringLiteral(body.right, { value: '' })
+      ? body.left
+      : body
+  const itemPath = extractItemPath(value, input.itemName)
   if (!itemPath || itemPath.length === 0) return { kind: 'keep' }
+  // Non-identifier string keys must retain their exact bracket notation.
+  if (itemPath.some((key) => !t.isValidIdentifier(key, false) && !/^(0|[1-9]\d*)$/.test(key))) return { kind: 'keep' }
 
   if (input.kind === 'attr') {
     const attrName = input.args[3]
@@ -64,12 +74,14 @@ export function buildPatchWrite(input: PatchWriteInput): PatchWriteResult {
     itemPath,
   )
   const initStmt = buildInitStatement(input.kind, input.args, initNodeExpr, itemPath)
-  const deadBindings = input.capturePatchTargets
-    ? []
-    : input.kind === 'text'
-      ? [input.targetName, input.walkName]
-      : [input.targetName]
-  return { kind: 'write', patchStmt, initStmt, deadBindings }
+  // A comment marker must still be replaced with a Text node before the first write.
+  const deadBindings =
+    input.capturePatchTargets || (input.kind === 'text' && !isDirectText)
+      ? []
+      : input.kind === 'text'
+        ? [input.targetName, input.walkName]
+        : [input.targetName]
+  return { kind: 'write', field: itemPath[0], patchStmt, initStmt, deadBindings }
 }
 
 function getStashSlot(stashSlots: Map<string, number>, walk: number[]): number {
@@ -114,8 +126,7 @@ function buildPatchStatement(
   ])
 }
 
-function withDirtyPropGuard(stmt: Statement, itemPath: string[]): Statement {
-  if (itemPath.length === 0) return stmt
+function withDirtyPropGuard(stmt: Statement, itemPath: string[]): IfStatement {
   const dirtyProps = t.memberExpression(t.identifier('item'), t.identifier('GEA_DIRTY_PROPS'), true)
   const shouldPatch = t.logicalExpression(
     '||',

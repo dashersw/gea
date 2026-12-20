@@ -46,7 +46,12 @@ export function emitSlot(slot: Slot, stmts: Statement[], ctx: EmitContext): void
       ctx.importsNeeded.add(helperName)
       stmts.push(
         t.expressionStatement(
-          t.callExpression(t.identifier(helperName), [textId, t.identifier('d'), ctx.reactiveRoot, pathOrGetter.value]),
+          t.callExpression(t.identifier(helperName), [
+            textId,
+            t.identifier(ctx.names.disposer),
+            ctx.reactiveRoot,
+            pathOrGetter.value,
+          ]),
         ),
       )
     }
@@ -137,7 +142,12 @@ export function emitSlot(slot: Slot, stmts: Statement[], ctx: EmitContext): void
     ctx.importsNeeded.add('reactiveHtml')
     stmts.push(
       t.expressionStatement(
-        t.callExpression(t.identifier('reactiveHtml'), [elId, t.identifier('d'), ctx.reactiveRoot, pathOrGetter.value]),
+        t.callExpression(t.identifier('reactiveHtml'), [
+          elId,
+          t.identifier(ctx.names.disposer),
+          ctx.reactiveRoot,
+          pathOrGetter.value,
+        ]),
       ),
     )
     return
@@ -162,7 +172,7 @@ export function emitSlot(slot: Slot, stmts: Statement[], ctx: EmitContext): void
           t.expressionStatement(
             t.callExpression(t.identifier('reactiveAttr'), [
               elId,
-              t.identifier('d'),
+              t.identifier(ctx.names.disposer),
               ctx.reactiveRoot,
               t.stringLiteral(attrName),
               pathOrGetter.value,
@@ -175,7 +185,13 @@ export function emitSlot(slot: Slot, stmts: Statement[], ctx: EmitContext): void
       const target = isVisible ? 'display' : attrName
       const helperName = isVisible ? 'reactiveBool' : 'reactiveBoolAttr'
       ctx.importsNeeded.add(helperName)
-      const args = [elId, t.identifier('d'), ctx.reactiveRoot, t.stringLiteral(target), pathOrGetter.value]
+      const args = [
+        elId,
+        t.identifier(ctx.names.disposer),
+        ctx.reactiveRoot,
+        t.stringLiteral(target),
+        pathOrGetter.value,
+      ]
       if (isVisible) args.push(t.stringLiteral('visible'))
       stmts.push(t.expressionStatement(t.callExpression(t.identifier(helperName), args)))
     } else if (slot.kind === 'class') {
@@ -183,7 +199,12 @@ export function emitSlot(slot: Slot, stmts: Statement[], ctx: EmitContext): void
       ctx.importsNeeded.add(helperName)
       stmts.push(
         t.expressionStatement(
-          t.callExpression(t.identifier(helperName), [elId, t.identifier('d'), ctx.reactiveRoot, pathOrGetter.value]),
+          t.callExpression(t.identifier(helperName), [
+            elId,
+            t.identifier(ctx.names.disposer),
+            ctx.reactiveRoot,
+            pathOrGetter.value,
+          ]),
         ),
       )
     } else if (slot.kind === 'style') {
@@ -215,7 +236,7 @@ export function emitSlot(slot: Slot, stmts: Statement[], ctx: EmitContext): void
             t.expressionStatement(
               t.callExpression(t.identifier('reactiveStyleProp'), [
                 elId,
-                t.identifier('d'),
+                t.identifier(ctx.names.disposer),
                 ctx.reactiveRoot,
                 t.stringLiteral(kebabKey),
                 valSource.value,
@@ -229,7 +250,7 @@ export function emitSlot(slot: Slot, stmts: Statement[], ctx: EmitContext): void
           t.expressionStatement(
             t.callExpression(t.identifier('reactiveStyle'), [
               elId,
-              t.identifier('d'),
+              t.identifier(ctx.names.disposer),
               ctx.reactiveRoot,
               pathOrGetter.value,
             ]),
@@ -242,7 +263,7 @@ export function emitSlot(slot: Slot, stmts: Statement[], ctx: EmitContext): void
         t.expressionStatement(
           t.callExpression(t.identifier('reactiveValueRead'), [
             elId,
-            t.identifier('d'),
+            t.identifier(ctx.names.disposer),
             ctx.reactiveRoot,
             pathOrGetter.value,
           ]),
@@ -321,7 +342,7 @@ function emitSpreadSlot(slot: Slot, stmts: Statement[], ctx: EmitContext): void 
     t.expressionStatement(
       t.callExpression(t.identifier('reactiveSpread'), [
         elId,
-        t.identifier('d'),
+        t.identifier(ctx.names.disposer),
         ctx.reactiveRoot,
         skip,
         pathOrGetter.value,
@@ -464,7 +485,7 @@ function emitDirectFnSlot(slot: Slot, stmts: Statement[], ctx: EmitContext): voi
   const nodeId = t.identifier('__n' + slot.index)
   const positional = ctx.directFnComponentParams?.get(slot.payload.tag)
   const needsDisposer = ctx.directFnNoDisposer?.has(slot.payload.tag) !== true
-  const disposerArg = needsDisposer ? [t.identifier('d')] : []
+  const disposerArg = needsDisposer ? [t.identifier(ctx.names.disposer)] : []
   const args = positional
     ? buildDirectPropsArgs(slot.payload.attrs, positional.props, ctx).concat(disposerArg)
     : [buildDirectPropsObject(slot.payload.attrs, ctx), ...disposerArg]
@@ -531,7 +552,7 @@ function emitEmptyEventInstall(
     return
   }
   ctx.importsNeeded.add(helperName)
-  const args = [t.cloneNode(root), t.stringLiteral(eventType), t.arrayExpression([]), t.identifier('d')]
+  const args = [t.cloneNode(root), t.stringLiteral(eventType), t.arrayExpression([]), t.identifier(ctx.names.disposer)]
   stmts.push(t.expressionStatement(t.callExpression(t.identifier(helperName), args)))
 }
 

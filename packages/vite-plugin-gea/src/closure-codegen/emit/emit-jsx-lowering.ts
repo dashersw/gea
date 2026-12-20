@@ -23,7 +23,7 @@ export function buildCreateTemplateMethod(
   return t.classMethod(
     'method',
     t.identifier(templateSymbol),
-    [t.identifier('d')],
+    [t.identifier(ctx.names.disposer)],
     t.blockStatement(stmts),
     true,
     false,

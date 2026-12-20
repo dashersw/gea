@@ -19,6 +19,7 @@ import {
   keptTemplateStatements,
   type DirectFnComponentParams,
 } from '../emit.ts'
+import { parameterNames } from '../emit/emit-context.ts'
 import { extractTemplateJsx, findTemplateMethod } from '../generator.ts'
 import { extractPrecedingStatements, foldEarlyReturnGuards } from './transform-template-methods.ts'
 import { collectDirectFnComponentParams, collectDirectFnComponents, collectDirectFnStringProps } from '../transform.ts'
@@ -230,6 +231,7 @@ function createStaticTemplateFactory(
   if (!collectImportedStaticFunctionComponents(ast, componentPath, resolveImportPath, ctx, importedFns, watchFiles)) {
     return null
   }
+  ctx.names = parameterNames(ast, ...importedFns.map((entry) => entry.fnDecl))
   ctx.directFnStringProps = collectDirectFnStringProps(ast, ctx.directFnComponents)
 
   const blockedRootBindings = collectRootModuleBindings(ast, classDecl, ctx.directFnComponents)
@@ -274,12 +276,12 @@ function createStaticTemplateFactory(
     return null
   }
   const keptPreceding = keptTemplateStatements(preceding, ctx)
-  const rootUsesDisposer = nodeContainsIdentifier(block, 'd')
+  const rootUsesDisposer = nodeContainsIdentifier(block, ctx.names.disposer)
   const disposerArg = rootUsesDisposer ? [t.callExpression(t.identifier('createDisposer'), [])] : []
   if (rootUsesDisposer) ctx.importsNeeded.add('createDisposer')
   const factoryDecl = t.functionDeclaration(
     t.identifier(tplName + '_create'),
-    rootUsesDisposer ? [t.identifier('d')] : [],
+    rootUsesDisposer ? [t.identifier(ctx.names.disposer)] : [],
     t.blockStatement([...keptPreceding, ...block.body]),
   )
   const compiledImportNames = new Set(importedFns.map((imported) => imported.localName))
@@ -491,13 +493,17 @@ function compileImportedStaticFunction(
   ctx.directFnComponents?.add(imported.localName)
   ctx.directFnComponentParams?.set(imported.localName, imported.params)
   rewriteFnComponent(rewritten, ctx)
-  if (nodeContainsIdentifier(rewritten.body, 'd') && !disposerUseIsOnlyEventDelegation(rewritten.body)) return null
+  if (
+    nodeContainsIdentifier(rewritten.body, ctx.names.disposer) &&
+    !disposerUseIsOnlyEventDelegation(rewritten.body, ctx.names.disposer)
+  )
+    return null
   const factoryName = getZeroArgFactoryAlias(rewritten)
   if (factoryName) return { factoryName }
   return { fnDecl: rewritten }
 }
 
-function disposerUseIsOnlyEventDelegation(node: any): boolean {
+function disposerUseIsOnlyEventDelegation(node: t.Node, disposer: string): boolean {
   let ok = true
   const visit = (current: any, parent: any): void => {
     if (!ok || !current || typeof current !== 'object') return
@@ -505,7 +511,7 @@ function disposerUseIsOnlyEventDelegation(node: any): boolean {
       for (const child of current) visit(child, parent)
       return
     }
-    if (t.isIdentifier(current, { name: 'd' })) {
+    if (t.isIdentifier(current, { name: disposer })) {
       if (
         !t.isCallExpression(parent) ||
         !t.isIdentifier(parent.callee) ||

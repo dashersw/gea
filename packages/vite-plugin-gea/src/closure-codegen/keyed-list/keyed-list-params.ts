@@ -1,6 +1,6 @@
 import type { Expression } from '@babel/types'
 
-import { t } from '../../utils/babel-interop.ts'
+import { t, traverse } from '../../utils/babel-interop.ts'
 
 import type { EmitContext } from '../emit/emit-context.ts'
 import { substituteBindings } from '../emit/emit-substitution.ts'
@@ -11,9 +11,11 @@ export interface KeyedListBinding {
   expr: Expression
 }
 
+type RowParam = t.ArrowFunctionExpression['params'][number]
+
 export interface KeyedListParams {
-  itemParam: any
-  idxParam: any
+  itemParam: RowParam
+  idxParam: RowParam
   destructuredBindings: KeyedListBinding[]
   keyFn: Expression
   explicitKeyExpr: Expression | null
@@ -27,15 +29,40 @@ export interface SavedBinding {
   prev: Expression | undefined
 }
 
-export function buildKeyedListParams(cb: any): KeyedListParams {
-  const rawItemParam = cb?.params?.[0] ?? t.identifier('item')
-  const idxParam = cb?.params?.[1] ?? t.identifier('idx')
+// Row factories introduce DOM walk locals and shared handler temporaries.
+// Rename conflicting source bindings while the original lexical scopes are
+// still intact, before key extraction and observable-item substitution.
+const rowLocal = /^(?:root|anchor|e|n|(?:el|evt|marker|anchor|parent|t|h)\d+|__.*)$/
 
-  let itemParam: any = rawItemParam
+export function prepareRowCallback(callback: t.ArrowFunctionExpression | t.FunctionExpression) {
+  const conflicts = callback.params
+    .slice(0, 2)
+    .flatMap((param) => Object.keys(t.getBindingIdentifiers(param)))
+    .filter((name) => rowLocal.test(name))
+  if (!conflicts.length) return callback
+  const copy = t.cloneNode(callback, true)
+  traverse(t.file(t.program([t.expressionStatement(copy)])), {
+    Function(path) {
+      if (path.node !== copy) return
+      for (const name of conflicts) path.scope.rename(name, path.scope.generateUidIdentifier('row').name)
+      path.stop()
+    },
+  })
+  return copy
+}
+
+export function buildKeyedListParams(
+  cb: { params: RowParam[]; body: t.Node },
+  names: EmitContext['names'],
+): KeyedListParams {
+  const rawItemParam = cb?.params?.[0] ?? t.identifier(names.item)
+  const idxParam = cb?.params?.[1] ?? t.identifier(names.index)
+
+  let itemParam: RowParam = rawItemParam
   const destructuredBindings: KeyedListBinding[] = []
   if (t.isObjectPattern(rawItemParam)) {
-    const itemId = t.identifier('item')
-    for (const prop of (rawItemParam as any).properties) {
+    const itemId = t.identifier(names.item)
+    for (const prop of rawItemParam.properties) {
       if (!t.isObjectProperty(prop) || !t.isIdentifier(prop.key)) continue
       const local = t.isIdentifier(prop.value) ? prop.value.name : prop.key.name
       destructuredBindings.push({
@@ -48,7 +75,7 @@ export function buildKeyedListParams(cb: any): KeyedListParams {
 
   const explicitKeyExpr = extractKeyFromJsxRoot(cb?.body)
   const keyItemName = t.isIdentifier(itemParam) ? itemParam.name : null
-  const keyIdxName = t.isIdentifier(idxParam) ? idxParam.name : 'idx'
+  const keyIdxName = t.isIdentifier(idxParam) ? idxParam.name : names.index
   let substitutedKeyExpr: Expression | null = null
   let keyFn: Expression
 
@@ -90,9 +117,15 @@ export function buildKeyedListParams(cb: any): KeyedListParams {
   }
 }
 
-export function installDestructuredItemBindings(ctx: EmitContext, bindings: KeyedListBinding[]): SavedBinding[] {
+export function installRowBindings(ctx: EmitContext, row: KeyedListParams): SavedBinding[] {
   const saved: SavedBinding[] = []
-  for (const b of bindings) {
+  // A callback parameter shadows any same-named template alias.
+  for (const name of [row.itemParam, row.idxParam].flatMap((param) => Object.keys(t.getBindingIdentifiers(param)))) {
+    if (!ctx.bindings.has(name)) continue
+    saved.push({ name, prev: ctx.bindings.get(name) })
+    ctx.bindings.delete(name)
+  }
+  for (const b of row.destructuredBindings) {
     saved.push({ name: b.name, prev: ctx.bindings.get(b.name) })
     ctx.bindings.set(b.name, b.expr)
   }
@@ -100,7 +133,7 @@ export function installDestructuredItemBindings(ctx: EmitContext, bindings: Keye
 }
 
 export function restoreBindings(ctx: EmitContext, saved: SavedBinding[]): void {
-  for (const s of saved) {
+  for (const s of saved.reverse()) {
     if (s.prev === undefined) ctx.bindings.delete(s.name)
     else ctx.bindings.set(s.name, s.prev)
   }

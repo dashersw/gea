@@ -84,16 +84,18 @@ export function emitTemplateDecl(html: string, tplName: string): Statement[] {
   const tiny = parseTinyTextElementHtml(html)
   if (tiny) {
     const el = t.identifier('e')
-    const body: Statement[] = [
-      t.variableDeclaration('const', [
-        t.variableDeclarator(
-          el,
-          t.callExpression(t.memberExpression(t.identifier('document'), t.identifier('createElement')), [
-            t.stringLiteral(tiny.tag),
-          ]),
-        ),
-      ]),
-    ]
+    // An SVG element with only dynamic attributes (e.g. `<circle cx={..} r={..} />`
+    // in a list) reaches here as a bare `<circle>`; createElement would make an
+    // HTMLUnknownElement that never paints, so SVG tags take the SVG namespace.
+    const create = SVG_TEMPLATE_ROOT_TAGS.has(tiny.tag.toLowerCase())
+      ? t.callExpression(t.memberExpression(t.identifier('document'), t.identifier('createElementNS')), [
+          t.stringLiteral('http://www.w3.org/2000/svg'),
+          t.stringLiteral(tiny.tag),
+        ])
+      : t.callExpression(t.memberExpression(t.identifier('document'), t.identifier('createElement')), [
+          t.stringLiteral(tiny.tag),
+        ])
+    const body: Statement[] = [t.variableDeclaration('const', [t.variableDeclarator(el, create)])]
     if (tiny.text) {
       body.push(
         t.expressionStatement(

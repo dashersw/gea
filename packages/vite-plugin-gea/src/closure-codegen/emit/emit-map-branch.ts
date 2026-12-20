@@ -1,45 +1,45 @@
 import type { Expression, Statement } from '@babel/types'
 
 import { t } from '../../utils/babel-interop.ts'
+import {
+  buildKeyedListParams,
+  installRowBindings,
+  prepareRowCallback,
+  restoreBindings,
+} from '../keyed-list/keyed-list-params.ts'
 import { useObservableItem } from '../keyed-list/keyed-list-item-reader.ts'
 
 import type { EmitContext } from './emit-context.ts'
 import { compileJsxToBlock } from './emit-core.ts'
 
 export function buildMapBranchFn(mapExpr: any, ctx: EmitContext): Expression {
-  const arrowExpr = mapExpr.arguments[0]
+  const arrowExpr = prepareRowCallback(mapExpr.arguments[0])
   const params = arrowExpr.params
   const body = t.isBlockStatement(arrowExpr.body) ? arrowExpr.body : null
   const returned: any = body ? body.body.find((s: any) => t.isReturnStatement(s))?.argument : arrowExpr.body
   if (!returned || !(t.isJSXElement(returned) || t.isJSXFragment(returned))) {
     return t.arrowFunctionExpression(
-      [t.identifier('d')],
+      [t.identifier(ctx.names.disposer)],
       t.callExpression(t.memberExpression(t.identifier('document'), t.identifier('createComment')), [
         t.stringLiteral(''),
       ]),
     )
   }
   ctx.importsNeeded.add('keyedList')
-  const itemParam = params[0] && t.isIdentifier(params[0]) ? params[0].name : 'item'
-  const idxParam = params[1] && t.isIdentifier(params[1]) ? params[1].name : 'idx'
-  // Extract `key={x}` attribute if present for keyed diffing.
-  let keyExpr: any = t.identifier(idxParam)
-  if (t.isJSXElement(returned)) {
-    for (const attr of returned.openingElement.attributes) {
-      if (t.isJSXAttribute(attr) && t.isJSXIdentifier(attr.name, { name: 'key' })) {
-        if (attr.value && t.isJSXExpressionContainer(attr.value) && !t.isJSXEmptyExpression(attr.value.expression)) {
-          keyExpr = attr.value.expression
-        }
-      }
-    }
-  }
+  const row = buildKeyedListParams({ params, body: returned }, ctx.names)
+  const itemParam = row.keyItemName ?? ctx.names.item
+  const idxParam = row.keyIdxName
+  // Branch lists without an explicit key retain their positional semantics.
+  const keyExpr = row.substitutedKeyExpr ?? t.identifier(idxParam)
   // Recursively compile the item JSX as a sub-block (nested template).
   // This path always needs the item-proxy + row disposer: reactive bindings
   // inside createItem register deps via withTracking, and those deps live in
   // row-scoped disposers.
+  const saved = installRowBindings(ctx, row)
   const createItemBlock = compileJsxToBlock(returned, ctx)
+  restoreBindings(ctx, saved)
   const createItemFn = t.arrowFunctionExpression(
-    [t.identifier(itemParam), t.identifier(idxParam), t.identifier('d')],
+    [t.identifier(itemParam), t.identifier(idxParam), t.identifier(ctx.names.disposer)],
     createItemBlock,
   )
   ctx.importsNeeded.add('createItemObservable')
@@ -90,7 +90,7 @@ export function buildMapBranchFn(mapExpr: any, ctx: EmitContext): Expression {
     t.variableDeclaration('const', [
       t.variableDeclarator(
         t.identifier('__rd'),
-        t.callExpression(t.memberExpression(t.identifier('d'), t.identifier('child')), []),
+        t.callExpression(t.memberExpression(t.identifier(ctx.names.disposer), t.identifier('child')), []),
       ),
     ]),
     t.variableDeclaration('const', [
@@ -151,7 +151,7 @@ export function buildMapBranchFn(mapExpr: any, ctx: EmitContext): Expression {
   const config = t.objectExpression([
     t.objectProperty(t.identifier('container'), t.identifier('root')),
     t.objectProperty(t.identifier('anchor'), t.identifier('anchor')),
-    t.objectProperty(t.identifier('disposer'), t.identifier('d')),
+    t.objectProperty(t.identifier('disposer'), t.identifier(ctx.names.disposer)),
     t.objectProperty(t.identifier('root'), ctx.reactiveRoot),
     t.objectProperty(t.identifier('pending'), t.identifier(rqName)),
     t.objectProperty(t.identifier('path'), t.arrowFunctionExpression([], sourceExpr)),
@@ -193,5 +193,5 @@ export function buildMapBranchFn(mapExpr: any, ctx: EmitContext): Expression {
     t.expressionStatement(t.callExpression(t.identifier('keyedList'), [config])),
     t.returnStatement(t.identifier('root')),
   ])
-  return t.arrowFunctionExpression([t.identifier('d')], body2)
+  return t.arrowFunctionExpression([t.identifier(ctx.names.disposer)], body2)
 }

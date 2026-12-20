@@ -1,6 +1,6 @@
 import { GEA_PROXY_RAW } from './symbols'
 import type { Change } from '../store'
-import { GEA_DIRTY, GEA_DIRTY_PROPS } from './dirty-symbols'
+import { GEA_DIRTY, GEA_DIRTY_PROPS, prepareDirtyFields } from './dirty-symbols'
 import type { Disposer } from './disposer'
 import { lis } from './keyed-list/lis'
 import type { ItemObservable } from './keyed-list/types'
@@ -109,6 +109,7 @@ export function keyedListSimple<T>(cfg: SimpleKeyedListConfig<T>): void {
   }
 
   const reconcile = (arr: T[], changes?: Change[]): void => {
+    prepareDirtyFields(changes)
     if (arr === prevArrRef && entries.length === arr.length) {
       let structural = false
       let aipuOnly = changes && changes.length > 0

@@ -150,6 +150,19 @@ describe('generator: end-to-end emit for hello-world', () => {
     assert.match(code, /return t\.content\.firstChild/)
   })
 
+  it('tiny svg templates with only dynamic attributes are created in the svg namespace', () => {
+    const code = generateDecls(emitTemplateDecl('<circle>', '_tplCircle'))
+
+    assert.match(code, /document\.createElementNS\("http:\/\/www\.w3\.org\/2000\/svg", "circle"\)/)
+    assert.doesNotMatch(code, /document\.createElement\("circle"\)/)
+  })
+
+  it('tiny html templates still use createElement', () => {
+    const code = generateDecls(emitTemplateDecl('<span>', '_tplSpan'))
+
+    assert.match(code, /document\.createElement\("span"\)/)
+  })
+
   it('reactive text emits scalar text helper with static path', () => {
     resetTemplateCounter()
     const ast = parseTs(`const _ = <div>Hello {this.name}</div>`)

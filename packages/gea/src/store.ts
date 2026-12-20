@@ -47,6 +47,9 @@ export interface Change {
   aipu?: boolean
   /** The item carries dirty-property metadata for the keyed-list fast path. */
   itemDirty?: boolean
+  /** Compiled stores preserve the written field for each keyed-list observer. */
+  row?: object
+  field?: PropertyKey
   arix?: number
   /** Value after change. */
   newValue?: any
@@ -149,10 +152,6 @@ function _directObservers(p: StorePrivate): Map<string, DirectBucket> {
   return p.directObservers ?? (p.directObservers = new Map())
 }
 
-function _pending(p: StorePrivate): Map<string, Change[]> {
-  return p.pending ?? (p.pending = new Map())
-}
-
 function _fireBucket(b: Bucket, v: any, changes: Change[]): void {
   // Single-observer fast path (dominates benchmark shapes like
   // `store.observe(['selected'], ...)` — one relational-class subscription
@@ -212,25 +211,14 @@ function _flush(raw: Store, p: StorePrivate): void {
 }
 
 function _queue(raw: Store, p: StorePrivate, prop: string, change: Partial<Change> = {}): void {
-  const rec: Change = { prop, pathParts: [prop], type: 'update', target: raw, ...change }
-  const pending = _pending(p)
+  const pending = p.pending ?? (p.pending = new Map())
   const arr = pending.get(prop)
-  if (arr) {
-    // Dedup base-case updates (change-less notifications) so a batch of N plain pushes
-    // does not create N identical entries. Append-kind / aipu entries are always kept.
-    if (
-      !change.type &&
-      !change.aipu &&
-      arr.length > 0 &&
-      !arr[arr.length - 1].aipu &&
-      arr[arr.length - 1].type === 'update'
-    ) {
-      return
-    }
-    arr.push(rec)
-  } else {
-    pending.set(prop, [rec])
-  }
+  // Check before allocating a record and path for a coalesced update.
+  const last = arr?.[arr.length - 1]
+  if (!change.type && !change.aipu && last?.type === 'update' && !last.aipu) return
+  const rec: Change = { prop, pathParts: [prop], type: 'update', target: raw, ...change }
+  if (arr) arr.push(rec)
+  else pending.set(prop, [rec])
   if (!p.scheduled) {
     p.scheduled = true
     _pendingStores.add(raw)

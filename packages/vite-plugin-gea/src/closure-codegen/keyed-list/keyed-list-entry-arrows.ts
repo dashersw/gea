@@ -1,10 +1,12 @@
 import type { Expression, Identifier, Statement } from '@babel/types'
 
+import type { EmitContext } from '../emit/emit-context.ts'
 import { t } from '../../utils/babel-interop.ts'
 
 import { substituteBindings } from '../emit/emit-substitution.ts'
 
 export interface KeyedListEntryArrowOptions {
+  names: EmitContext['names']
   ciName: string
   prName: string
   rqName: string
@@ -23,8 +25,8 @@ export interface KeyedListEntryArrows {
 }
 
 export function buildKeyedListEntryArrows(options: KeyedListEntryArrowOptions): KeyedListEntryArrows {
-  const itemId = t.identifier('item')
-  const idxId = t.identifier('idx')
+  const itemId = t.identifier(options.names.item)
+  const idxId = t.identifier(options.names.index)
   const newItemId = t.identifier('newItem')
   const newIdxId = t.identifier('newIdx')
   const eId = t.identifier('e')
@@ -36,8 +38,8 @@ export function buildKeyedListEntryArrows(options: KeyedListEntryArrowOptions): 
 }
 
 export function buildSimpleKeyedListEntryArrows(options: KeyedListEntryArrowOptions): KeyedListEntryArrows {
-  const itemId = t.identifier('item')
-  const idxId = t.identifier('idx')
+  const itemId = t.identifier(options.names.item)
+  const idxId = t.identifier(options.names.index)
   const newItemId = t.identifier('newItem')
   const newIdxId = t.identifier('newIdx')
   const eId = t.identifier('e')
@@ -62,7 +64,7 @@ function buildCreateEntryArrow(options: KeyedListEntryArrowOptions, itemId: Iden
   const rescueIfStmts: Statement[] = [
     t.variableDeclaration('const', [t.variableDeclarator(rawOnRescueId, buildUnwrap(itemId))]),
   ]
-  const rescueBody = buildRescueBody(options, rescuedId, rawOnRescueId, itemId, idxId)
+  const rescueBody = buildRescueBody(options, rescuedId, rawOnRescueId, itemId)
   rescueIfStmts.push(
     t.ifStatement(
       t.binaryExpression('!==', t.memberExpression(rescuedId, t.identifier('item')), rawOnRescueId),
@@ -91,7 +93,7 @@ function buildCreateEntryArrow(options: KeyedListEntryArrowOptions, itemId: Iden
       t.variableDeclaration('const', [
         t.variableDeclarator(
           rowDId,
-          t.callExpression(t.memberExpression(t.identifier('d'), t.identifier('child')), []),
+          t.callExpression(t.memberExpression(t.identifier(options.names.disposer), t.identifier('child')), []),
         ),
       ]),
     )
@@ -155,7 +157,7 @@ function buildSimpleCreateEntryArrow(
       t.variableDeclaration('const', [
         t.variableDeclarator(
           rowDId,
-          t.callExpression(t.memberExpression(t.identifier('d'), t.identifier('child')), []),
+          t.callExpression(t.memberExpression(t.identifier(options.names.disposer), t.identifier('child')), []),
         ),
       ]),
     )
@@ -194,12 +196,8 @@ function buildRescueBody(
   rescuedId: Identifier,
   rawOnRescueId: Identifier,
   itemId: Identifier,
-  idxId: Identifier,
 ): Statement[] {
   const body: Statement[] = [
-    t.variableDeclaration('const', [
-      t.variableDeclarator(t.identifier('__prev'), t.memberExpression(rescuedId, t.identifier('item'))),
-    ]),
     t.expressionStatement(
       t.assignmentExpression('=', t.memberExpression(rescuedId, t.identifier('item')), rawOnRescueId),
     ),
@@ -229,8 +227,6 @@ function buildRescueBody(
         t.callExpression(t.identifier(options.prName), [
           t.memberExpression(rescuedId, t.identifier('element')),
           itemId,
-          t.identifier('__prev'),
-          idxId,
         ]),
       ),
     )
@@ -245,17 +241,7 @@ function buildPatchEntryArrow(
   newIdxId: Identifier,
 ): Expression {
   const patchEntryStmts: Statement[] = []
-  const prevId = t.identifier('__prev')
   const rawNewId = t.identifier('__raw')
-  const patchParams = t.isArrowFunctionExpression(options.patchRowExpr) ? options.patchRowExpr.params : []
-  const needsPrev = patchParams.some((param) => t.isIdentifier(param, { name: 'prev' }))
-  const needsIdx = patchParams.some((param) => t.isIdentifier(param) && param.name === (options.keyIdxName || 'idx'))
-
-  if (needsPrev) {
-    patchEntryStmts.push(
-      t.variableDeclaration('const', [t.variableDeclarator(prevId, t.memberExpression(eId, t.identifier('item')))]),
-    )
-  }
   patchEntryStmts.push(
     t.variableDeclaration('const', [t.variableDeclarator(rawNewId, buildUnwrap(newItemId))]),
     t.expressionStatement(t.assignmentExpression('=', t.memberExpression(eId, t.identifier('item')), rawNewId)),
@@ -278,8 +264,6 @@ function buildPatchEntryArrow(
 
   if (options.patchRowExpr) {
     const args: Expression[] = [t.memberExpression(eId, t.identifier('element')), newItemId]
-    if (needsPrev) args.push(prevId)
-    if (needsIdx) args.push(newIdxId)
     patchEntryStmts.push(t.expressionStatement(t.callExpression(t.identifier(options.prName), args)))
   }
 

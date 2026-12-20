@@ -37,7 +37,7 @@ export function emitMountSlot(slot: Slot, stmts: Statement[], ctx: EmitContext):
     return
   }
   if (ctx.directFactoryComponents?.has(tag)) {
-    emitDirectFactoryMount(tag, anchorId, propsObj, attrs, stmts, slot.index)
+    emitDirectFactoryMount(tag, anchorId, propsObj, attrs, stmts, ctx, slot.index)
     return
   }
   ctx.importsNeeded.add('mount')
@@ -47,7 +47,7 @@ export function emitMountSlot(slot: Slot, stmts: Statement[], ctx: EmitContext):
         t.identifier(tag),
         t.memberExpression(anchorId, t.identifier('parentNode')),
         propsObj,
-        t.identifier('d'),
+        t.identifier(ctx.names.disposer),
         anchorId,
         t.thisExpression(),
       ]),
@@ -113,7 +113,7 @@ function emitDirectClassMount(
       ]),
     ),
     t.expressionStatement(
-      t.callExpression(t.memberExpression(t.identifier('d'), t.identifier('add')), [
+      t.callExpression(t.memberExpression(t.identifier(ctx.names.disposer), t.identifier('add')), [
         t.arrowFunctionExpression([], t.callExpression(t.memberExpression(instId, t.identifier('dispose')), [])),
       ]),
     ),
@@ -126,6 +126,7 @@ function emitDirectFactoryMount(
   propsObj: Expression,
   attrs: any[],
   stmts: Statement[],
+  ctx: EmitContext,
   slotIndex: number,
 ): void {
   const thunksId = t.identifier('__th' + slotIndex)
@@ -180,7 +181,7 @@ function emitDirectFactoryMount(
     t.variableDeclaration('const', [
       t.variableDeclarator(
         disposerId,
-        t.callExpression(t.memberExpression(t.identifier('d'), t.identifier('child')), []),
+        t.callExpression(t.memberExpression(t.identifier(ctx.names.disposer), t.identifier('child')), []),
       ),
     ]),
     t.variableDeclaration('const', [

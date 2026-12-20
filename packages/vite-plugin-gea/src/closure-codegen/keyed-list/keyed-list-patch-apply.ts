@@ -5,12 +5,7 @@ import { t } from '../../utils/babel-interop.ts'
 import type { PatchRowPlan } from './keyed-list-patch-scan.ts'
 import { cloneAndSubstituteIdents, extractWalkFromExpr, rewriteWalksWithPrefixPiggyback } from './keyed-list-walks.ts'
 
-export function applyPatchRowPlan(
-  block: BlockStatement,
-  plan: PatchRowPlan,
-  itemName: string,
-  idxParam: any,
-): Expression {
+export function applyPatchRowPlan(block: BlockStatement, plan: PatchRowPlan, itemName: string): Expression {
   const keep2 = pruneExtractedCreateItemStatements(plan.keep, plan.deadBindings)
   const returnIdx = findReturnIndex(keep2)
   const subst: Record<string, string> = { el: 'root' }
@@ -24,35 +19,12 @@ export function applyPatchRowPlan(
   keep2.splice(returnIdx, 0, ...inlineStmts)
   block.body = keep2
 
-  const elParam = t.identifier('el')
-  const itemParam = t.identifier('item')
-  const prevParam = t.identifier('prev')
-  const idxId = t.isIdentifier(idxParam) ? idxParam : t.identifier('idx')
-  const params = [elParam, itemParam]
-  if (referencesIdentifier(plan.patchStmts, prevParam.name)) params.push(prevParam)
-  if (referencesIdentifier(plan.patchStmts, idxId.name)) params.push(idxId)
-  return t.arrowFunctionExpression(params, t.blockStatement(plan.patchStmts))
-}
-
-function referencesIdentifier(node: any, name: string): boolean {
-  let found = false
-  const visit = (current: any): void => {
-    if (found || !current || typeof current !== 'object') return
-    if (Array.isArray(current)) {
-      for (const child of current) visit(child)
-      return
-    }
-    if (t.isIdentifier(current, { name })) {
-      found = true
-      return
-    }
-    for (const key of Object.keys(current)) {
-      if (key === 'loc' || key === 'start' || key === 'end' || key === 'type') continue
-      visit(current[key])
-    }
-  }
-  visit(node)
-  return found
+  // Patch writes are synthesized solely from DOM walks and item paths.
+  // A source index named "item" or "el" is unrelated to these bindings.
+  return t.arrowFunctionExpression(
+    [t.identifier('el'), t.identifier('item')],
+    t.blockStatement([...plan.writes.keys()]),
+  )
 }
 
 function pruneExtractedCreateItemStatements(keep: Statement[], deadBindings: Set<string>): Statement[] {

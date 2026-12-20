@@ -22,7 +22,7 @@ export function emitConditionalSlot(slot: Slot, stmts: Statement[], ctx: EmitCon
         t.callExpression(t.identifier('conditionalTruthy'), [
           t.memberExpression(anchorId, t.identifier('parentNode')),
           anchorId,
-          t.identifier('d'),
+          t.identifier(ctx.names.disposer),
           ctx.reactiveRoot,
           condFn,
           mkTrue,
@@ -40,7 +40,7 @@ export function emitConditionalSlot(slot: Slot, stmts: Statement[], ctx: EmitCon
       t.callExpression(t.identifier('conditional'), [
         t.memberExpression(anchorId, t.identifier('parentNode')),
         anchorId,
-        t.identifier('d'),
+        t.identifier(ctx.names.disposer),
         ctx.reactiveRoot,
         condFn,
         mkTrue,
@@ -57,7 +57,7 @@ export function emitConditionalSlot(slot: Slot, stmts: Statement[], ctx: EmitCon
 function buildBranchFn(branchExpr: any, ctx: EmitContext): Expression {
   if (!branchExpr || t.isNullLiteral(branchExpr) || t.isIdentifier(branchExpr, { name: 'undefined' })) {
     return t.arrowFunctionExpression(
-      [t.identifier('d')],
+      [t.identifier(ctx.names.disposer)],
       t.callExpression(t.memberExpression(t.identifier('document'), t.identifier('createComment')), [
         t.stringLiteral(''),
       ]),
@@ -65,14 +65,14 @@ function buildBranchFn(branchExpr: any, ctx: EmitContext): Expression {
   }
   if (t.isStringLiteral(branchExpr)) {
     return t.arrowFunctionExpression(
-      [t.identifier('d')],
+      [t.identifier(ctx.names.disposer)],
       t.callExpression(t.memberExpression(t.identifier('document'), t.identifier('createTextNode')), [branchExpr]),
     )
   }
   if (t.isJSXElement(branchExpr) || t.isJSXFragment(branchExpr)) {
     // Recursive lowering: branch becomes its own template + clone block
     const block = compileJsxToBlock(branchExpr, ctx)
-    return t.arrowFunctionExpression([t.identifier('d')], block)
+    return t.arrowFunctionExpression([t.identifier(ctx.names.disposer)], block)
   }
   // Nested conditional alternates (`cond1 ? <A> : cond2 ? <B> : <C>`) or
   // `cond && <X>` chains — produced by `foldEarlyReturnGuards` from multiple
@@ -84,7 +84,7 @@ function buildBranchFn(branchExpr: any, ctx: EmitContext): Expression {
       t.jsxExpressionContainer(branchExpr as Expression),
     ])
     const block = compileJsxToBlock(fragment, ctx)
-    return t.arrowFunctionExpression([t.identifier('d')], block)
+    return t.arrowFunctionExpression([t.identifier(ctx.names.disposer)], block)
   }
   // Compiler-emitted hoisted-const IIFE (tagged by foldEarlyReturnGuards and
   // foldConditionalReturn).
@@ -124,7 +124,8 @@ function buildBranchFn(branchExpr: any, ctx: EmitContext): Expression {
         ctx.bindings.clear()
         for (const [k, v] of saved) ctx.bindings.set(k, v)
       }
-      if (kept) return t.arrowFunctionExpression([t.identifier('d')], t.blockStatement([...kept, ...inner.body]))
+      if (kept)
+        return t.arrowFunctionExpression([t.identifier(ctx.names.disposer)], t.blockStatement([...kept, ...inner.body]))
       // A class template drops ALL VariableDeclarations. Every identifier in
       // hoisted consts has been registered via collectBindings and gets inlined
       // into JSX slot expressions via substituteBindings — the kept `const`
@@ -134,7 +135,7 @@ function buildBranchFn(branchExpr: any, ctx: EmitContext): Expression {
       // for side-effect preservation.
       const keptHoisted = hoisted.filter((s: any) => !t.isVariableDeclaration(s))
       const combined = t.blockStatement([...keptHoisted, ...inner.body])
-      return t.arrowFunctionExpression([t.identifier('d')], combined)
+      return t.arrowFunctionExpression([t.identifier(ctx.names.disposer)], combined)
     }
   }
   // Bare identifier / expression — substitute bindings and handle three cases:
@@ -144,7 +145,7 @@ function buildBranchFn(branchExpr: any, ctx: EmitContext): Expression {
   const substituted = substituteBindings(branchExpr, ctx.bindings)
   if (t.isIdentifier(substituted) || t.isMemberExpression(substituted)) {
     return t.arrowFunctionExpression(
-      [t.identifier('d')],
+      [t.identifier(ctx.names.disposer)],
       t.callExpression(t.memberExpression(t.identifier('document'), t.identifier('createTextNode')), [
         t.callExpression(t.identifier('String'), [substituted as Expression]),
       ]),
@@ -163,7 +164,7 @@ function buildBranchFn(branchExpr: any, ctx: EmitContext): Expression {
   }
   // Generic fallback: empty comment.
   return t.arrowFunctionExpression(
-    [t.identifier('d')],
+    [t.identifier(ctx.names.disposer)],
     t.callExpression(t.memberExpression(t.identifier('document'), t.identifier('createComment')), [
       t.stringLiteral(''),
     ]),

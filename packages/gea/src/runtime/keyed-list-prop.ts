@@ -1,6 +1,6 @@
 import { GEA_PROXY_RAW } from './symbols'
 import type { Change } from '../store'
-import { GEA_DIRTY, GEA_DIRTY_PROPS } from './dirty-symbols'
+import { GEA_DIRTY, GEA_DIRTY_PROPS, prepareDirtyFields } from './dirty-symbols'
 import type { Disposer } from './disposer'
 
 // A top-level FUNCTION DECLARATION, not a `const` holding an arrow: an
@@ -90,6 +90,7 @@ export function keyedListProp(cfg: PropKeyedListConfig): void {
   }
 
   const reconcile = (arr: any[], changes?: Change[]): void => {
+    prepareDirtyFields(changes)
     if (arr === prevArrRef && entries.length === arr.length) {
       let structural = false
       let aipuOnly = changes && changes.length > 0

@@ -265,7 +265,7 @@ export function emitRelationalClassSetup(
     stmts.push(
       t.expressionStatement(
         t.callExpression(t.identifier(helperName), [
-          t.identifier('d'),
+          t.identifier(ctx.names.disposer),
           m.storeRoot,
           pathOrPropArg,
           lookupArrow,
@@ -281,7 +281,7 @@ export function emitRelationalClassSetup(
   stmts.push(
     t.expressionStatement(
       t.callExpression(t.identifier(helperName), [
-        t.identifier('d'),
+        t.identifier(ctx.names.disposer),
         m.storeRoot,
         pathOrPropArg,
         t.cloneNode(mapId) as any,

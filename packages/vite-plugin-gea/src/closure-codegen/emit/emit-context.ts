@@ -12,7 +12,25 @@ export interface DirectFnEventTypes {
   fastEventTypes: Set<string>
 }
 
+// Pick names before lowering. User expressions can move into nested factories,
+// so even free references must be protected from generated parameters.
+export function parameterNames(...sources: t.Node[]) {
+  const used = new Set<string>()
+  for (const source of sources) {
+    t.traverseFast(source, (node) => {
+      if (t.isIdentifier(node) || t.isJSXIdentifier(node)) used.add(node.name)
+    })
+  }
+  function free(base: string): string {
+    let name = base
+    for (let i = 1; used.has(name); i++) name = base + i
+    return name
+  }
+  return { disposer: free('d'), item: free('item'), index: free('idx') }
+}
+
 export interface EmitContext {
+  names: ReturnType<typeof parameterNames>
   /** Accumulated module-top template decls (hoisted `_tpl<N>` consts). */
   templateDecls: Statement[]
   /** Set of compiler-runtime helper names used (compiler adds imports for these). */
@@ -127,8 +145,9 @@ export interface GeaIrTemplateRecord {
   template: GeaIrTemplate
 }
 
-export function createEmitContext(reactiveRoot?: Expression): EmitContext {
+export function createEmitContext(reactiveRoot?: Expression, names = parameterNames()): EmitContext {
   return {
+    names,
     templateDecls: [],
     importsNeeded: new Set(),
     tplCounter: 0,

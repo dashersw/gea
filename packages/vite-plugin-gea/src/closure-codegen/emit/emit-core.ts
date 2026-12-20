@@ -125,7 +125,12 @@ export function compileJsxToBlockWithSlots(jsxRoot: any, ctx: EmitContext): { bl
         const args =
           helperName === 'delegateClick'
             ? [t.identifier('root'), t.arrayExpression(pairs)]
-            : [t.identifier('root'), t.stringLiteral(eventType), t.arrayExpression(pairs), t.identifier('d')]
+            : [
+                t.identifier('root'),
+                t.stringLiteral(eventType),
+                t.arrayExpression(pairs),
+                t.identifier(ctx.names.disposer),
+              ]
         stmts.push(t.expressionStatement(t.callExpression(t.identifier(helperName), args)))
         if (helperName === 'delegateClick') ctx._documentClickDelegateInstalled = true
       }

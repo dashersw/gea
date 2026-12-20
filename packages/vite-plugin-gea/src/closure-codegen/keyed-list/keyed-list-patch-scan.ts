@@ -1,4 +1,4 @@
-import type { BlockStatement, Statement } from '@babel/types'
+import type { BlockStatement, IfStatement, Statement } from '@babel/types'
 
 import { t } from '../../utils/babel-interop.ts'
 
@@ -6,7 +6,7 @@ import { buildPatchWrite } from './keyed-list-patch-write.ts'
 import { extractWalkAndKindsFromExpr, type WalkKind } from './keyed-list-walks.ts'
 
 export interface PatchRowPlan {
-  patchStmts: Statement[]
+  writes: Map<IfStatement, string>
   initStmts: Statement[]
   keep: Statement[]
   deadBindings: Set<string>
@@ -39,7 +39,7 @@ export function collectPatchRowPlan(
   }
 
   const nonDirectTextWalks = collectNonDirectTextWalks(block)
-  const plan: PatchRowPlan = { patchStmts: [], initStmts: [], keep: [], deadBindings: new Set() }
+  const plan: PatchRowPlan = { writes: new Map(), initStmts: [], keep: [], deadBindings: new Set() }
   const stashSlots = new Map<string, number>()
 
   for (const stmt of block.body) {
@@ -75,7 +75,7 @@ export function collectPatchRowPlan(
     })
     if (result.kind === 'keep') plan.keep.push(stmt)
     else if (result.kind === 'write') {
-      plan.patchStmts.push(result.patchStmt)
+      plan.writes.set(result.patchStmt, result.field)
       plan.initStmts.push(result.initStmt)
       for (const name of result.deadBindings) plan.deadBindings.add(name)
     }

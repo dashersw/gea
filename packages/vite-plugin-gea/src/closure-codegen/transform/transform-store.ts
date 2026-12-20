@@ -136,9 +136,12 @@ const __flush = () => {
     if (bucket) for (const h of bucket) h(__store[prop], changes);
   }
 };
-const __queue = (prop, change = {}) => {
+const __queue = (prop, rec) => {
   if (!__ready || !__obs.has(prop)) return;
-  const rec = { prop, pathParts: [prop], type: "update", target: __store, ...change };
+  rec.prop = prop;
+  rec.pathParts = [prop];
+  rec.type ??= "update";
+  rec.target = __store;
   const arr = __pending.get(prop);
   if (arr) arr.push(rec);
   else __pending.set(prop, [rec]);
@@ -161,8 +164,7 @@ const __wrapRow = (row) => {
       if (old === value) return true;
       obj[prop] = value;
       obj[GEA_DIRTY] = true;
-      (obj[GEA_DIRTY_PROPS] ??= new Set()).add(prop);
-      __queue("data", { previousValue: old, newValue: value });
+      __queue("data", { row: obj, field: prop, previousValue: old, newValue: value });
       return true;
     }
   });
@@ -285,7 +287,6 @@ function transformLeanDataSelectedStore(
       [
         t.importSpecifier(t.identifier('GEA_PROXY_RAW'), t.identifier('GEA_PROXY_RAW')),
         t.importSpecifier(t.identifier('GEA_DIRTY'), t.identifier('GEA_DIRTY')),
-        t.importSpecifier(t.identifier('GEA_DIRTY_PROPS'), t.identifier('GEA_DIRTY_PROPS')),
         t.importSpecifier(t.identifier('GEA_OBSERVE_DIRECT'), t.identifier('GEA_OBSERVE_DIRECT')),
       ],
       t.stringLiteral(COMPILER_RUNTIME_ID),

@@ -1,6 +1,6 @@
 import { GEA_PROXY_RAW } from './symbols'
 import { GEA_OBSERVE_DIRECT } from './internal-symbols'
-import { GEA_DIRTY, GEA_DIRTY_PROPS } from './dirty-symbols'
+import { GEA_DIRTY } from './dirty-symbols'
 import { trackRead } from './with-tracking'
 import { isClassConstructorValue } from './class-constructor'
 import type { Change } from '../store'
@@ -141,7 +141,13 @@ function _hasQueuedConsumers<S>(state: LeanState<S>, prop: string): boolean {
 function _queue<S>(state: LeanState<S>, prop: string, change: Partial<Change> = {}): void {
   if (!state.ready) return
   if (!_hasQueuedConsumers(state, prop)) return
-  const rec: Change = { prop, pathParts: [prop], type: 'update', target: state.proxy, ...change }
+  // Each caller supplies a fresh record. Keep the row and field on it
+  // without allocating a second object per property write.
+  const rec = change as Change
+  rec.prop = prop
+  rec.pathParts = [prop]
+  rec.type ??= 'update'
+  rec.target = state.proxy
   const pending = state.pending ?? (state.pending = new Map())
   const arr = pending.get(prop)
   if (arr) arr.push(rec)
@@ -201,7 +207,8 @@ function _wrap<S, V>(state: LeanState<S>, target: V, rootProp: string): V {
       const old = obj[prop]
       if (old === value) return true
       obj[prop] = value
-      if (Array.isArray(obj)) {
+      const array = Array.isArray(obj)
+      if (array) {
         if (value && typeof value === 'object') (value as Record<symbol, unknown>)[GEA_DIRTY] = true
         const idx = +prop
         if (Number.isInteger(idx)) {
@@ -210,10 +217,13 @@ function _wrap<S, V>(state: LeanState<S>, target: V, rootProp: string): V {
         }
       } else {
         ;(obj as Record<symbol, unknown>)[GEA_DIRTY] = true
-        const dirtyProps = ((obj as Record<symbol, unknown>)[GEA_DIRTY_PROPS] ??= new Set()) as Set<string>
-        dirtyProps.add(prop)
       }
-      _queue(state, rootProp, { previousValue: old, newValue: value })
+      _queue(state, rootProp, {
+        row: array ? undefined : obj,
+        field: prop,
+        previousValue: old,
+        newValue: value,
+      })
       return true
     },
     deleteProperty(obj, prop) {

@@ -31,7 +31,7 @@ import type { Disposer } from './disposer'
 import { subscribe } from './subscribe'
 import { withTracking } from './with-tracking'
 import type { Change } from '../store'
-import { GEA_DIRTY, GEA_DIRTY_PROPS } from './dirty-symbols'
+import { GEA_DIRTY, GEA_DIRTY_PROPS, prepareDirtyFields } from './dirty-symbols'
 import { GEA_PROXY_RAW } from './symbols'
 import { lis } from './keyed-list/lis'
 import type { Entry } from './keyed-list/types'
@@ -179,6 +179,7 @@ export function keyedList<T>(cfg: KeyedListConfig<T>): void {
 
   // ── Reconciliation ────────────────────────────────────────────────────
   const reconcile = (arr: T[], changes?: Change[]): void => {
+    prepareDirtyFields(changes)
     // Same array ref + same length → structural no-op. Dirty-bit scan
     // picks up in-place item writes.
     if (arr === prevArrRef && entries.length === arr.length) {

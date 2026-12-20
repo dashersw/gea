@@ -1,4 +1,4 @@
-import type { Expression, Statement } from '@babel/types'
+import type { Expression, IfStatement, Statement } from '@babel/types'
 
 import { t } from '../../utils/babel-interop.ts'
 
@@ -27,6 +27,7 @@ export interface KeyedListCreateItemOptions {
 
 export interface KeyedListCreateItemResult {
   createItem: Expression
+  writes?: Map<IfStatement, string>
   patchRowExpr: Expression | null
   relMatches: RelationalClassMatch[]
   rowEventTypes: Set<string>
@@ -37,6 +38,7 @@ export interface KeyedListCreateItemResult {
 export function buildKeyedListCreateItem(options: KeyedListCreateItemOptions): KeyedListCreateItemResult {
   const { cbBody, itemParam, idxParam, ctx, stmts, substitutedKeyExpr } = options
   let createItem: Expression
+  let writes: Map<IfStatement, string> | undefined
   let patchRowExpr: Expression | null = null
   let relMatches: RelationalClassMatch[] = []
   const prevRowHandlers = ctx._rowEventHandlers
@@ -68,7 +70,9 @@ export function buildKeyedListCreateItem(options: KeyedListCreateItemOptions): K
       const capturePatchTargets = slots.some(({ kind }) =>
         ['conditional', 'mount', 'direct-fn', 'keyed-list', 'html', 'spread', 'ref'].includes(kind),
       )
-      patchRowExpr = extractPatchRowFromBlock(block, itemName, idxParam, capturePatchTargets)
+      const result = extractPatchRowFromBlock(block, itemName, capturePatchTargets)
+      patchRowExpr = result.patch
+      writes = result.writes
       if (patchRowExpr) ctx.importsNeeded.add('GEA_DIRTY_PROPS')
       const sharedHandlerMap = extractSharedHandlersFromBlock(block, itemName, idxParam, stmts, ctx)
       rewriteRowEventHandlers(ctx, sharedHandlerMap)
@@ -78,16 +82,19 @@ export function buildKeyedListCreateItem(options: KeyedListCreateItemOptions): K
       inlineKeyedListRootStamps(block.body, itemName, ctx)
     }
 
-    createItem = t.arrowFunctionExpression([itemParam, idxParam, t.identifier('d')], block)
+    createItem = t.arrowFunctionExpression([itemParam, idxParam, t.identifier(ctx.names.disposer)], block)
   } else if (cbBody && (t.isConditionalExpression(cbBody) || t.isLogicalExpression(cbBody))) {
     createItem = buildConditionalCreateItem(cbBody, itemParam, idxParam, ctx)
   } else if (cbBody && t.isBlockStatement(cbBody)) {
     createItem = buildBlockCreateItem(cbBody, itemParam, idxParam, ctx)
   } else {
-    createItem = t.arrowFunctionExpression([itemParam, idxParam, t.identifier('d')], cbBody ?? t.nullLiteral())
+    createItem = t.arrowFunctionExpression(
+      [itemParam, idxParam, t.identifier(ctx.names.disposer)],
+      cbBody ?? t.nullLiteral(),
+    )
   }
 
-  return { createItem, patchRowExpr, relMatches, rowEventTypes, rowFastEventTypes, prevRowHandlers }
+  return { createItem, writes, patchRowExpr, relMatches, rowEventTypes, rowFastEventTypes, prevRowHandlers }
 }
 
 function detectRelationalClasses(cbBody: any, itemParam: any, ctx: EmitContext): RelationalClassMatch[] {
@@ -170,7 +177,7 @@ function buildConditionalCreateItem(cbBody: any, itemParam: any, idxParam: any, 
       t.blockStatement(compileBranch(elseBranch, ctx)),
     ),
   )
-  return t.arrowFunctionExpression([itemParam, idxParam, t.identifier('d')], t.blockStatement(bodyStmts))
+  return t.arrowFunctionExpression([itemParam, idxParam, t.identifier(ctx.names.disposer)], t.blockStatement(bodyStmts))
 }
 
 function compileBranch(branch: any, ctx: EmitContext): Statement[] {
@@ -210,7 +217,7 @@ function buildBlockCreateItem(cbBody: any, itemParam: any, idxParam: any, ctx: E
     precedingStmts.push(stmt)
   }
   return t.arrowFunctionExpression(
-    [itemParam, idxParam, t.identifier('d')],
+    [itemParam, idxParam, t.identifier(ctx.names.disposer)],
     inlined ? t.blockStatement(precedingStmts) : cbBody,
   )
 }

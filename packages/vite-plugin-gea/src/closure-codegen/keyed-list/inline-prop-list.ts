@@ -16,6 +16,7 @@ export interface InlinePropKeyedListOptions {
   createEntryArrow: Expression
   patchEntryArrow: Expression
   relMatches: RelationalClassMatch[]
+  fieldMask?: Expression | null
   compact?: boolean
   componentCompact?: boolean
   ctx: EmitContext
@@ -28,6 +29,7 @@ const INLINE_PROP_LIST_SOURCE = `{
   const __kl_key = __KEY__;
   const __kl_create = __CREATE__;
   const __kl_patch = __PATCH__;
+  __MASK_LOOKUP__
   const __kl_unwrap = (v) => (v && typeof v === "object" && v[GEA_PROXY_RAW]) || v;
   const __kl_resolve = () => {
     const v = __kl_root?.[__PROP__];
@@ -37,15 +39,14 @@ const INLINE_PROP_LIST_SOURCE = `{
   const __kl_byKey = new Map();
   __BYKEY_CREATED__;
   const __kl_remove = (entry) => {
-    entry.disposer?.dispose();
+    __DISPOSE_ENTRY__
     __kl_byKey.delete(entry.key);
-    if (entry.element.parentNode) entry.element.parentNode.removeChild(entry.element);
+    entry.element.remove();
   };
-  const __kl_first = __kl_resolve();
-  if (__kl_first.length > 0) {
+  const __kl_append = (arr) => {
     const frag = __kl_container.ownerDocument.createDocumentFragment();
-    for (let i = 0; i < __kl_first.length; i++) {
-      const item = __kl_first[i];
+    for (let i = __kl_entries.length; i < arr.length; i++) {
+      const item = arr[i];
       const entry = __kl_create(item, i);
       __kl_entries.push(entry);
       __kl_byKey.set(entry.key, entry);
@@ -57,83 +58,47 @@ const INLINE_PROP_LIST_SOURCE = `{
     }
     __kl_container.insertBefore(frag, __kl_anchor);
   }
+  const __kl_first = __kl_resolve();
+  if (__kl_first.length > 0) __kl_append(__kl_first);
   let __kl_prev = __kl_first;
   const __kl_reconcile = (arr, changes) => {
     if (!Array.isArray(arr)) arr = [];
-    if (changes && changes.length > 0) {
+    let structural = false;
+    let appended = 0;
+    let aipuOnly = changes && changes.length > 0;
+    if (aipuOnly) {
       let aipuPatchable = true;
       for (let i = 0; i < changes.length; i++) {
         const change = changes[i];
-        const idx = change.arix;
-        if (!change.aipu || idx < 0 || idx >= __kl_entries.length || (!change.itemDirty && __kl_entries[idx].key !== __kl_key(change.newValue, idx))) {
-          aipuPatchable = false;
-          break;
+        appended = change.type === "append" ? appended + change.count : NaN;
+        if (change.aipu) {
+          structural = true;
+          const idx = change.arix;
+          if (aipuOnly && aipuPatchable && (idx < 0 || idx >= __kl_entries.length || (!change.itemDirty && __kl_entries[idx].key !== __kl_key(change.newValue, idx)))) aipuPatchable = false;
+        } else {
+          aipuOnly = false;
+          if (change.type === "append" || change.type === "remove" || change.type === "delete" || change.type === "reorder") structural = true;
+          __PREPARE_MASK__
         }
       }
-      if (aipuPatchable) {
+      if (aipuOnly && aipuPatchable) {
+        const last = changes.length > 1 ? new Map() : null;
+        if (last) for (let i = 0; i < changes.length; i++) last.set(changes[i].arix, i);
         for (let i = 0; i < changes.length; i++) {
           const idx = changes[i].arix;
-          let superseded = false;
-          for (let j = i + 1; j < changes.length; j++) {
-            if (changes[j].arix === idx) {
-              superseded = true;
-              break;
-            }
-          }
-          if (superseded) continue;
+          if (last && last.get(idx) !== i) continue;
           const item = changes[i].newValue;
           __kl_patch(__kl_entries[idx], item, idx);
           if (item && typeof item === "object") {
             item[GEA_DIRTY] = false;
             item[GEA_DIRTY_PROPS]?.clear();
           }
-          __kl_entries[idx].item = __kl_unwrap(item);
-          if (__kl_prev && __kl_prev.length === __kl_entries.length) __kl_prev[idx] = __kl_unwrap(item);
         }
         return;
       }
-      let dirtyOnly = true;
-      for (let i = 0; i < changes.length; i++) {
-        const change = changes[i];
-        if (change.aipu || change.type === "append" || change.type === "remove" || change.type === "delete" || change.type === "reorder") {
-          dirtyOnly = false;
-          break;
-        }
-      }
-      if (dirtyOnly) {
-        const raw = arr[GEA_PROXY_RAW] || arr;
-        if (__kl_entries.length === arr.length) {
-          let patched = false;
-          for (let i = 0; i < raw.length; i++) {
-            const item = raw[i];
-            if (item && typeof item === "object" && item[GEA_DIRTY]) {
-              __kl_patch(__kl_entries[i], item, i);
-              item[GEA_DIRTY] = false;
-              item[GEA_DIRTY_PROPS]?.clear();
-              __kl_entries[i].item = item;
-              patched = true;
-            }
-          }
-          if (patched) return;
-        }
-      }
     }
     const raw = arr[GEA_PROXY_RAW] || arr;
-    if (arr === __kl_prev && __kl_entries.length === arr.length) {
-      let structural = false;
-      let aipuOnly = changes && changes.length > 0;
-      if (changes && changes.length > 0) {
-        for (let i = 0; i < changes.length; i++) {
-          const change = changes[i];
-          if (change.type === "append" || change.type === "remove" || change.type === "delete" || change.type === "reorder") {
-            structural = true;
-            aipuOnly = false;
-            break;
-          }
-          if (!change.aipu) aipuOnly = false;
-          else structural = true;
-        }
-      }
+    if (raw === __kl_unwrap(__kl_prev) && __kl_entries.length === arr.length) {
       if (aipuOnly && changes.length === 2) {
         const a = changes[0].arix;
         const b = changes[1].arix;
@@ -145,8 +110,7 @@ const INLINE_PROP_LIST_SOURCE = `{
           if (entryA.key === newBKey && entryB.key === newAKey) {
             const refB = entryB.element.nextSibling;
             __kl_container.insertBefore(entryB.element, entryA.element);
-            if (refB) __kl_container.insertBefore(entryA.element, refB);
-            else __kl_container.appendChild(entryA.element);
+            __kl_container.insertBefore(entryA.element, refB);
             __kl_entries[a] = entryB;
             __kl_entries[b] = entryA;
             if (__kl_unwrap(arr[a]) !== entryB.item) __kl_patch(entryB, arr[a], a);
@@ -160,39 +124,20 @@ const INLINE_PROP_LIST_SOURCE = `{
         for (let i = 0; i < raw.length; i++) {
           const item = raw[i];
           if (item && typeof item === "object" && item[GEA_DIRTY]) {
+            __STORE_FIELDS__
             __kl_patch(__kl_entries[i], item, i);
             item[GEA_DIRTY] = false;
             item[GEA_DIRTY_PROPS]?.clear();
-            __kl_entries[i].item = item;
           }
         }
         return;
       }
     }
 
-    if (changes && changes.length > 0 && __kl_entries.length < arr.length) {
-      let onlyAppends = true;
-      let appendCount = 0;
-      for (let i = 0; i < changes.length; i++) {
-        if (changes[i].type !== "append") {
-          onlyAppends = false;
-          break;
-        }
-        appendCount += changes[i].count || 0;
-      }
-      if (onlyAppends && appendCount === arr.length - __kl_entries.length) {
-        const start = __kl_entries.length;
-        const frag = __kl_container.ownerDocument.createDocumentFragment();
-        for (let i = start; i < arr.length; i++) {
-          const entry = __kl_create(arr[i], i);
-          __kl_entries.push(entry);
-          __kl_byKey.set(entry.key, entry);
-          frag.appendChild(entry.element);
-        }
-        __kl_container.insertBefore(frag, __kl_anchor);
-        __kl_prev = arr;
-        return;
-      }
+    if (arr.length > __kl_entries.length && (!__kl_entries.length || appended === arr.length - __kl_entries.length)) {
+      __kl_append(arr);
+      __kl_prev = arr;
+      return;
     }
 
     if (changes && changes.length > 0 && __kl_entries.length > arr.length) {
@@ -238,27 +183,12 @@ const INLINE_PROP_LIST_SOURCE = `{
     const newLen = arr.length;
     const oldLen = __kl_entries.length;
 
-    if (oldLen === 0 && newLen > 0) {
-      const nextEntries = new Array(newLen);
-      const frag = __kl_container.ownerDocument.createDocumentFragment();
-      for (let i = 0; i < newLen; i++) {
-        const entry = __kl_create(arr[i], i);
-        nextEntries[i] = entry;
-        __kl_byKey.set(entry.key, entry);
-        frag.appendChild(entry.element);
-      }
-      __kl_container.insertBefore(frag, __kl_anchor);
-      __kl_entries = nextEntries;
-      __kl_prev = arr;
-      return;
-    }
-
     const newKeys = new Array(newLen);
     for (let i = 0; i < newLen; i++) newKeys[i] = __kl_key(arr[i], i);
 
     if (newLen === 0) {
       if (__kl_container.childNodes.length === oldLen + (__kl_anchor ? 1 : 0)) {
-        for (let i = 0; i < oldLen; i++) __kl_entries[i].disposer?.dispose();
+        __DISPOSE_ALL__
         __kl_container.textContent = "";
         if (__kl_anchor) __kl_container.appendChild(__kl_anchor);
       } else {
@@ -287,8 +217,7 @@ const INLINE_PROP_LIST_SOURCE = `{
         const entryB = __kl_entries[diffB];
         const refB = entryB.element.nextSibling;
         __kl_container.insertBefore(entryB.element, entryA.element);
-        if (refB) __kl_container.insertBefore(entryA.element, refB);
-        else __kl_container.appendChild(entryA.element);
+        __kl_container.insertBefore(entryA.element, refB);
         __kl_entries[diffA] = entryB;
         __kl_entries[diffB] = entryA;
         if (__kl_unwrap(arr[diffA]) !== entryB.item) __kl_patch(entryB, arr[diffA], diffA);
@@ -301,20 +230,13 @@ const INLINE_PROP_LIST_SOURCE = `{
     if (oldLen > 0 && newLen > 0 && __kl_container.childNodes.length === oldLen + (__kl_anchor ? 1 : 0)) {
       let disjoint = true;
       for (let i = 0; i < newLen; i++) {
-        let existing = null;
-        for (let j = 0; j < oldLen; j++) {
-          if (__kl_entries[j].key === newKeys[i]) {
-            existing = __kl_entries[j];
-            break;
-          }
-        }
-        if (existing) {
+        if (__kl_byKey.has(newKeys[i])) {
           disjoint = false;
           break;
         }
       }
       if (disjoint) {
-        for (let i = 0; i < oldLen; i++) __kl_entries[i].disposer?.dispose();
+        __DISPOSE_ALL__
         __kl_byKey.clear();
         const nextEntries = new Array(newLen);
         const nextNodes = new Array(newLen + (__kl_anchor ? 1 : 0));
@@ -336,13 +258,7 @@ const INLINE_PROP_LIST_SOURCE = `{
     const seenOld = new Array(oldLen).fill(false);
     const nextEntries = new Array(newLen);
     for (let i = 0; i < newLen; i++) {
-      let entry = null;
-      for (let j = 0; j < oldLen; j++) {
-        if (__kl_entries[j].key === newKeys[i]) {
-          entry = __kl_entries[j];
-          break;
-        }
-      }
+      const entry = __kl_byKey.get(newKeys[i]);
       if (entry) {
         const oldIdx = entry._i;
         seenOld[oldIdx] = true;
@@ -373,14 +289,12 @@ const INLINE_PROP_LIST_SOURCE = `{
     const off = __kl_root.observe(__PROP__, (_value, changes) => {
       __kl_reconcile(_value, changes);
     });
-    d.add(off);
+    __DISPOSER__.add(off);
   }
 }`
 
-const INLINE_PROP_LIST_BLOCK = parse(INLINE_PROP_LIST_SOURCE, {
-  sourceType: 'module',
-  plugins: ['optionalChaining'],
-}).program.body[0] as Statement
+const INLINE_PROP_LIST_BLOCK = listBlock(INLINE_PROP_LIST_SOURCE, false)
+const MASKED_INLINE_PROP_LIST_BLOCK = listBlock(INLINE_PROP_LIST_SOURCE, true)
 
 const INLINE_PROP_LIST_ANCHORLESS_SOURCE = INLINE_PROP_LIST_SOURCE.replace('  const __kl_anchor = __ANCHOR__;\n', '')
   .replaceAll('__kl_container.insertBefore(frag, __kl_anchor);', '__kl_container.appendChild(frag);')
@@ -390,10 +304,8 @@ const INLINE_PROP_LIST_ANCHORLESS_SOURCE = INLINE_PROP_LIST_SOURCE.replace('  co
   .replace('        if (__kl_anchor) nextNodes[newLen] = __kl_anchor;\n', '')
   .replace('    let nextRef = __kl_anchor;', '    let nextRef = null;')
 
-const INLINE_PROP_LIST_ANCHORLESS_BLOCK = parse(INLINE_PROP_LIST_ANCHORLESS_SOURCE, {
-  sourceType: 'module',
-  plugins: ['optionalChaining'],
-}).program.body[0] as Statement
+const INLINE_PROP_LIST_ANCHORLESS_BLOCK = listBlock(INLINE_PROP_LIST_ANCHORLESS_SOURCE, false)
+const MASKED_INLINE_PROP_LIST_ANCHORLESS_BLOCK = listBlock(INLINE_PROP_LIST_ANCHORLESS_SOURCE, true)
 
 const INLINE_PROP_LIST_COMPACT_ANCHORLESS_SOURCE = `{
   const __kl_container = __CONTAINER__;
@@ -418,10 +330,17 @@ const INLINE_PROP_LIST_COMPACT_ANCHORLESS_SOURCE = `{
     let __kl_entries = [];
     const __kl_byKey = new Map();
     __BYKEY_CREATED__;
+    __MASK_LOOKUP__
+    const __kl_clean = (item) => {
+      if (item && typeof item === "object") {
+        item[GEA_DIRTY] = false;
+        item[GEA_DIRTY_PROPS]?.clear();
+      }
+    };
     const __kl_remove = (entry) => {
-      entry.disposer?.dispose();
+      __DISPOSE_ENTRY__
       __kl_byKey.delete(entry.key);
-      if (entry.element.parentNode) entry.element.parentNode.removeChild(entry.element);
+      entry.element.remove();
     };
     const __kl_make = (arr, start, end) => {
       const raw = __kl_raw(arr);
@@ -432,15 +351,12 @@ const INLINE_PROP_LIST_COMPACT_ANCHORLESS_SOURCE = `{
         __kl_entries.push(entry);
         __kl_byKey.set(entry.key, entry);
         frag.appendChild(entry.element);
-        if (item && typeof item === "object") {
-          item[GEA_DIRTY] = false;
-          item[GEA_DIRTY_PROPS]?.clear();
-        }
+        __kl_clean(item);
       }
       __kl_container.appendChild(frag);
     };
     const __kl_replaceAll = (raw, newLen) => {
-      for (let i = 0; i < __kl_entries.length; i++) __kl_entries[i].disposer?.dispose();
+      __DISPOSE_ALL__
       __kl_byKey.clear();
       const nextEntries = new Array(newLen);
       const nextNodes = new Array(newLen);
@@ -453,82 +369,50 @@ const INLINE_PROP_LIST_COMPACT_ANCHORLESS_SOURCE = `{
       __kl_container.replaceChildren(...nextNodes);
       __kl_entries = nextEntries;
     };
-    const __kl_real_reconcile = (arr, changes) => {
+    const __kl_real_reconcile = (arr, changes = []) => {
       if (!Array.isArray(arr)) arr = [];
-      if (changes && changes.length > 0) {
+      let structural = false;
+      let appended = 0;
+      let aipuOnly = changes.length > 0;
+      if (aipuOnly) {
         let aipuPatchable = true;
         for (let i = 0; i < changes.length; i++) {
           const change = changes[i];
-          const idx = change.arix;
-          if (!change.aipu || idx < 0 || idx >= __kl_entries.length || (!change.itemDirty && __kl_entries[idx].key !== change.newValue.id)) {
-            aipuPatchable = false;
-            break;
+          appended = change.type === "append" ? appended + change.count : NaN;
+          if (change.aipu) {
+            structural = true;
+            const idx = change.arix;
+            if (aipuOnly && aipuPatchable && (idx < 0 || idx >= __kl_entries.length || (!change.itemDirty && __kl_entries[idx].key !== change.newValue?.id))) aipuPatchable = false;
+          } else {
+            aipuOnly = false;
+            if (change.type && change.type !== "update") structural = true;
+            __PREPARE_MASK__
           }
         }
-        if (aipuPatchable) {
+        if (aipuOnly && aipuPatchable) {
+          const last = changes.length > 1 ? new Map() : null;
+          if (last) for (let i = 0; i < changes.length; i++) last.set(changes[i].arix, i);
           for (let i = 0; i < changes.length; i++) {
             const idx = changes[i].arix;
-            let superseded = false;
-            for (let j = i + 1; j < changes.length; j++) {
-              if (changes[j].arix === idx) {
-                superseded = true;
-                break;
-              }
-            }
-            if (superseded) continue;
+            if (last && last.get(idx) !== i) continue;
             const item = changes[i].newValue;
             __kl_patch(__kl_entries[idx], item, idx);
-            if (item && typeof item === "object") {
-              item[GEA_DIRTY] = false;
-              item[GEA_DIRTY_PROPS]?.clear();
-            }
-            __kl_entries[idx].item = __kl_raw(item);
-            if (__kl_prev && __kl_prev.length === __kl_entries.length) __kl_prev[idx] = __kl_raw(item);
+            __kl_clean(item);
           }
           return;
         }
-        let dirtyOnly = true;
-        for (let i = 0; i < changes.length; i++) {
-          const change = changes[i];
-          if (change.aipu || change.type === "append" || change.type === "remove" || change.type === "delete" || change.type === "reorder") {
-            dirtyOnly = false;
-            break;
-          }
-        }
-        if (dirtyOnly) {
-          const raw = __kl_raw(arr);
-          if (__kl_entries.length === arr.length) {
-            let patched = false;
-            for (let i = 0; i < raw.length; i++) {
-              const item = raw[i];
-              if (item && typeof item === "object" && item[GEA_DIRTY]) {
-                __kl_patch(__kl_entries[i], item, i);
-                item[GEA_DIRTY] = false;
-                item[GEA_DIRTY_PROPS]?.clear();
-                __kl_entries[i].item = item;
-                patched = true;
-              }
-            }
-            if (patched) return;
+        const row = changes.length === 1 && changes[0].row;
+        if (row && arr === __kl_prev) {
+          const entry = __kl_byKey.get(row.id);
+          if (entry && entry.item === row) {
+            __kl_patch(entry, row);
+            __kl_clean(row);
+            return;
           }
         }
       }
       const raw = __kl_raw(arr);
-      if (arr === __kl_prev && __kl_entries.length === arr.length) {
-        let structural = false;
-        let aipuOnly = changes && changes.length > 0;
-        if (changes && changes.length > 0) {
-          for (let i = 0; i < changes.length; i++) {
-            const change = changes[i];
-            if (change.type === "append" || change.type === "remove" || change.type === "reorder") {
-              structural = true;
-              aipuOnly = false;
-              break;
-            }
-            if (!change.aipu) aipuOnly = false;
-            else structural = true;
-          }
-        }
+      if (raw === __kl_raw(__kl_prev) && __kl_entries.length === arr.length) {
         if (aipuOnly && changes.length === 2) {
           const a = changes[0].arix;
           const b = changes[1].arix;
@@ -537,13 +421,11 @@ const INLINE_PROP_LIST_COMPACT_ANCHORLESS_SOURCE = `{
           if (entryA && entryB && entryA.key === raw[b].id && entryB.key === raw[a].id) {
             const refB = entryB.element.nextSibling;
             __kl_container.insertBefore(entryB.element, entryA.element);
-            if (refB) __kl_container.insertBefore(entryA.element, refB);
-            else __kl_container.appendChild(entryA.element);
+            __kl_container.insertBefore(entryA.element, refB);
             __kl_entries[a] = entryB;
             __kl_entries[b] = entryA;
             if (__kl_raw(raw[a]) !== entryB.item) __kl_patch(entryB, raw[a], a);
             if (__kl_raw(raw[b]) !== entryA.item) __kl_patch(entryA, raw[b], b);
-            __kl_prev = arr;
             return;
           }
         }
@@ -551,33 +433,22 @@ const INLINE_PROP_LIST_COMPACT_ANCHORLESS_SOURCE = `{
           for (let i = 0; i < raw.length; i++) {
             const item = raw[i];
             if (item && typeof item === "object" && item[GEA_DIRTY]) {
+              __STORE_FIELDS__
               __kl_patch(__kl_entries[i], item, i);
-              item[GEA_DIRTY] = false;
-              item[GEA_DIRTY_PROPS]?.clear();
-              __kl_entries[i].item = item;
+              __kl_clean(item);
             }
           }
           return;
         }
       }
 
-      if (changes && changes.length > 0 && __kl_entries.length < arr.length) {
-        let appendCount = 0;
-        for (let i = 0; i < changes.length; i++) {
-          if (changes[i].type !== "append") {
-            appendCount = -1;
-            break;
-          }
-          appendCount += changes[i].count || 0;
-        }
-        if (appendCount === arr.length - __kl_entries.length) {
-          __kl_make(arr, __kl_entries.length, arr.length);
-          __kl_prev = arr;
-          return;
-        }
+      if (appended && appended === arr.length - __kl_entries.length) {
+        __kl_make(arr, __kl_entries.length, arr.length);
+        __kl_prev = arr;
+        return;
       }
 
-      if (changes && changes.length === 1 && changes[0].type === "remove" && __kl_entries.length - arr.length === 1) {
+      if (changes.length === 1 && changes[0].type === "remove" && __kl_entries.length - arr.length === 1) {
         const idx = changes[0].start;
         if (idx >= 0 && idx < __kl_entries.length) {
           __kl_remove(__kl_entries[idx]);
@@ -591,7 +462,7 @@ const INLINE_PROP_LIST_COMPACT_ANCHORLESS_SOURCE = `{
       const oldLen = __kl_entries.length;
       if (newLen === 0) {
         if (__kl_container.childNodes.length === oldLen) {
-          for (let i = 0; i < oldLen; i++) __kl_entries[i].disposer?.dispose();
+          __DISPOSE_ALL__
           __kl_container.textContent = "";
         } else for (let i = oldLen - 1; i >= 0; i--) __kl_remove(__kl_entries[i]);
         __kl_entries = [];
@@ -608,6 +479,7 @@ const INLINE_PROP_LIST_COMPACT_ANCHORLESS_SOURCE = `{
       __kl_replaceAll(raw, newLen);
       __kl_prev = arr;
     };
+
     __kl_reconcile = __kl_real_reconcile;
     __kl_real_reconcile(firstArr, firstChanges);
   };
@@ -617,14 +489,38 @@ const INLINE_PROP_LIST_COMPACT_ANCHORLESS_SOURCE = `{
     const off = __kl_root.observe(__PROP__, (_value, changes) => {
       __kl_reconcile(_value, changes);
     });
-    d.add(off);
+    __DISPOSER__.add(off);
   }
 }`
 
-const INLINE_PROP_LIST_COMPACT_ANCHORLESS_BLOCK = parse(INLINE_PROP_LIST_COMPACT_ANCHORLESS_SOURCE, {
-  sourceType: 'module',
-  plugins: ['optionalChaining'],
-}).program.body[0] as Statement
+function listBlock(template: string, masked: boolean) {
+  // Each observer derives its own mask from the batch. Dynamic consumers
+  // retain the field Set, and older stores can still supply an existing Set.
+  const prepare = masked
+    ? 'if (change.row) change.row[GEA_DIRTY] |= __kl_bit(change.field);'
+    : 'if (change.row) { change.row[GEA_DIRTY] = true; (change.row[GEA_DIRTY_PROPS] ??= new Set()).add(change.field); }'
+  const source = template
+    .replace('__MASK_LOOKUP__', masked ? 'const __kl_bit = field => __BIT__;' : '')
+    .replace('__PREPARE_MASK__', prepare)
+    .replace(
+      '__STORE_FIELDS__',
+      masked
+        ? 'if (item[GEA_DIRTY_PROPS]) for (const field of item[GEA_DIRTY_PROPS]) item[GEA_DIRTY] |= __kl_bit(field);'
+        : '',
+    )
+    .replace('__DISPOSE_ENTRY__', masked ? '' : 'entry.disposer?.dispose();')
+    .replaceAll(
+      '__DISPOSE_ALL__',
+      masked ? '' : 'for (let i = 0; i < __kl_entries.length; i++) __kl_entries[i].disposer?.dispose();',
+    )
+  return parse(source, {
+    sourceType: 'module',
+    plugins: ['optionalChaining'],
+  }).program.body[0] as Statement
+}
+
+const INLINE_PROP_LIST_COMPACT_ANCHORLESS_BLOCK = listBlock(INLINE_PROP_LIST_COMPACT_ANCHORLESS_SOURCE, false)
+const MASKED_COMPACT_BLOCK = listBlock(INLINE_PROP_LIST_COMPACT_ANCHORLESS_SOURCE, true)
 
 const INLINE_PROP_LIST_COMPONENT_SOURCE = `{
   const __kl_container = __CONTAINER__;
@@ -678,30 +574,24 @@ const INLINE_PROP_LIST_COMPONENT_SOURCE = `{
         }
       }
       if (aipuPatchable) {
+        const last = changes.length > 1 ? new Map() : null;
+        if (last) for (let i = 0; i < changes.length; i++) last.set(changes[i].arix, i);
         for (let i = 0; i < changes.length; i++) {
           const idx = changes[i].arix;
-          let superseded = false;
-          for (let j = i + 1; j < changes.length; j++) {
-            if (changes[j].arix === idx) {
-              superseded = true;
-              break;
-            }
-          }
-          if (superseded) continue;
+          if (last && last.get(idx) !== i) continue;
           const item = changes[i].newValue;
           __kl_patch(__kl_entries[idx], item, idx);
           if (item && typeof item === "object") {
             item[GEA_DIRTY] = false;
             item[GEA_DIRTY_PROPS]?.clear();
           }
-          __kl_entries[idx].item = __kl_raw(item);
-          if (__kl_prev && __kl_prev.length === __kl_entries.length) __kl_prev[idx] = __kl_raw(item);
         }
         return;
       }
       let dirtyOnly = true;
       for (let i = 0; i < changes.length; i++) {
         const change = changes[i];
+        if (change.row) change.row[GEA_DIRTY] = true;
         if (change.aipu || change.type === "append" || change.type === "remove" || change.type === "delete" || change.type === "reorder") {
           dirtyOnly = false;
           break;
@@ -791,7 +681,7 @@ const INLINE_PROP_LIST_COMPONENT_SOURCE = `{
     const off = __kl_root.observe(__PROP__, (_value, changes) => {
       __kl_reconcile(_value, changes);
     });
-    d.add(off);
+    __DISPOSER__.add(off);
   }
 }`
 
@@ -851,11 +741,11 @@ export function buildInlinePropKeyedListBlock(options: InlinePropKeyedListOption
   } else if (options.componentCompact) {
     sourceBlock = INLINE_PROP_LIST_COMPONENT_BLOCK
   } else if (options.compact && options.anchorless) {
-    sourceBlock = INLINE_PROP_LIST_COMPACT_ANCHORLESS_BLOCK
+    sourceBlock = options.fieldMask ? MASKED_COMPACT_BLOCK : INLINE_PROP_LIST_COMPACT_ANCHORLESS_BLOCK
   } else if (options.anchorless) {
-    sourceBlock = INLINE_PROP_LIST_ANCHORLESS_BLOCK
+    sourceBlock = options.fieldMask ? MASKED_INLINE_PROP_LIST_ANCHORLESS_BLOCK : INLINE_PROP_LIST_ANCHORLESS_BLOCK
   } else {
-    sourceBlock = INLINE_PROP_LIST_BLOCK
+    sourceBlock = options.fieldMask ? MASKED_INLINE_PROP_LIST_BLOCK : INLINE_PROP_LIST_BLOCK
   }
   // Without the template's locations: they are positions in the template
   // string, and the source map would point them at the user's file.
@@ -865,10 +755,12 @@ export function buildInlinePropKeyedListBlock(options: InlinePropKeyedListOption
     __ANCHOR__: anchorExpr,
     __CONTAINER__: options.containerId ?? t.memberExpression(options.anchorId, t.identifier('parentNode')),
     __ROOT__: options.listRoot,
+    __DISPOSER__: t.identifier(options.ctx.names.disposer),
     __PROP__: t.stringLiteral(options.prop),
     __KEY__: options.keyFn,
     __CREATE__: options.createEntryArrow,
     __PATCH__: options.patchEntryArrow,
+    ...(options.fieldMask ? { __BIT__: options.fieldMask } : {}),
   })
   replaceByKeyMarker(block, options.relMatches)
   // Embedded/native target only: the C++ store hub's `observe` notify is

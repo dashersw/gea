@@ -3,7 +3,8 @@ import { t } from '../../utils/babel-interop.ts'
 export function createItemBodyReferencesRowDisposer(fn: any): boolean {
   if (!t.isArrowFunctionExpression(fn) || !t.isBlockStatement(fn.body)) return true
   const param3 = fn.params[2]
-  const dName = t.isIdentifier(param3) ? param3.name : 'd'
+  if (!t.isIdentifier(param3)) return true
+  const dName = param3.name
   const safeCallees = new Set(['delegateEvent'])
   let found = false
   const walk = (node: any, inSafeCall: boolean): void => {

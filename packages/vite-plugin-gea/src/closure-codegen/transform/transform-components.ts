@@ -446,7 +446,7 @@ export function rewriteFnComponent(fnDecl: any, parentCtx: EmitContext): void {
   returnIdx = body.findIndex((s) => t.isReturnStatement(s))
   const jsxRoot = (body[returnIdx] as any).argument
 
-  const fnCtx = createEmitContext(t.identifier('props'))
+  const fnCtx = createEmitContext(t.identifier('props'), parentCtx.names)
   fnCtx.oneShotProps = parentCtx.directFnComponents?.has(fnName) === true
   const directParams = fnCtx.oneShotProps ? parentCtx.directFnComponentParams?.get(fnName) : undefined
   // Share the tpl/list counters with the parent so hoisted _tplN names don't collide
@@ -528,15 +528,15 @@ export function rewriteFnComponent(fnDecl: any, parentCtx: EmitContext): void {
 
   const precedingStmts: Statement[] = precedingRaw.map((s) => substituteBindings(s, fnCtx.bindings))
   const newBody = precedingStmts.concat(jsxBlock.body)
-  const usesDisposer = nodeContainsIdentifier(newBody, 'd')
+  const usesDisposer = nodeContainsIdentifier(newBody, fnCtx.names.disposer)
   if (!usesDisposer && fnName) parentCtx.directFnNoDisposer?.add(fnName)
 
   if (directParams) {
     fnDecl.params = directParams.locals.map((name) => t.identifier(name))
-    if (usesDisposer) fnDecl.params.push(t.identifier('d'))
+    if (usesDisposer) fnDecl.params.push(t.identifier(fnCtx.names.disposer))
   } else if (usesDisposer) {
-    if (fnDecl.params.length < 2) fnDecl.params.push(t.identifier('d'))
-    else fnDecl.params[1] = t.identifier('d')
+    if (fnDecl.params.length < 2) fnDecl.params.push(t.identifier(fnCtx.names.disposer))
+    else fnDecl.params[1] = t.identifier(fnCtx.names.disposer)
   }
 
   fnDecl.body.body = newBody
