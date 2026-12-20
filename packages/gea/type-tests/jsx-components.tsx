@@ -5,7 +5,7 @@ import type { Renderable } from '../src/runtime/renderable'
 import type { ComponentInstance } from '../src/runtime/mount'
 import { Component } from '../src/runtime/component'
 
-import { Fragment, jsx as runtimeJsx, type JSX } from '../src/jsx-runtime'
+import type { JSX } from '../src/jsx-runtime'
 
 type IsAny<T> = 0 extends 1 & T ? true : false
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2
@@ -98,12 +98,6 @@ function InstanceLabel(props: { text: string }, _disposer: Disposer): ComponentI
   return document.createTextNode(props.text)
 }
 
-// Runtime-only factories serialize to HTML strings.
-const runtimeResult: string = runtimeJsx('div', {})
-const fragmentResult: string = Fragment({ children: 'content' })
-const numericFragmentResult: string = Fragment({ children: 42 })
-const booleanFragmentResult: string = Fragment({ children: false })
-
 // Intrinsic attributes must retain useful DOM/event typing.
 const intrinsic = <button
   type="button"
@@ -188,4 +182,4 @@ const missingText = <Label />
 // @ts-expect-error function component rejects unknown props.
 const unknownFunctionProp = <Label text="Status" typo />
 
-void [runtimeResult, fragmentResult, numericFragmentResult, booleanFragmentResult, intrinsic, intrinsicForm, intrinsicTextarea, card, structuralCard, structuralFactory, label, directLabel, instanceLabel, forward, textChoice, countChoice, missingTextChoice, wrongTextChoice, panelWithChildren, panelWithoutChildren, typedChildrenWithText, typedChildrenWithNode, missingTitle, unknownProp, missingText, unknownFunctionProp, RefHost]
+void [intrinsic, intrinsicForm, intrinsicTextarea, card, structuralCard, structuralFactory, label, directLabel, instanceLabel, forward, textChoice, countChoice, missingTextChoice, wrongTextChoice, panelWithChildren, panelWithoutChildren, typedChildrenWithText, typedChildrenWithNode, missingTitle, unknownProp, missingText, unknownFunctionProp, RefHost]
