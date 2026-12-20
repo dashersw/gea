@@ -4,8 +4,10 @@
 import assert from 'node:assert/strict'
 import { describe, it, beforeEach, afterEach } from 'node:test'
 import { JSDOM } from 'jsdom'
-import { GEA_FRAGMENT_HTML_PREFIX, h } from '../src/h'
+import { h } from '../src/h'
 import { Fragment, jsx } from '../src/jsx-runtime'
+
+const GEA_FRAGMENT_HTML_PREFIX = '<!--gea-fragment-->'
 
 let restore: () => void
 function installDom() {
@@ -173,6 +175,22 @@ describe('runtime-only Fragment', () => {
     const fragment = jsx(Fragment, { children: userText })
     assert.equal(
       jsx('div', { children: fragment }),
+      '<div>&lt;!--gea-fragment--&gt;&lt;img src=x onerror=alert(1)&gt;</div>',
+    )
+  })
+
+  it('supports nested Fragments without trusting caller-supplied marker strings', () => {
+    const strong = document.createElement('strong')
+    strong.textContent = 'bold'
+    const inner = jsx(Fragment, { children: strong })
+    const outer = jsx(Fragment, { children: ['a', inner, 'z'] })
+    assert.equal(jsx('div', { children: outer }), '<div>a<strong>bold</strong>z</div>')
+  })
+
+  it('escapes marker-prefixed strings passed directly to h', () => {
+    const spoofed = `${GEA_FRAGMENT_HTML_PREFIX}<img src=x onerror=alert(1)>`
+    assert.equal(
+      h('div', null, spoofed),
       '<div>&lt;!--gea-fragment--&gt;&lt;img src=x onerror=alert(1)&gt;</div>',
     )
   })
