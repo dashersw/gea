@@ -27,8 +27,6 @@ interface LeanState<S> {
    * each entry is `Change`-shaped (built by `_queue` below), not a raw
    * store value, so `Change[]` is exact rather than `any[]`. */
   pending?: Map<string, Change[]>
-  scheduled?: boolean
-  ready?: boolean
   /** The store's own proxy — literally an `S`, not `any`. */
   proxy?: S
 }
@@ -95,9 +93,7 @@ function _fireBucket<S>(bucket: Set<Handler<S>>, value: S[keyof S], changes: Cha
 }
 
 function _flush<S>(state: LeanState<S>): void {
-  state.scheduled = false
-  const pending = state.pending
-  if (!pending || pending.size === 0) return
+  const pending = state.pending!
   state.pending = undefined
   let all: Change[] | null = null
   for (const entry of pending) {
@@ -130,32 +126,39 @@ function _flush<S>(state: LeanState<S>): void {
 }
 
 function _hasQueuedConsumers<S>(state: LeanState<S>, prop: string): boolean {
-  const bucket = state.observers?.get(prop)
-  return !!(
-    (bucket && bucket.size > 0) ||
-    (state.rootObservers && state.rootObservers.size > 0) ||
-    (state.derived && state.derived.size > 0)
-  )
+  return !!(state.observers?.get(prop)?.size || state.rootObservers?.size || state.derived?.size)
 }
 
-function _queue<S>(state: LeanState<S>, prop: string, change: Partial<Change> = {}): void {
-  if (!state.ready) return
+function _queue<S>(
+  state: LeanState<S>,
+  prop: string,
+  change?: Partial<Change>,
+  previousValue?: unknown,
+  newValue?: unknown,
+): void {
   if (!_hasQueuedConsumers(state, prop)) return
-  // Each caller supplies a fresh record. Keep the row and field on it
-  // without allocating a second object per property write.
-  const rec = change as Change
-  rec.prop = prop
-  rec.pathParts = [prop]
-  rec.type ??= 'update'
-  rec.target = state.proxy
-  const pending = state.pending ?? (state.pending = new Map())
+  // Build top-level writes in one allocation. Nested operations already
+  // supply a fresh record with operation-specific fields.
+  let rec: Change
+  if (change) {
+    rec = change as Change
+    rec.prop = prop
+    rec.pathParts = [prop]
+    rec.type ??= 'update'
+    rec.target = state.proxy
+  } else {
+    rec = { previousValue, newValue, prop, pathParts: [prop], type: 'update', target: state.proxy }
+  }
+  // The pending map doubles as the scheduled flag. Flush detaches it before
+  // calling observers so reentrant writes get their own microtask.
+  let pending = state.pending
+  if (!pending) {
+    pending = state.pending = new Map()
+    queueMicrotask(() => _flush(state))
+  }
   const arr = pending.get(prop)
   if (arr) arr.push(rec)
   else pending.set(prop, [rec])
-  if (!state.scheduled) {
-    state.scheduled = true
-    queueMicrotask(() => _flush(state))
-  }
 }
 
 /**
@@ -283,7 +286,7 @@ export function createLeanProxy<S extends object>(raw: S): S {
       ;(target as Record<string, unknown>)[prop] = value
       const direct = state.direct?.get(prop)
       if (direct) for (const h of direct) h(value as S[keyof S])
-      _queue(state, prop, { previousValue: old, newValue: value })
+      _queue(state, prop, undefined, old, value)
       return true
     },
   })
@@ -299,7 +302,6 @@ export function leanObserve<S>(
 ): () => void {
   const state: LeanState<S> | undefined = self == null ? undefined : (self as Record<symbol, LeanState<S>>)[_PRIV]
   if (!state) return () => {}
-  state.ready = true
   const isArr = Array.isArray(pathOrProp)
   // `path` / `text` carry the two alternatives in their own exact slots so
   // `.length` / `[0]` / `.slice` have a `readonly string[]` receiver: called on
@@ -349,7 +351,6 @@ export function leanObserveDirect<S>(
 ): () => void {
   const state: LeanState<S> | undefined = self == null ? undefined : (self as Record<symbol, LeanState<S>>)[_PRIV]
   if (!state) return () => {}
-  state.ready = true
   const direct = state.direct ?? (state.direct = new Map())
   let bucket = direct.get(prop)
   if (!bucket) direct.set(prop, (bucket = new Set()))

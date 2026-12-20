@@ -85,7 +85,7 @@ function _depsEqual(aRoots: object[], aProps: string[], bRoots: object[], bProps
 }
 
 export function withTracking(disposer: Disposer, root: object, fn: () => void, staticDeps = false): void {
-  let offs: Array<() => void> = []
+  const offs: Array<() => void> = []
   let prevRoots: object[] = []
   let prevProps: string[] = []
   // Reused across the 2 pre-lock runs — saves a Scope + deps array alloc
@@ -122,7 +122,7 @@ export function withTracking(disposer: Disposer, root: object, fn: () => void, s
       } else {
         stable = staticDeps ? 2 : 0
         for (let i = 0; i < offs.length; i++) offs[i]()
-        offs = []
+        offs.length = 0
         for (let i = 0; i < roots2.length; i++) {
           offs.push(subscribe(roots2[i] ?? root, [props2[i]], run))
         }
@@ -134,6 +134,6 @@ export function withTracking(disposer: Disposer, root: object, fn: () => void, s
   run()
   disposer.add(() => {
     for (let i = 0; i < offs.length; i++) offs[i]()
-    offs = []
+    offs.length = 0
   })
 }

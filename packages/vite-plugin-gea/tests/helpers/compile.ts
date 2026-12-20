@@ -1,3 +1,4 @@
+import { writeProp, writeProps, propWriter, localWriter } from '../../../gea/src/runtime/component-props'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -55,6 +56,10 @@ export const geaSymsForEval: Record<string, unknown> = { ...geaSymbolsNs, ...gea
 
 /** New runtime helpers emitted by transformFile. Made available via __geaRt param. */
 export const geaRuntimeForEval: Record<string, unknown> = {
+  writeProp,
+  writeProps,
+  propWriter,
+  localWriter,
   createDisposer,
   NOOP_DISPOSER,
   scheduleAfterRenderAsync,

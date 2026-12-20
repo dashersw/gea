@@ -32,7 +32,30 @@ export function substituteBindings(expr: any, bindings: Map<string, Expression>)
       const remaining = new Map(bindings)
       remaining.delete(name)
       const replacement = substituteBindings(bindings.get(name)!, remaining)
-      path.replaceWith(t.cloneNode(replacement, true))
+      if (
+        replacement.extra?.geaPropDefault &&
+        t.isConditionalExpression(replacement) &&
+        t.isMemberExpression(replacement.alternate) &&
+        isAssignmentTarget(path)
+      ) {
+        const target = t.cloneNode(replacement.alternate, true)
+        const parent = path.parentPath
+        // Compound writes and ++/-- read first. Seed an undefined value with
+        // the default before JS evaluates the update, preserving postfix results.
+        if (parent.isUpdateExpression() || (parent.isAssignmentExpression() && parent.node.operator !== '=')) {
+          target.object = t.sequenceExpression([
+            t.logicalExpression(
+              '&&',
+              replacement.test,
+              t.assignmentExpression('=', t.cloneNode(target, true), replacement.consequent),
+            ),
+            target.object as Expression,
+          ])
+        }
+        path.replaceWith(target)
+      } else {
+        path.replaceWith(t.cloneNode(replacement, true))
+      }
       path.skip()
     },
   })
@@ -41,7 +64,7 @@ export function substituteBindings(expr: any, bindings: Map<string, Expression>)
 }
 
 /** Assignment patterns write references; labels and declarations do not. */
-function isAssignmentTarget(path: NodePath): boolean {
+export function isAssignmentTarget(path: NodePath): boolean {
   let target = path
   while (target.parentPath) {
     const parent = target.parentPath
@@ -49,6 +72,9 @@ function isAssignmentTarget(path: NodePath): boolean {
       (parent.isObjectProperty() && target.key === 'value') ||
       parent.isObjectPattern() ||
       parent.isArrayPattern() ||
+      parent.isTSAsExpression() ||
+      parent.isTSNonNullExpression() ||
+      parent.isTSTypeAssertion() ||
       (parent.isRestElement() && target.key === 'argument') ||
       (parent.isAssignmentPattern() && target.key === 'left')
     ) {

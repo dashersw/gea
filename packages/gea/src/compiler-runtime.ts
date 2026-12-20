@@ -1,3 +1,4 @@
+export { writeProp, writeProps, propWriter, localWriter } from './runtime/component-props'
 export { createDisposer, NOOP_DISPOSER } from './runtime/disposer'
 export { scheduleAfterRenderAsync } from './runtime/after-render-async'
 export { CompiledComponent } from './runtime/compiled-component'

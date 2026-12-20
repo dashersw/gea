@@ -343,3 +343,57 @@ it('preserves reactive component constructor work when removing the native marke
   assert.match(code, /this.count = 1/)
   assert.doesNotMatch(code, /super\(/)
 })
+
+describe('selective prop write support', () => {
+  function compile(child: string) {
+    return transformFile(
+      `
+      import { Component } from '@geajs/core'
+      ${child}
+      export default class Parent extends Component {
+        template() { return <div><Child count={1} label="ok" /></div> }
+      }`,
+      '/virtual/prop-writes.tsx',
+    ).code
+  }
+
+  it('leaves pure reads, shadowed locals and nested object mutations alone', () => {
+    for (const child of [
+      'function Child({ count }) { return <span>{count}</span> }',
+      'function Child({ count }) { return <button click={count => count++}>{count}</button> }',
+      'function Child(p) { return <button click={() => p.user.name = "ok"}>{p.count}</button> }',
+      'class Child extends Component { template() { return <div>{this.props.count}</div> } }',
+    ])
+      assert.doesNotMatch(compile(child), /writeProps?|propWriter|localWriter/)
+  })
+
+  it('uses the supplied key for renamed bindings and avoids the one-shot factory even for constant inputs', () => {
+    const code = compile('function Child({ count: n, label }) { return <button click={() => n++}>{label}{n}</button> }')
+    assert.match(code, /writeProp\(props, "count"\)/)
+    assert.match(code, /mount\(Child,/)
+  })
+
+  it('keeps the multi-key helper out of single-write functions', () => {
+    const single = compile('function Child(p) { return <button click={() => p.count++}>{p.count}</button> }')
+    assert.doesNotMatch(single, /writeProps/)
+    const multi = compile(
+      'function Child(p) { return <button click={() => { p.count++; p.label = "ok" }}>{p.count}</button> }',
+    )
+    assert.match(multi, /writeProps\(props, "count", "label"\)/)
+  })
+
+  it('handles aliases, bracket accesses and multiple writes without repeating keys', () => {
+    const code = compile(`class Child extends Component {
+      bump() { const bag = this.props; bag['count'] += 2; bag.count++; bag.label = "ok" }
+      template() { return <button click={this.bump}>{this.props.count}</button> }
+    }`)
+    assert.match(code, /propWriter\("count", "label"\)/)
+  })
+
+  it('allows every supplied key for dynamic writes or escaped props', () => {
+    for (const action of ['p[p.key]++', 'mutate(p)']) {
+      const code = compile(`function Child(p) { return <button click={() => ${action}}>{p.count}</button> }`)
+      assert.match(code, /writeProps\(props\)/)
+    }
+  })
+})

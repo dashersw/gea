@@ -8,6 +8,7 @@
  * - Lazy: a Promise (or thenable) resolving to one of the above.
  */
 
+import { createComponentProps } from './component-props'
 import type { Disposer } from './disposer'
 import { GEA_SET_PROPS } from './internal-symbols'
 import { GEA_PARENT_COMPONENT } from './symbols'
@@ -139,39 +140,8 @@ function mountResolved<P>(
   // Plain function — pass disposer as second arg so fn component's internal
   // reactive wiring (reactiveText, etc.) can register cleanup.
   if (typeof Ctor === 'function') {
-    // Materialize props-thunks into a live getter-materialized object so fn
-    // components can read `props.x` and get the live thunk result (not the
-    // thunk fn itself). Class components do this in their prop protocol.
-    const liveProps: Record<string, unknown> = {}
-    for (const k in props) {
-      const thunk = props[k]
-      if (typeof thunk === 'function') {
-        Object.defineProperty(liveProps, k, { enumerable: true, configurable: true, get: () => thunk() })
-      } else {
-        liveProps[k] = thunk
-      }
-    }
-    // Memoize `children` only when the thunk returns a Node; for primitives
-    // keep the live thunk so reactive getters pick up changes.
-    const childrenThunk = props.children
-    if (typeof childrenThunk === 'function') {
-      let cached: Renderable = undefined
-      let cacheNode = false
-      Object.defineProperty(liveProps, 'children', {
-        enumerable: true,
-        configurable: true,
-        get: () => {
-          if (cacheNode) return cached
-          const v = childrenThunk()
-          if (v !== null && typeof v === 'object' && typeof (v as Node).nodeType === 'number') {
-            cached = v
-            cacheNode = true
-          }
-          return v
-        },
-      })
-    }
-    const out = Ctor(liveProps as P, disposer)
+    const liveProps = createComponentProps<P>(props)
+    const out = Ctor(liveProps, disposer)
     // Use duck-typing instead of instanceof to survive HMR proxies / cross-realm.
     if (out && typeof out === 'object') {
       if (looksLikeComponentInstance<P>(out)) {

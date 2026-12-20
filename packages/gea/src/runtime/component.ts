@@ -9,6 +9,7 @@
  * subclass and calls `[GEA_SET_PROPS](thunks)` when installing props.
  */
 
+import { createComponentProps, propWriter } from './component-props'
 import getUid from '../uid'
 import { GEA_CREATE_TEMPLATE, GEA_DOM_COMPONENT, GEA_ELEMENT, GEA_ON_PROP_CHANGE } from './symbols'
 import { GEA_CREATED_CALLED, GEA_DISPOSER, GEA_SET_PROPS } from './internal-symbols'
@@ -61,38 +62,7 @@ export class Component<P extends Record<string, any> = Record<string, any>> exte
     const notifyPropChange = createdCalled ? (this as any)[GEA_ON_PROP_CHANGE] : undefined
     const prevValues: Record<string, any> | undefined =
       typeof notifyPropChange === 'function' ? (this as any)[GEA_LAST_PROP_VALUES] : undefined
-    // Materialize live-getter object so `this.props.x` always re-reads the thunk.
-    const out: Record<string, any> = {}
-    for (const k in thunks) {
-      Object.defineProperty(out, k, {
-        enumerable: true,
-        configurable: true,
-        get: () => thunks[k](),
-      })
-    }
-    // Memoize `children` ONLY when the thunk returns a DOM Node — we can't
-    // re-create DOM trees on every read without breaking identity. For primitive
-    // (string/number/boolean) children the thunk stays live so reactive getters
-    // pick up changes (e.g. `{inCart ? 'In Cart' : 'Add to Cart'}`).
-    const childrenThunk = thunks.children
-    if (typeof childrenThunk === 'function') {
-      let cached: Renderable = undefined
-      let cacheNode = false
-      Object.defineProperty(out, 'children', {
-        enumerable: true,
-        configurable: true,
-        get: () => {
-          if (cacheNode) return cached
-          const v = childrenThunk()
-          if (v !== null && typeof v === 'object' && typeof (v as Node).nodeType === 'number') {
-            cached = v
-            cacheNode = true
-          }
-          return v
-        },
-      })
-    }
-    this.props = out as P
+    this.props = createComponentProps<P>(thunks, propWriter())
     const nextValues: Record<string, any> = {}
     for (const key in thunks) nextValues[key] = this.props?.[key]
     ;(this as any)[GEA_LAST_PROP_VALUES] = nextValues

@@ -688,6 +688,8 @@ export function bindPropsPattern(
           read(),
         )
       : read()
+    // Reads use the fallback expression, but assignment needs its underlying lvalue.
+    if (t.isConditionalExpression(value)) value.extra = { geaPropDefault: true }
     if (t.isIdentifier(target)) bindings.set(target.name, value)
     else locals.push(...bindPropsPattern(target, kind, bindings, value))
   }

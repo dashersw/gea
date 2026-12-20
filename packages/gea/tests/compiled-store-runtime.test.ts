@@ -60,6 +60,35 @@ describe('CompiledLeanStore runtime semantics', () => {
     assert.equal(store.todos.length, 2)
   })
 
+  it('batches top-level writes and defers observer writes to a separate microtask', async () => {
+    class ExampleStore extends CompiledLeanStore<{ count: number }> {
+      count = 0
+    }
+
+    const store = new ExampleStore()
+    const batches: unknown[] = []
+    store.count = 1
+    store.observe('count', (value, changes) => {
+      batches.push(changes)
+      if (value === 3) store.count = 4
+    })
+    store.count = 2
+    store.count = 3
+    const update = (previousValue: number, newValue: number) => ({
+      previousValue,
+      newValue,
+      prop: 'count',
+      pathParts: ['count'],
+      type: 'update',
+      target: store,
+    })
+    assert.deepEqual(batches, [])
+    await Promise.resolve()
+    assert.deepEqual(batches, [[update(1, 2), update(2, 3)]])
+    await Promise.resolve()
+    assert.deepEqual(batches, [[update(1, 2), update(2, 3)], [update(3, 4)]])
+  })
+
   it('supports root observers', async () => {
     class ExampleStore extends CompiledLeanStore {
       value = 1

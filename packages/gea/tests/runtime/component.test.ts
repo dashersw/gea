@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { afterEach, beforeEach, describe, it } from 'node:test'
 import { flushMicrotasks, installDom } from '../../../../tests/helpers/jsdom-setup'
+import { CompiledReactiveComponent } from '../../src/runtime/compiled-reactive-component'
 import { Component } from '../../src/runtime/component'
 import { createDisposer } from '../../src/runtime/disposer'
 import { GEA_CREATED_CALLED, GEA_DISPOSER, GEA_SET_PROPS } from '../../src/runtime/internal-symbols'
@@ -57,6 +58,40 @@ describe('Component runtime shell', () => {
     source = 'second'
     assert.equal(app.props.label, 'second')
   })
+
+  for (const Base of [Component, CompiledReactiveComponent]) {
+    it(`keeps primitive writes local until each parent value changes in ${Base.name}`, () => {
+      const parent = { label: 'initial', visible: true, score: NaN, optional: undefined as string | undefined }
+      const child = new Base<typeof parent>()
+      child[GEA_SET_PROPS]({
+        label: () => parent.label,
+        visible: () => parent.visible,
+        score: () => parent.score,
+        optional: () => parent.optional,
+      })
+
+      child.props.label = ''
+      child.props.visible = false
+      child.props.score = 7
+      child.props.optional = 'local'
+      assert.deepEqual(parent, { label: 'initial', visible: true, score: NaN, optional: undefined })
+      assert.equal(child.props.label, '')
+      assert.equal(child.props.visible, false)
+      assert.equal(child.props.score, 7)
+      assert.equal(child.props.optional, 'local')
+
+      parent.label = 'next'
+      assert.equal(child.props.label, 'next')
+      assert.equal(child.props.visible, false)
+      parent.label = 'initial'
+      assert.equal(child.props.label, 'initial')
+      parent.score = 12
+      assert.equal(child.props.score, 12)
+      parent.optional = 'supplied'
+      assert.equal(child.props.optional, 'supplied')
+      child.dispose()
+    })
+  }
 
   it('notifies GEA_ON_PROP_CHANGE for changed primitive props', () => {
     const calls: Array<[string, unknown]> = []

@@ -10,6 +10,7 @@ import type {
 import { readFileSync } from 'node:fs'
 import { dirname, relative } from 'node:path'
 
+import { propWrites } from './prop-writes.ts'
 import { parseModule } from '../../parse/parser.ts'
 import { generate, t, traverse } from '../../utils/babel-interop.ts'
 import {
@@ -433,7 +434,7 @@ function collectImportedStaticFunctionComponents(
       if (!exportedName) return false
       const fnDecl = getExportedFunction(imported.ast, exportedName, localName)
       if (fnDecl) {
-        const params = getDirectFnParams(fnDecl)
+        const params = propWrites(fnDecl)?.length === 0 ? getDirectFnParams(fnDecl) : null
         // Per-instance locals and a conditional root need reactive reads,
         // which the one-shot direct path doesn't emit, so call the
         // component's own compiled export.

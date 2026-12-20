@@ -4,6 +4,7 @@
 
 import type { ClassDeclaration, File, Statement, TSTypeLiteral } from '@babel/types'
 
+import { propWrites } from './transform/prop-writes.ts'
 import { parseModule } from '../parse/parser.ts'
 import { generate, t } from '../utils/babel-interop.ts'
 import { compilerError } from '../utils/compile-error.ts'
@@ -174,6 +175,7 @@ export function transformFile(source: string, _filename?: string, options: Trans
             `Decorate another method instead.`,
         )
       }
+      const writes = propWrites(classDecl)
       const useStaticCompiledComponent = canUseStaticCompiledComponent(classDecl)
       const useCompiledComponent = !useStaticCompiledComponent && canSkipComponentStoreProxy(classDecl)
       const useTinyReactiveComponent =
@@ -379,6 +381,16 @@ export function transformFile(source: string, _filename?: string, options: Trans
         usesCompiledRuntimeBase = true
         applyPropsTypeArgument(classDecl, className, componentPropsShapes, componentsUsedAsJsx)
       }
+      if (usesCompiledRuntimeBase && !useStaticCompiledComponent && writes?.length !== 0) {
+        ctx.importsNeeded.add('GEA_SET_PROPS')
+        const helper = useCompiledComponent ? 'localWriter' : 'propWriter'
+        ctx.importsNeeded.add(helper)
+        const init = t.callExpression(
+          t.identifier(helper),
+          (writes ?? []).map((name) => t.stringLiteral(name)),
+        )
+        classDecl.body.body.push(t.classProperty(t.identifier('GEA_SET_PROPS'), init, null, null, true, true))
+      }
       if (usesCompiledRuntimeBase && hasAfterRenderAsyncHook && !hasOwnInstanceMethod(classDecl, 'render')) {
         ctx.importsNeeded.add('scheduleAfterRenderAsync')
         classDecl.body.body.push(buildAfterRenderAsyncRenderMethod())
@@ -391,7 +403,15 @@ export function transformFile(source: string, _filename?: string, options: Trans
 
     if (fnDecl && isFunctionComponent(fnDecl)) {
       if (firstClassIdx < 0) firstClassIdx = i
+      const writes = ctx.directFnComponents.has(fnDecl.id.name) ? [] : propWrites(fnDecl)
       rewriteFnComponent(fnDecl, ctx)
+      if (writes?.length !== 0) {
+        const helper = writes?.length === 1 ? 'writeProp' : 'writeProps'
+        ctx.importsNeeded.add(helper)
+        const args: t.Expression[] = [t.identifier('props')]
+        if (writes) args.push(...writes.map((name) => t.stringLiteral(name)))
+        fnDecl.body.body.unshift(t.expressionStatement(t.callExpression(t.identifier(helper), args)))
+      }
       rewritten.push((fnDecl.id && fnDecl.id.name) || '<anonymous>')
     }
   }
@@ -743,7 +763,7 @@ export function collectDirectFnComponents(ast: File): Set<string> {
   const moduleBindings = collectModuleBindings(ast)
   for (const node of ast.program.body) {
     if (t.isFunctionDeclaration(node) && node.id && candidates.has(node.id.name)) {
-      if (fnReadsModuleBinding(node, moduleBindings)) candidates.delete(node.id.name)
+      if (fnReadsModuleBinding(node, moduleBindings) || propWrites(node)?.length !== 0) candidates.delete(node.id.name)
     }
   }
   return candidates
