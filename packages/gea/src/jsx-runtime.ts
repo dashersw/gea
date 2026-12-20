@@ -1,5 +1,5 @@
 import type { JSX as ReactJSX, Ref } from 'react'
-import { GEA_FRAGMENT_HTML_PREFIX, h } from './h'
+import { createFragmentHTML, h, isFragmentHTML } from './h'
 import type { Disposer } from './runtime/disposer'
 import type { ComponentInstance } from './runtime/mount'
 import type { Renderable } from './runtime/renderable'
@@ -164,7 +164,11 @@ function escapeFragmentText(value: string): string {
 function serializeFragmentChild(child: any): string {
   if (child == null || typeof child === 'boolean') return ''
   if (Array.isArray(child)) return child.map(serializeFragmentChild).join('')
-  if (typeof child === 'string') return escapeFragmentText(child)
+  if (typeof child === 'string') {
+    return isFragmentHTML(child)
+      ? child.slice('<!--gea-fragment-->'.length)
+      : escapeFragmentText(child)
+  }
   if (typeof child === 'number') return String(child)
   if (typeof child === 'object' && typeof child.nodeType === 'number') {
     if (typeof child.outerHTML === 'string') return child.outerHTML
@@ -176,5 +180,5 @@ function serializeFragmentChild(child: any): string {
 }
 
 export function Fragment(props: { children?: Renderable }): string {
-  return GEA_FRAGMENT_HTML_PREFIX + serializeFragmentChild(props?.children)
+  return createFragmentHTML(serializeFragmentChild(props?.children))
 }
