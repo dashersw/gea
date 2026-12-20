@@ -80,7 +80,19 @@ const runtimeResult: string = runtimeJsx('div', {})
 const fragmentResult: string = Fragment({ children: 'content' })
 
 // Intrinsic attributes must retain useful DOM/event typing.
-const intrinsic = <button type="button" click={(event) => event.currentTarget.disabled = true}>Save</button>
+const intrinsic = <button
+  type="button"
+  click={(event) => {
+    const button: HTMLButtonElement = event.currentTarget
+    button.disabled = true
+  }}
+>
+  Save
+</button>
+const intrinsicTextarea = <textarea input={(event) => {
+  const textarea: HTMLTextAreaElement = event.currentTarget
+  textarea.rows = 3
+}} />
 
 // The compiler assigns the rendered element into the referenced member.
 class RefHost extends Component {
@@ -130,4 +142,4 @@ const missingText = <Label />
 // @ts-expect-error function component rejects unknown props.
 const unknownFunctionProp = <Label text="Status" typo />
 
-void [runtimeResult, fragmentResult, intrinsic, card, structuralCard, structuralFactory, label, directLabel, instanceLabel, panelWithChildren, panelWithoutChildren, typedChildrenWithText, typedChildrenWithNode, missingTitle, unknownProp, missingText, unknownFunctionProp, RefHost]
+void [runtimeResult, fragmentResult, intrinsic, intrinsicTextarea, card, structuralCard, structuralFactory, label, directLabel, instanceLabel, panelWithChildren, panelWithoutChildren, typedChildrenWithText, typedChildrenWithNode, missingTitle, unknownProp, missingText, unknownFunctionProp, RefHost]
