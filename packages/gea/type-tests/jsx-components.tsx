@@ -36,6 +36,15 @@ const fragmentResult: string = Fragment({ children: 'content' })
 // Intrinsic attributes must retain useful DOM/event typing.
 const intrinsic = <button type="button" click={(event) => event.currentTarget.disabled = true}>Save</button>
 
+// Intrinsic refs match the actual DOM element assigned by the compiler.
+let inputRef: HTMLInputElement | null = null
+let textareaRef: HTMLTextAreaElement | null = null
+const inputWithRef = <input ref={inputRef} />
+const textareaWithRef = <textarea ref={textareaRef} />
+
+// @ts-expect-error an input ref cannot target a textarea.
+const wrongInputRef = <input ref={textareaRef} />
+
 // Class component props are inferred from Component<P>.
 const card = <Card title="Overview" count={2} />
 
