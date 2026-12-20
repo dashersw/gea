@@ -9,7 +9,23 @@
  */
 import { styleProp, styleValue } from './runtime/style-value'
 
-export const GEA_FRAGMENT_HTML_PREFIX = '<!--gea-fragment-->'
+const GEA_FRAGMENT_HTML_PREFIX = '<!--gea-fragment-->'
+const fragmentHtmlValues = new Set<string>()
+
+export function createFragmentHTML(html: string): string {
+  const value = GEA_FRAGMENT_HTML_PREFIX + html
+  fragmentHtmlValues.add(value)
+  // Bound retained serialization metadata in long-lived runtime-only apps.
+  if (fragmentHtmlValues.size > 1024) {
+    const oldest = fragmentHtmlValues.values().next().value
+    if (oldest !== undefined) fragmentHtmlValues.delete(oldest)
+  }
+  return value
+}
+
+export function isFragmentHTML(value: string): boolean {
+  return fragmentHtmlValues.has(value)
+}
 
 type Props = Record<string, any> | null
 
@@ -76,8 +92,9 @@ export function h(tag: any, props: Props, ...rest: any[]): string {
   for (const c of children) {
     if (c == null || c === false || c === true) continue
     if (typeof c === 'string') {
-      if (c.startsWith(GEA_FRAGMENT_HTML_PREFIX)) html += c.slice(GEA_FRAGMENT_HTML_PREFIX.length)
-      else html += c.startsWith('<') ? c : _escapeText(c)
+      if (c.startsWith(GEA_FRAGMENT_HTML_PREFIX)) {
+        html += isFragmentHTML(c) ? c.slice(GEA_FRAGMENT_HTML_PREFIX.length) : _escapeText(c)
+      } else html += c.startsWith('<') ? c : _escapeText(c)
     }
     else if (typeof c === 'number') html += String(c)
     else if (c && typeof (c as any).nodeType === 'number') html += (c as HTMLElement).outerHTML
