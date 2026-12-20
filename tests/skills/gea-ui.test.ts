@@ -14,6 +14,7 @@ describe('gea-ui-components skill & reference sync', () => {
     const exportedComponents = readValueExports('packages/gea-ui/src/index.ts').filter(
       (name) => !NON_COMPONENT_UI_EXPORTS.has(name),
     )
+    const exportedSet = new Set(exportedComponents)
     assert.ok(exportedComponents.length >= 40)
     for (const name of exportedComponents) {
       assert.match(
@@ -22,6 +23,27 @@ describe('gea-ui-components skill & reference sync', () => {
         `@geajs/ui export \`${name}\` is missing from ${UI_SKILL}#component-categories`,
       )
     }
+
+    // Reverse check: every component listed in the category lists under #component-categories must still be exported.
+    const categoryListLines = u.section.text
+      .split(/^### .+$/m)
+      .slice(1)
+      .map((sub) => sub.trim().split(/\n\s*\n/)[0] ?? '')
+    assert.equal(categoryListLines.length, 3)
+    const documented = [
+      ...new Set(
+        categoryListLines
+          .map((line) => line.replace(/\b[A-Za-z]+\s*\((?!\+)/g, '('))
+          .flatMap((line) => line.match(/\b[A-Za-z][A-Za-z0-9]*\b/g) ?? []),
+      ),
+    ]
+    for (const name of documented) {
+      assert.ok(
+        exportedSet.has(name),
+        `documented component \`${name}\` in ${UI_SKILL}#component-categories is not exported by @geajs/ui`,
+      )
+    }
+    assert.deepEqual([...documented].sort(), [...exportedComponents].sort())
   })
 
   unit('ui-button-props', { target: `${UI_REF}#button` }, (u) => {
