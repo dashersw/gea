@@ -94,7 +94,7 @@ type GeaElementProps<P> = Omit<P, 'className' | 'htmlFor' | 'ref'> &
     // Refs are assignment targets: a broader Element slot can safely receive
     // the concrete element, even though its current value is not assignable
     // to the narrower intrinsic element type.
-    ref?: GeaRefTarget<P> | Element | null
+    ref?: GeaRefTarget<P> | null
   }
 
 type GeaIntrinsicElements = {
