@@ -1,6 +1,7 @@
 import type { JSX as ReactJSX, Ref } from 'react'
 import { h } from './h'
 import type { ComponentCtor, ComponentInstance } from './runtime/mount'
+import type { Renderable } from './runtime/renderable'
 
 type BivariantHandler<E extends Event> = {
   bivarianceHack(event: E): void
@@ -96,6 +97,12 @@ export declare namespace JSX {
   export interface ElementChildrenAttribute {
     children: {}
   }
+  /**
+   * The compiler supplies JSX children independently of the component's
+   * declared props shape. Runtime Component/mount prop protocols always
+   * install an optional `children` thunk when JSX children are present.
+   */
+  export type LibraryManagedAttributes<C, P> = Omit<P, 'children'> & { children?: Renderable }
   export interface IntrinsicAttributes {
     key?: string | number
   }
