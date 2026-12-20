@@ -1,6 +1,7 @@
 /** @jsxImportSource ../src */
 
 import type { Disposer } from '../src/runtime/disposer'
+import type { Renderable } from '../src/runtime/renderable'
 import { Component } from '../src/runtime/component'
 
 import { Fragment, jsx as runtimeJsx, type JSX } from '../src/jsx-runtime'
@@ -27,6 +28,12 @@ class Card extends Component<CardProps> {}
 
 function Label(props: { text: string }, _disposer: Disposer): Node {
   return document.createTextNode(props.text)
+}
+
+class Panel extends Component<{ title: string }> {}
+
+function TypedChildren(props: { children?: string }): Node {
+  return document.createTextNode(props.children ?? '')
 }
 
 // Runtime-only factories serialize to HTML strings.
@@ -73,4 +80,4 @@ const missingText = <Label />
 // @ts-expect-error function component rejects unknown props.
 const unknownFunctionProp = <Label text="Status" typo />
 
-void [runtimeResult, fragmentResult, intrinsic, card, label, missingTitle, unknownProp, missingText, unknownFunctionProp, RefHost]
+void [runtimeResult, fragmentResult, intrinsic, card, label, panelWithChildren, panelWithoutChildren, typedChildrenWithText, typedChildrenWithNode, missingTitle, unknownProp, missingText, unknownFunctionProp, RefHost]
