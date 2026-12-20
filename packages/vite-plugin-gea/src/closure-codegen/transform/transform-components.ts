@@ -81,7 +81,7 @@ export function canUseStaticCompiledComponent(classDecl: ClassDeclaration): bool
     if (member.static) continue
     if (t.isClassProperty(member) || t.isClassPrivateProperty(member)) return false
     if (!t.isClassMethod(member)) return false
-    if (member.kind !== 'method' || member.computed || member.key?.name !== 'template') return false
+    if (member.kind !== 'method' || member.computed || !t.isIdentifier(member.key, { name: 'template' })) return false
     if (member.params.length > 0) return false
     if (nodeContainsThis(member)) return false
   }

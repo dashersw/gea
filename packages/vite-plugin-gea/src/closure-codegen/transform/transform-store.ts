@@ -485,6 +485,7 @@ function buildLeanStoreMethods(classDecl: ClassDeclaration): any[] | null {
   for (const member of classDecl.body.body as any[]) {
     if (!t.isClassMethod(member)) continue
     if (member.static || member.computed || member.kind !== 'method' || !t.isIdentifier(member.key)) return null
+    if (!member.params.every((param) => !t.isTSParameterProperty(param))) return null
     const body = t.cloneNode(member.body, true)
     replaceThisExpressions(body, t.identifier('__store'))
     props.push(t.objectProperty(t.identifier(member.key.name), t.arrowFunctionExpression(member.params, body)))

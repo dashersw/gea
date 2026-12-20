@@ -178,7 +178,7 @@ function buildBranchFn(branchExpr: any, ctx: EmitContext): Expression {
 // recognise them, every nested level beyond the outermost ternary collapses
 // to the "Generic fallback: empty comment" path above and silently drops the
 // JSX subtree.
-function isNestableConditionalExpression(node: unknown): boolean {
+function isNestableConditionalExpression(node: t.Node): boolean {
   if (t.isConditionalExpression(node)) {
     return isJsxOrNullish(node.consequent) || isJsxOrNullish(node.alternate)
   }

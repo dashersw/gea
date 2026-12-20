@@ -529,7 +529,7 @@ function collectStaticModuleShape(source: string): StaticModuleShape {
         if (!statement.source) {
           for (const specifier of statement.specifiers) {
             if (specifier.type !== 'ExportSpecifier') continue
-            const localName = specifier.local.type === 'Identifier' ? specifier.local.name : specifier.local.value
+            const localName = specifier.local.name
             const exportName =
               specifier.exported.type === 'Identifier' ? specifier.exported.name : specifier.exported.value
             addExport(localName, exportName)

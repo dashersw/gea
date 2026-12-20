@@ -19,11 +19,11 @@ export function substituteBindings(expr: any, bindings: Map<string, Expression>)
   // catch/loop bindings and nested parameter patterns. Assignment patterns
   // write existing references; declaration patterns introduce bindings.
   const node = t.cloneNode(expr, true)
-  const statement = t.isStatement(node)
   const container = t.isJSXExpressionContainer(node)
-  if (container && t.isJSXEmptyExpression(node.expression)) return node
-  if (!statement && !container && !t.isExpression(node)) return node
-  const file = t.file(t.program([statement ? node : t.expressionStatement(container ? node.expression : node)]))
+  const target = container ? node.expression : node
+  const statement = t.isStatement(target)
+  if (!statement && !t.isExpression(target)) return node
+  const file = t.file(t.program([statement ? target : t.expressionStatement(target)]))
   traverse(file, {
     Identifier(path) {
       const name = path.node.name

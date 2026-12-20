@@ -837,7 +837,7 @@ function isPureExpression(expr: any): boolean {
   if (t.isObjectExpression(expr)) {
     return expr.properties.every((prop: any) => {
       if (t.isSpreadElement(prop)) return false
-      if (!t.isObjectProperty(prop) || prop.computed || prop.method) return false
+      if (!t.isObjectProperty(prop) || prop.computed) return false
       return isPureExpression(prop.value)
     })
   }
@@ -883,7 +883,7 @@ function getExportedFunction(ast: File, exportedName: string, _localName: string
           if (!t.isExportSpecifier(spec)) continue
           const exported = t.isIdentifier(spec.exported) ? spec.exported.name : spec.exported.value
           if (exported !== 'default') continue
-          const local = t.isIdentifier(spec.local) ? spec.local.name : spec.local.value
+          const local = spec.local.name
           return named.get(local) ?? null
         }
       }
@@ -900,7 +900,7 @@ function getExportedFunction(ast: File, exportedName: string, _localName: string
       if (!t.isExportSpecifier(spec)) continue
       const exported = t.isIdentifier(spec.exported) ? spec.exported.name : spec.exported.value
       if (exported !== exportedName) continue
-      const local = t.isIdentifier(spec.local) ? spec.local.name : spec.local.value
+      const local = spec.local.name
       return named.get(local) ?? null
     }
   }
@@ -920,7 +920,7 @@ function getExportedClass(ast: File, exportedName: string): ClassDeclaration | n
           if (!t.isExportSpecifier(spec)) continue
           const exported = t.isIdentifier(spec.exported) ? spec.exported.name : spec.exported.value
           if (exported !== 'default') continue
-          const local = t.isIdentifier(spec.local) ? spec.local.name : spec.local.value
+          const local = spec.local.name
           return named.get(local) ?? null
         }
       }
@@ -937,7 +937,7 @@ function getExportedClass(ast: File, exportedName: string): ClassDeclaration | n
       if (!t.isExportSpecifier(spec)) continue
       const exported = t.isIdentifier(spec.exported) ? spec.exported.name : spec.exported.value
       if (exported !== exportedName) continue
-      const local = t.isIdentifier(spec.local) ? spec.local.name : spec.local.value
+      const local = spec.local.name
       return named.get(local) ?? null
     }
   }
@@ -996,7 +996,7 @@ function findDefaultClassDeclaration(ast: File): ClassDeclaration | null {
   return null
 }
 
-function isBuiltinElementRoot(node: unknown): boolean {
+function isBuiltinElementRoot(node: t.Node): boolean {
   if (!t.isJSXElement(node)) return false
   const name = node.openingElement.name
   if (!t.isJSXIdentifier(name)) return false
@@ -1043,39 +1043,28 @@ function countIdentifierInStatements(statements: Statement[], name: string): num
   return countIdentifier(ast, name)
 }
 
-function nodeContainsIdentifier(node: unknown, name: string): boolean {
-  if (!node || typeof node !== 'object') return false
-  if (t.isIdentifier(node, { name })) return true
-  if (Array.isArray(node)) {
-    for (const child of node) if (nodeContainsIdentifier(child, name)) return true
-    return false
-  }
-  for (const key of Object.keys(node)) {
-    if (key === 'loc' || key === 'start' || key === 'end' || key === 'type') continue
-    if (nodeContainsIdentifier((node as Record<string, unknown>)[key], name)) return true
-  }
-  return false
+function nodeContainsIdentifier(node: t.Node, name: string): boolean {
+  let found = false
+  t.traverseFast(node, (child) => {
+    if (t.isIdentifier(child, { name })) found = true
+  })
+  return found
 }
 
-function nodeContainsAnyIdentifier(node: unknown, names: Set<string>): boolean {
-  if (names.size === 0 || !node || typeof node !== 'object') return false
-  if (t.isIdentifier(node) && names.has(node.name)) return true
-  if (t.isJSXOpeningElement(node) && jsxTagReferencesAny(node.name, names)) return true
-  if (Array.isArray(node)) {
-    for (const child of node) if (nodeContainsAnyIdentifier(child, names)) return true
-    return false
-  }
-  for (const key of Object.keys(node)) {
-    if (key === 'loc' || key === 'start' || key === 'end' || key === 'type') continue
-    if (nodeContainsAnyIdentifier((node as Record<string, unknown>)[key], names)) return true
-  }
-  return false
+function nodeContainsAnyIdentifier(node: t.Node, names: Set<string>): boolean {
+  if (names.size === 0) return false
+  let found = false
+  t.traverseFast(node, (child) => {
+    if (t.isIdentifier(child) && names.has(child.name)) found = true
+    if (t.isJSXOpeningElement(child) && jsxTagReferencesAny(child.name, names)) found = true
+  })
+  return found
 }
 
 // A JSX tag reads a binding when it names a component (<Card>) or starts a
 // member expression (<ui.Card>). Lowercase tags are HTML elements, and
 // attribute names are JSXIdentifiers that never read a binding.
-function jsxTagReferencesAny(name: unknown, names: Set<string>): boolean {
+function jsxTagReferencesAny(name: t.JSXOpeningElement['name'], names: Set<string>): boolean {
   if (t.isJSXMemberExpression(name)) {
     let object = name.object
     while (t.isJSXMemberExpression(object)) object = object.object

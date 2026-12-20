@@ -69,8 +69,17 @@ export interface GeaIrSlot {
   expr?: string
   exprPath?: string[]
   exprObjectFields?: GeaIrExpressionObjectField[]
-  payload?: unknown
+  payload?: GeaIrSlotPayload
   directText?: boolean
+}
+
+export interface GeaIrSlotPayload extends Record<string, unknown> {
+  itemParam?: string
+  indexParam?: string
+  rowTemplate?: GeaIrTemplate
+  consequentTemplate?: GeaIrTemplate
+  alternateTemplate?: GeaIrTemplate
+  childrenTemplate?: GeaIrTemplate
 }
 
 export interface GeaIrExpressionObjectField {
@@ -314,7 +323,7 @@ function getterElementShape(
   fieldShapeByName: Map<string, GeaIrStoreValueShape>,
 ): GeaIrStoreValueShape | undefined {
   const arg = topLevelReturnArgument(body)
-  const fromBody = arg ? elementShapeFromArrayExpression(arg, fieldShapeByName) : undefined
+  const fromBody = t.isNode(arg) ? elementShapeFromArrayExpression(arg, fieldShapeByName) : undefined
   if (fromBody) return fromBody
   if (elementTypeName) {
     for (const shape of fieldShapeByName.values()) {
@@ -331,7 +340,7 @@ function getterElementShape(
 }
 
 function elementShapeFromArrayExpression(
-  expr: unknown,
+  expr: t.Node,
   fieldShapeByName: Map<string, GeaIrStoreValueShape>,
 ): GeaIrStoreValueShape | undefined {
   if (t.isArrayExpression(expr)) {
@@ -360,7 +369,7 @@ function elementShapeFromArrayExpression(
   return undefined
 }
 
-function mapCallbackObjectLiteral(callback: unknown): import('@babel/types').ObjectExpression | undefined {
+function mapCallbackObjectLiteral(callback: t.Node | undefined): import('@babel/types').ObjectExpression | undefined {
   if (!callback || (!t.isArrowFunctionExpression(callback) && !t.isFunctionExpression(callback))) return undefined
   const body = callback.body
   if (t.isObjectExpression(body)) return body
@@ -580,7 +589,7 @@ function paramDefaultValueType(expr: import('@babel/types').Expression): 'string
   return undefined
 }
 
-function storeStmtsToIr(statements: unknown[]): GeaIrStoreStmt[] | null {
+function storeStmtsToIr(statements: t.Statement[]): GeaIrStoreStmt[] | null {
   const out: GeaIrStoreStmt[] = []
   for (const statement of statements) {
     const converted = storeStmtToIr(statement)
@@ -590,7 +599,7 @@ function storeStmtsToIr(statements: unknown[]): GeaIrStoreStmt[] | null {
   return out
 }
 
-function storeStmtToIr(statement: unknown): GeaIrStoreStmt[] | null {
+function storeStmtToIr(statement: t.Statement): GeaIrStoreStmt[] | null {
   if (t.isBlockStatement(statement)) return storeStmtsToIr(statement.body)
   if (t.isVariableDeclaration(statement)) {
     const declarations: GeaIrStoreStmt[] = []
@@ -656,12 +665,12 @@ function storeStmtToIr(statement: unknown): GeaIrStoreStmt[] | null {
   return null
 }
 
-function storeStatementList(statement: unknown): GeaIrStoreStmt[] | null {
+function storeStatementList(statement: t.Statement): GeaIrStoreStmt[] | null {
   if (t.isBlockStatement(statement)) return storeStmtsToIr(statement.body)
   return storeStmtToIr(statement)
 }
 
-function storeExprToIr(expression: unknown): GeaIrStoreExpr | null {
+function storeExprToIr(expression: t.Node): GeaIrStoreExpr | null {
   if (t.isIdentifier(expression)) return { kind: 'identifier', name: expression.name }
   if (t.isThisExpression(expression)) return { kind: 'this' }
   if (t.isNumericLiteral(expression)) return { kind: 'number', value: expression.value }
@@ -736,12 +745,12 @@ function slotToIr(slot: Slot, bindings: Map<string, Expression>): GeaIrSlot {
   }
 }
 
-function expressionPathToIr(expr: unknown): { exprPath: string[] } | {} {
+function expressionPathToIr(expr: t.Node): { exprPath: string[] } | {} {
   const path = expressionPath(expr)
   return path && path.length > 0 ? { exprPath: path } : {}
 }
 
-function expressionPath(expr: unknown): string[] | null {
+function expressionPath(expr: t.Node): string[] | null {
   if (t.isIdentifier(expr)) return [expr.name]
   if (t.isThisExpression(expr)) return ['this']
   if (t.isMemberExpression(expr) && !expr.computed) {
@@ -757,7 +766,7 @@ function expressionPath(expr: unknown): string[] | null {
   return null
 }
 
-function expressionObjectFieldsToIr(expr: unknown): { exprObjectFields: GeaIrExpressionObjectField[] } | {} {
+function expressionObjectFieldsToIr(expr: t.Node): { exprObjectFields: GeaIrExpressionObjectField[] } | {} {
   if (!t.isObjectExpression(expr)) return {}
   const fields: GeaIrExpressionObjectField[] = []
   for (const property of expr.properties) {
@@ -773,9 +782,8 @@ function expressionObjectFieldsToIr(expr: unknown): { exprObjectFields: GeaIrExp
   return fields.length > 0 ? { exprObjectFields: fields } : {}
 }
 
-function slotPayloadToIr(slot: Slot, bindings: Map<string, Expression>): unknown {
-  const payload = serializePayload(slot.payload, bindings)
-  if (!isRecord(payload)) return payload
+function slotPayloadToIr(slot: Slot, bindings: Map<string, Expression>): GeaIrSlotPayload {
+  const payload = serializePayloadRecord(slot.payload, bindings)
 
   if (slot.kind === 'keyed-list') {
     const cb = slot.payload?.mapCallback
@@ -789,7 +797,7 @@ function slotPayloadToIr(slot: Slot, bindings: Map<string, Expression>): unknown
   // generated `code` string. `mkFalse` may be null/undefined for the
   // `cond && <X/>` shorthand — leave alternateTemplate off in that case.
   if (slot.kind === 'conditional') {
-    const result: Record<string, unknown> = { ...payload }
+    const result: GeaIrSlotPayload = { ...payload }
     const consequent = jsxNodeToTemplateIr(slot.payload?.mkTrue, bindings)
     if (consequent) result.consequentTemplate = consequent
     const alternate = jsxNodeToTemplateIr(slot.payload?.mkFalse, bindings)
@@ -812,7 +820,7 @@ function slotPayloadToIr(slot: Slot, bindings: Map<string, Expression>): unknown
   return payload
 }
 
-function jsxNodeToTemplateIr(node: unknown, bindings: Map<string, Expression>): GeaIrTemplate | null {
+function jsxNodeToTemplateIr(node: t.Node | undefined, bindings: Map<string, Expression>): GeaIrTemplate | null {
   if (!node) return null
   if (t.isJSXElement(node) || t.isJSXFragment(node)) {
     return templateSpecToIr(walkJsxToTemplate(node), bindings)
@@ -830,14 +838,14 @@ function jsxNodeToTemplateIr(node: unknown, bindings: Map<string, Expression>): 
     // dropped.
     if (isWalkableConditionalExpression(inner)) return wrapAsFragmentTemplate(inner, bindings)
   }
-  if (isWalkableConditionalExpression(node)) return wrapAsFragmentTemplate(node as any, bindings)
+  if (isWalkableConditionalExpression(node)) return wrapAsFragmentTemplate(node, bindings)
   return null
 }
 
 // Mirrors the walker's recognition (walk.ts): `cond ? <A> : <B>`, `cond && <X>`,
 // `cond && xs.map(...)`. Anything else has no JSX shape we can lower into a
 // template branch.
-function isWalkableConditionalExpression(node: unknown): node is Expression {
+function isWalkableConditionalExpression(node: t.Node): node is Expression {
   if (t.isConditionalExpression(node)) {
     return isJsxOrNullish(node.consequent) || isJsxOrNullish(node.alternate)
   }
@@ -865,7 +873,9 @@ function jsxChildrenToTemplateIr(children: unknown, bindings: Map<string, Expres
   return templateSpecToIr(walkJsxToTemplate(fragment), bindings)
 }
 
-function keyedListRowIr(cb: unknown): { itemParam?: string; indexParam?: string; rowTemplate: GeaIrTemplate } | null {
+function keyedListRowIr(
+  cb: t.Node | undefined,
+): { itemParam?: string; indexParam?: string; rowTemplate: GeaIrTemplate } | null {
   if (!t.isArrowFunctionExpression(cb) && !t.isFunctionExpression(cb)) return null
   const body = callbackJsxBody(cb.body)
   if (!body) return null
@@ -878,7 +888,7 @@ function keyedListRowIr(cb: unknown): { itemParam?: string; indexParam?: string;
   }
 }
 
-function callbackJsxBody(body: unknown): unknown | null {
+function callbackJsxBody(body: t.Node): t.JSXElement | t.JSXFragment | null {
   if (t.isJSXElement(body) || t.isJSXFragment(body)) return body
   if (!t.isBlockStatement(body)) return null
   for (const statement of body.body) {
@@ -888,7 +898,7 @@ function callbackJsxBody(body: unknown): unknown | null {
   return null
 }
 
-function callbackParamName(param: unknown): string | undefined {
+function callbackParamName(param: t.Node | undefined): string | undefined {
   return t.isIdentifier(param) ? param.name : undefined
 }
 
@@ -896,19 +906,23 @@ function serializePayload(value: unknown, bindings: Map<string, Expression>): un
   if (value === null || value === undefined) return value
   if (typeof value !== 'object') return value
   if (Array.isArray(value)) return value.map((child) => serializePayload(child, bindings))
-  if (isBabelNode(value)) {
+  if (t.isNode(value)) {
     const node = substitutePayloadNode(value, bindings)
     return {
       nodeType: node.type,
       code: generate(node).code,
     }
   }
+  return serializePayloadRecord(value, bindings)
+}
+
+function serializePayloadRecord(value: object, bindings: Map<string, Expression>): Record<string, unknown> {
   const out: Record<string, unknown> = {}
   for (const [key, child] of Object.entries(value)) out[key] = serializePayload(child, bindings)
   return out
 }
 
-function substitutePayloadNode(value: { type: string }, bindings: Map<string, Expression>): any {
+function substitutePayloadNode(value: t.Node, bindings: Map<string, Expression>): t.Node {
   if (bindings.size === 0) return value
   if (
     t.isJSXAttribute(value) &&
@@ -930,15 +944,7 @@ function substitutePayloadNode(value: { type: string }, bindings: Map<string, Ex
   return substituteBindings(value, bindings)
 }
 
-function isBabelNode(value: unknown): value is { type: string } {
-  return !!value && typeof value === 'object' && typeof (value as { type?: unknown }).type === 'string'
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value)
-}
-
-function shapeForExpression(value: unknown): { shape: GeaIrStoreValueShape } | {} {
+function shapeForExpression(value: t.Node): { shape: GeaIrStoreValueShape } | {} {
   if (t.isStringLiteral(value)) return { shape: { kind: 'literal', valueType: 'string' } }
   if (t.isNumericLiteral(value)) return { shape: { kind: 'literal', valueType: 'number' } }
   if (t.isBooleanLiteral(value)) return { shape: { kind: 'literal', valueType: 'boolean' } }
@@ -971,7 +977,7 @@ function shapeForExpression(value: unknown): { shape: GeaIrStoreValueShape } | {
   return {}
 }
 
-function objectPropertyName(key: unknown): string | null {
+function objectPropertyName(key: t.Node): string | null {
   if (t.isIdentifier(key)) return key.name
   if (t.isStringLiteral(key)) return key.value
   if (t.isNumericLiteral(key)) return String(key.value)
