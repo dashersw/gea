@@ -135,13 +135,18 @@ const intrinsicTextarea = <textarea input={(event) => {
 class RefHost extends Component {
   inputEl: HTMLInputElement | null = null
   textareaEl: HTMLTextAreaElement | null = null
+  broadEl: Element | null = null
+  invalidRef: string | null = null
 
   template() {
     const input = <input ref={this.inputEl} />
     const textarea = <textarea ref={this.textareaEl} />
 
-    // @ts-expect-error an input ref cannot target a textarea field.
-    const wrongInput = <input ref={this.textareaEl} />
+    // A broad Element destination can safely receive a concrete input.
+    const broadInput = <input ref={this.broadEl} />
+
+    // @ts-expect-error a non-element destination cannot receive an input.
+    const invalidInput = <input ref={this.invalidRef} />
 
     // @ts-expect-error Gea refs are assignment targets, not React callback refs.
     const callbackRef = <input ref={(element) => { this.inputEl = element }} />
