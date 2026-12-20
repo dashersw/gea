@@ -1,5 +1,11 @@
 # @geajs/vite-plugin
 
+## 1.5.3
+
+### Patch Changes
+
+- Detect writes to primitive props in class and function components, including destructured props. Skip local write support for read-only components. Upgrade both `@geajs/core` and `@geajs/vite-plugin` to 1.5.3 for this fix (#223).
+
 ## 1.5.2
 
 ### Patch Changes

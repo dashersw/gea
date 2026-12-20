@@ -44489,6 +44489,131 @@ function bodyReturnsJSX(block) {
   return !!ret && nodeReturnsJSX(ret.argument);
 }
 
+function substituteBindings(expr, bindings) {
+  if (!expr) return expr;
+  if (libExports.isTSAsExpression(expr) || libExports.isTSTypeAssertion(expr) || libExports.isTSNonNullExpression(expr) || libExports.isTSInstantiationExpression(expr)) {
+    return substituteBindings(expr.expression, bindings);
+  }
+  if (bindings.size === 0) return expr;
+  const node = libExports.cloneNode(expr, true);
+  const container = libExports.isJSXExpressionContainer(node);
+  const target = container ? node.expression : node;
+  const statement = libExports.isStatement(target);
+  if (!statement && !libExports.isExpression(target)) return node;
+  const file = libExports.file(libExports.program([statement ? target : libExports.expressionStatement(target)]));
+  traverse$1(file, {
+    Identifier(path) {
+      const name = path.node.name;
+      if (!bindings.has(name) || path.scope.getBinding(name)) return;
+      if (!path.isReferencedIdentifier() && !isAssignmentTarget(path)) return;
+      const remaining = new Map(bindings);
+      remaining.delete(name);
+      const replacement = substituteBindings(bindings.get(name), remaining);
+      if (replacement.extra?.geaPropDefault && libExports.isConditionalExpression(replacement) && libExports.isMemberExpression(replacement.alternate) && isAssignmentTarget(path)) {
+        const target2 = libExports.cloneNode(replacement.alternate, true);
+        const parent = path.parentPath;
+        if (parent.isUpdateExpression() || parent.isAssignmentExpression() && parent.node.operator !== "=") {
+          target2.object = libExports.sequenceExpression([
+            libExports.logicalExpression(
+              "&&",
+              replacement.test,
+              libExports.assignmentExpression("=", libExports.cloneNode(target2, true), replacement.consequent)
+            ),
+            target2.object
+          ]);
+        }
+        path.replaceWith(target2);
+      } else {
+        path.replaceWith(libExports.cloneNode(replacement, true));
+      }
+      path.skip();
+    }
+  });
+  const result = statement ? file.program.body[0] : file.program.body[0].expression;
+  return container ? { ...node, expression: result } : result;
+}
+function isAssignmentTarget(path) {
+  let target = path;
+  while (target.parentPath) {
+    const parent = target.parentPath;
+    if (parent.isObjectProperty() && target.key === "value" || parent.isObjectPattern() || parent.isArrayPattern() || parent.isTSAsExpression() || parent.isTSNonNullExpression() || parent.isTSTypeAssertion() || parent.isRestElement() && target.key === "argument" || parent.isAssignmentPattern() && target.key === "left") {
+      target = parent;
+      continue;
+    }
+    return (parent.isAssignmentExpression() || parent.isForInStatement() || parent.isForOfStatement()) && target.key === "left" || parent.isUpdateExpression() && target.key === "argument";
+  }
+  return false;
+}
+
+function keyName(key, computed) {
+  if (!computed && libExports.isIdentifier(key)) return key.name;
+  if (libExports.isStringLiteral(key) || libExports.isNumericLiteral(key)) return String(key.value);
+}
+function propWrites(decl) {
+  const keys = /* @__PURE__ */ new Set();
+  const seen = /* @__PURE__ */ new Set();
+  let all = false;
+  function binding(id, scope, name) {
+    if (!libExports.isIdentifier(id)) return;
+    const variable = scope.getBinding(id.name);
+    if (!variable || seen.has(variable.identifier)) return;
+    seen.add(variable.identifier);
+    if (name !== void 0) {
+      if (variable.constantViolations.length) keys.add(name);
+    } else {
+      for (const ref of variable.referencePaths) inspect(ref);
+    }
+  }
+  function pattern(node, scope) {
+    if (libExports.isAssignmentPattern(node)) node = node.left;
+    if (libExports.isIdentifier(node)) binding(node, scope);
+    if (!libExports.isObjectPattern(node)) return;
+    for (const prop of node.properties) {
+      if (!libExports.isObjectProperty(prop)) continue;
+      const name = keyName(prop.key, prop.computed);
+      const target = libExports.isAssignmentPattern(prop.value) ? prop.value.left : prop.value;
+      if (name !== void 0) binding(target, scope, name);
+      else if (libExports.isIdentifier(target) && scope.getBinding(target.name)?.constantViolations.length) all = true;
+    }
+  }
+  function inspect(ref) {
+    const parent = ref.parentPath;
+    if (!parent) return;
+    if ((parent.isMemberExpression() || parent.isOptionalMemberExpression()) && ref.key === "object") {
+      if (!isAssignmentTarget(parent)) return;
+      const name = keyName(parent.node.property, parent.node.computed);
+      if (name === void 0) all = true;
+      else keys.add(name);
+    } else if (parent.isVariableDeclarator() && ref.key === "init") {
+      pattern(parent.node.id, parent.scope);
+    } else if (parent.isTSAsExpression() || parent.isTSNonNullExpression() || parent.isTSTypeAssertion()) {
+      inspect(parent);
+    } else if (!parent.isSpreadElement() && !parent.isJSXSpreadAttribute()) {
+      all = true;
+    }
+  }
+  traverse$1(libExports.file(libExports.program([decl])), {
+    FunctionDeclaration(path) {
+      if (path.node === decl && path.node.params[0]) pattern(path.node.params[0], path.scope);
+    },
+    ClassMethod(path) {
+      if (path.parentPath.parent === decl && !path.node.static && libExports.isIdentifier(path.node.key) && ["template", "created"].includes(path.node.key.name) && path.node.params[0]) {
+        pattern(path.node.params[0], path.scope);
+      }
+    },
+    ThisExpression(path) {
+      if (!libExports.isClassDeclaration(decl)) return;
+      const parent = path.parentPath;
+      if ((parent.isMemberExpression() || parent.isOptionalMemberExpression()) && path.key === "object") {
+        if (keyName(parent.node.property, parent.node.computed) === "props") inspect(parent);
+      } else {
+        all = true;
+      }
+    }
+  });
+  return all ? null : [...keys];
+}
+
 function compilerError(message, node, hint) {
   const err = new Error(hint ? `${message}
 ${hint}` : message);
@@ -44567,46 +44692,6 @@ function initializerNeedsLocal(node) {
 }
 function cloneExpr$1(expr) {
   return libExports.cloneNode(expr);
-}
-
-function substituteBindings(expr, bindings) {
-  if (!expr) return expr;
-  if (libExports.isTSAsExpression(expr) || libExports.isTSTypeAssertion(expr) || libExports.isTSNonNullExpression(expr) || libExports.isTSInstantiationExpression(expr)) {
-    return substituteBindings(expr.expression, bindings);
-  }
-  if (bindings.size === 0) return expr;
-  const node = libExports.cloneNode(expr, true);
-  const container = libExports.isJSXExpressionContainer(node);
-  const target = container ? node.expression : node;
-  const statement = libExports.isStatement(target);
-  if (!statement && !libExports.isExpression(target)) return node;
-  const file = libExports.file(libExports.program([statement ? target : libExports.expressionStatement(target)]));
-  traverse$1(file, {
-    Identifier(path) {
-      const name = path.node.name;
-      if (!bindings.has(name) || path.scope.getBinding(name)) return;
-      if (!path.isReferencedIdentifier() && !isAssignmentTarget(path)) return;
-      const remaining = new Map(bindings);
-      remaining.delete(name);
-      const replacement = substituteBindings(bindings.get(name), remaining);
-      path.replaceWith(libExports.cloneNode(replacement, true));
-      path.skip();
-    }
-  });
-  const result = statement ? file.program.body[0] : file.program.body[0].expression;
-  return container ? { ...node, expression: result } : result;
-}
-function isAssignmentTarget(path) {
-  let target = path;
-  while (target.parentPath) {
-    const parent = target.parentPath;
-    if (parent.isObjectProperty() && target.key === "value" || parent.isObjectPattern() || parent.isArrayPattern() || parent.isRestElement() && target.key === "argument" || parent.isAssignmentPattern() && target.key === "left") {
-      target = parent;
-      continue;
-    }
-    return (parent.isAssignmentExpression() || parent.isForInStatement() || parent.isForOfStatement()) && target.key === "left" || parent.isUpdateExpression() && target.key === "argument";
-  }
-  return false;
 }
 
 const SVG_TEMPLATE_ROOT_TAGS = /* @__PURE__ */ new Set([
@@ -50763,6 +50848,7 @@ function bindPropsPattern(pattern, kind, bindings, base = libExports.identifier(
       libExports.cloneNode(prop.value.right, true),
       read()
     ) : read();
+    if (libExports.isConditionalExpression(value)) value.extra = { geaPropDefault: true };
     if (libExports.isIdentifier(target)) bindings.set(target.name, value);
     else locals.push(...bindPropsPattern(target, kind, bindings, value));
   }
@@ -51078,6 +51164,7 @@ function transformFile(source, _filename, options = {}) {
           `The compiler replaces \`template()\` with DOM code, so the decorator would never run. Decorate another method instead.`
         );
       }
+      const writes = propWrites(classDecl);
       const useStaticCompiledComponent = canUseStaticCompiledComponent(classDecl);
       const useCompiledComponent = !useStaticCompiledComponent && canSkipComponentStoreProxy(classDecl);
       const useTinyReactiveComponent = options.enableTinyReactiveComponents !== false && !useStaticCompiledComponent && !useCompiledComponent && canUseTinyReactiveComponent(classDecl);
@@ -51196,6 +51283,16 @@ function transformFile(source, _filename, options = {}) {
         usesCompiledRuntimeBase = true;
         applyPropsTypeArgument(classDecl, className, componentPropsShapes, componentsUsedAsJsx);
       }
+      if (usesCompiledRuntimeBase && !useStaticCompiledComponent && writes?.length !== 0) {
+        ctx.importsNeeded.add("GEA_SET_PROPS");
+        const helper = useCompiledComponent ? "localWriter" : "propWriter";
+        ctx.importsNeeded.add(helper);
+        const init = libExports.callExpression(
+          libExports.identifier(helper),
+          (writes ?? []).map((name) => libExports.stringLiteral(name))
+        );
+        classDecl.body.body.push(libExports.classProperty(libExports.identifier("GEA_SET_PROPS"), init, null, null, true, true));
+      }
       if (usesCompiledRuntimeBase && hasAfterRenderAsyncHook && !hasOwnInstanceMethod(classDecl, "render")) {
         ctx.importsNeeded.add("scheduleAfterRenderAsync");
         classDecl.body.body.push(buildAfterRenderAsyncRenderMethod());
@@ -51207,7 +51304,15 @@ function transformFile(source, _filename, options = {}) {
     }
     if (fnDecl && isFunctionComponent(fnDecl)) {
       if (firstClassIdx < 0) firstClassIdx = i;
+      const writes = ctx.directFnComponents.has(fnDecl.id.name) ? [] : propWrites(fnDecl);
       rewriteFnComponent(fnDecl, ctx);
+      if (writes?.length !== 0) {
+        const helper = writes?.length === 1 ? "writeProp" : "writeProps";
+        ctx.importsNeeded.add(helper);
+        const args = [libExports.identifier("props")];
+        if (writes) args.push(...writes.map((name) => libExports.stringLiteral(name)));
+        fnDecl.body.body.unshift(libExports.expressionStatement(libExports.callExpression(libExports.identifier(helper), args)));
+      }
       rewritten.push(fnDecl.id && fnDecl.id.name || "<anonymous>");
     }
   }
@@ -51438,7 +51543,7 @@ function collectDirectFnComponents(ast) {
   const moduleBindings = collectModuleBindings(ast);
   for (const node of ast.program.body) {
     if (libExports.isFunctionDeclaration(node) && node.id && candidates.has(node.id.name)) {
-      if (fnReadsModuleBinding(node, moduleBindings)) candidates.delete(node.id.name);
+      if (fnReadsModuleBinding(node, moduleBindings) || propWrites(node)?.length !== 0) candidates.delete(node.id.name);
     }
   }
   return candidates;

@@ -1,5 +1,11 @@
 # @geajs/core
 
+## 1.5.3
+
+### Patch Changes
+
+- Restore local assignment of primitive props. A child can update its own value without changing its parent or siblings. The next change from the parent replaces the local value. Reduce allocations when batching reactive updates. Upgrade both `@geajs/core` and `@geajs/vite-plugin` to 1.5.3 for this fix (#223).
+
 ## 1.5.2
 
 ### Patch Changes
