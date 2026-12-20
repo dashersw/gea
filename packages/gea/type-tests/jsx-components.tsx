@@ -3,7 +3,7 @@
 import type { Disposer } from '../src/runtime/disposer'
 import { Component } from '../src/runtime/component'
 
-import type { JSX } from '../src/jsx-runtime'
+import { Fragment, jsx as runtimeJsx, type JSX } from '../src/jsx-runtime'
 
 type IsAny<T> = 0 extends 1 & T ? true : false
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2
@@ -29,6 +29,10 @@ function Label(props: { text: string }, _disposer?: Disposer): Node {
   return document.createTextNode(props.text)
 }
 
+// Runtime-only factories serialize to HTML strings.
+const runtimeResult: string = runtimeJsx('div', {})
+const fragmentResult: string = Fragment({ children: 'content' })
+
 // Intrinsic attributes must retain useful DOM/event typing.
 const intrinsic = <button type="button" click={(event) => event.currentTarget.disabled = true}>Save</button>
 
@@ -50,4 +54,4 @@ const missingText = <Label />
 // @ts-expect-error function component rejects unknown props.
 const unknownFunctionProp = <Label text="Status" typo />
 
-void [intrinsic, card, label, missingTitle, unknownProp, missingText, unknownFunctionProp]
+void [runtimeResult, fragmentResult, intrinsic, card, label, missingTitle, unknownProp, missingText, unknownFunctionProp]
