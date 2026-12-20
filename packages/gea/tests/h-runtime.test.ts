@@ -187,6 +187,34 @@ describe('runtime-only Fragment', () => {
     assert.equal(jsx('div', { children: outer }), '<div>a<strong>bold</strong>z</div>')
   })
 
+  it('keeps retained Fragment output valid after many later Fragments', () => {
+    const retainedNode = document.createElement('b')
+    retainedNode.textContent = 'retained'
+    const retained = Fragment({ children: retainedNode })
+
+    for (let index = 0; index < 1100; index++) {
+      Fragment({ children: index })
+    }
+
+    assert.equal(jsx('div', { children: retained }), '<div><b>retained</b></div>')
+  })
+
+  it('preserves intrinsic JSX elements inside Fragments', () => {
+    const element = jsx('strong', { children: 'bold' })
+    const fragment = jsx(Fragment, { children: ['before', element, 'after'] })
+    assert.equal(jsx('div', { children: fragment }), '<div>before<strong>bold</strong>after</div>')
+  })
+
+  it('escapes raw-text DOM subtrees before reparsing Fragment output', () => {
+    const script = document.createElement('script')
+    script.textContent = 'const value = "</script><img src=x>"'
+    const fragment = Fragment({ children: script })
+    assert.equal(
+      jsx('div', { children: fragment }),
+      '<div>&lt;script&gt;const value = "&lt;/script&gt;&lt;img src=x&gt;"&lt;/script&gt;</div>',
+    )
+  })
+
   it('escapes marker-prefixed strings passed directly to h', () => {
     const spoofed = `${GEA_FRAGMENT_HTML_PREFIX}<img src=x onerror=alert(1)>`
     assert.equal(
