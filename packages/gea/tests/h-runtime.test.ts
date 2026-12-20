@@ -205,6 +205,22 @@ describe('runtime-only Fragment', () => {
     assert.equal(jsx('div', { children: fragment }), '<div>before<strong>bold</strong>after</div>')
   })
 
+  it('preserves ordinary textarea and title DOM subtrees in Fragments', () => {
+    const form = document.createElement('form')
+    const textarea = document.createElement('textarea')
+    textarea.textContent = 'hello <world>'
+    form.append(textarea)
+
+    const title = document.createElement('title')
+    title.textContent = 'page <title>'
+
+    const fragment = Fragment({ children: [form, title] })
+    assert.equal(
+      jsx('div', { children: fragment }),
+      '<div><form><textarea>hello &lt;world&gt;</textarea></form><title>page &lt;title&gt;</title></div>',
+    )
+  })
+
   it('escapes raw-text DOM subtrees before reparsing Fragment output', () => {
     const script = document.createElement('script')
     script.textContent = 'const value = "</script><img src=x>"'
