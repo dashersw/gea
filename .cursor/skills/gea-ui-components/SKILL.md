@@ -56,6 +56,10 @@ Accordion, Avatar, Checkbox, Clipboard, Collapsible, Combobox, Dialog, FileUploa
 
 These extend `ZagComponent` — a base class that connects Zag.js state machines to Gea's reactivity system. They manage ARIA attributes, keyboard interactions, and focus automatically.
 
+### Drag and Drop
+
+DragDropContext, Draggable, Droppable, dndManager.
+
 ## Usage Patterns
 
 ### Basic usage

@@ -525,7 +525,7 @@ hydrate(App, document.getElementById('app'), {
 
 ## @geajs/ui Component Library
 
-`@geajs/ui` is a Tailwind-styled, Zag.js-powered component library for Gea. It provides ~35 ready-to-use components: simple styled primitives (Button, Card, Input) and behavior-rich interactive widgets (Select, Dialog, Tabs, Toast). For full usage instructions, component API, and examples, see the **gea-ui-components** skill in `skills/gea-ui-components/`.
+`@geajs/ui` is a Tailwind-styled, Zag.js-powered component library for Gea. It provides ~35 ready-to-use components: simple styled primitives (Button, Card, Input) and behavior-rich interactive widgets (Select, Dialog, Tabs, Toast). For full usage instructions, component API, and examples, see the **gea-ui-components** skill in `.cursor/skills/gea-ui-components/`.
 
 ## npm Packages
 
