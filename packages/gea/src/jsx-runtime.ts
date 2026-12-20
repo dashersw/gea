@@ -1,5 +1,5 @@
 import type { JSX as ReactJSX, Ref } from 'react'
-import { createFragmentHTML, h, isFragmentHTML, isGeneratedHTML } from './h'
+import { h } from './h'
 import type { Disposer } from './runtime/disposer'
 import type { ComponentInstance } from './runtime/mount'
 import type { Renderable } from './runtime/renderable'
@@ -146,47 +146,17 @@ export declare namespace JSX {
   export interface IntrinsicElements extends GeaIntrinsicElements {}
 }
 
-export function jsx(type: any, props: any, key?: string): string {
+export function jsx(type: any, props: any, key?: string): any {
   const normalized = props == null ? {} : { ...props }
   const children = normalized.children
   delete normalized.children
   if (key !== undefined) normalized.key = key
-  if (type === Fragment) return Fragment({ ...normalized, children })
   return Array.isArray(children) ? h(type, normalized, ...children) : h(type, normalized, children)
 }
 
 export const jsxs = jsx
 
-function escapeFragmentText(value: string): string {
-  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-}
-
-function serializeFragmentChild(child: any): string {
-  if (child == null || typeof child === 'boolean') return ''
-  if (Array.isArray(child)) return child.map(serializeFragmentChild).join('')
-  if (typeof child === 'string') {
-    if (isFragmentHTML(child)) return child.slice('<!--gea-fragment-->'.length)
-    return isGeneratedHTML(child) ? child : escapeFragmentText(child)
-  }
-  if (typeof child === 'number') return String(child)
-  if (typeof child === 'object' && typeof child.nodeType === 'number') {
-    if (typeof child.outerHTML === 'string') {
-      // Raw-text elements serialize their text without HTML escaping. Escape
-      // the complete subtree before it crosses the string/reparse boundary.
-      const rawTextTags = new Set(['script', 'style', 'xmp', 'iframe', 'noembed', 'noframes', 'plaintext'])
-      const containsRawText = (element: Element): boolean => {
-        if (rawTextTags.has(element.tagName.toLowerCase())) return true
-        return Array.from(element.children).some(containsRawText)
-      }
-      return containsRawText(child) ? escapeFragmentText(child.outerHTML) : child.outerHTML
-    }
-    if (child.nodeType === 3) return escapeFragmentText(child.textContent ?? '')
-    if (child.nodeType === 11) return Array.from(child.childNodes).map(serializeFragmentChild).join('')
-    return ''
-  }
-  return String(child)
-}
-
-export function Fragment(props: { children?: Renderable }): string {
-  return createFragmentHTML(serializeFragmentChild(props?.children))
+export function Fragment(props: { children?: any }): any {
+  const children = props?.children
+  return Array.isArray(children) ? children.join('') : (children ?? '')
 }
