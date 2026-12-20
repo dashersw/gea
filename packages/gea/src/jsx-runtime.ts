@@ -8,65 +8,69 @@ type BivariantHandler<E extends Event> = {
 }['bivarianceHack']
 
 type ClassValue = string | number | false | null | undefined | ClassValue[] | Record<string, unknown>
-type GeaInputEvent = InputEvent & {
-  currentTarget: HTMLInputElement
-  target: HTMLInputElement
+type GeaEvent<E extends Event, T extends Element> = Omit<E, 'currentTarget'> & {
+  readonly currentTarget: T
 }
 
-type GeaEventAttributes = {
-  click?: BivariantHandler<MouseEvent>
-  dblclick?: BivariantHandler<MouseEvent>
-  mousedown?: BivariantHandler<MouseEvent>
-  mouseup?: BivariantHandler<MouseEvent>
-  mouseover?: BivariantHandler<MouseEvent>
-  mouseout?: BivariantHandler<MouseEvent>
-  mousemove?: BivariantHandler<MouseEvent>
-  mouseenter?: BivariantHandler<MouseEvent>
-  mouseleave?: BivariantHandler<MouseEvent>
-  contextmenu?: BivariantHandler<MouseEvent>
-  drag?: BivariantHandler<DragEvent>
-  dragend?: BivariantHandler<DragEvent>
-  dragenter?: BivariantHandler<DragEvent>
-  dragleave?: BivariantHandler<DragEvent>
-  dragover?: BivariantHandler<DragEvent>
-  dragstart?: BivariantHandler<DragEvent>
-  drop?: BivariantHandler<DragEvent>
-  input?: BivariantHandler<GeaInputEvent>
-  change?: BivariantHandler<Event>
-  submit?: BivariantHandler<SubmitEvent>
-  reset?: BivariantHandler<Event>
-  keydown?: BivariantHandler<KeyboardEvent>
-  keyup?: BivariantHandler<KeyboardEvent>
-  keypress?: BivariantHandler<KeyboardEvent>
-  focus?: BivariantHandler<FocusEvent>
-  blur?: BivariantHandler<FocusEvent>
-  scroll?: BivariantHandler<Event>
-  touchstart?: BivariantHandler<TouchEvent>
-  touchmove?: BivariantHandler<TouchEvent>
-  touchend?: BivariantHandler<TouchEvent>
-  tap?: BivariantHandler<Event>
-  longTap?: BivariantHandler<Event>
-  swipeRight?: BivariantHandler<Event>
-  swipeUp?: BivariantHandler<Event>
-  swipeLeft?: BivariantHandler<Event>
-  swipeDown?: BivariantHandler<Event>
-  pointerdown?: BivariantHandler<PointerEvent>
-  pointerup?: BivariantHandler<PointerEvent>
-  pointermove?: BivariantHandler<PointerEvent>
-  pointerenter?: BivariantHandler<PointerEvent>
-  pointerleave?: BivariantHandler<PointerEvent>
-  pointerover?: BivariantHandler<PointerEvent>
-  pointerout?: BivariantHandler<PointerEvent>
-  pointercancel?: BivariantHandler<PointerEvent>
-  resize?: BivariantHandler<UIEvent>
-  wheel?: BivariantHandler<WheelEvent>
-  animationstart?: BivariantHandler<AnimationEvent>
-  animationend?: BivariantHandler<AnimationEvent>
-  animationiteration?: BivariantHandler<AnimationEvent>
-  transitionstart?: BivariantHandler<TransitionEvent>
-  transitionend?: BivariantHandler<TransitionEvent>
-  transitionrun?: BivariantHandler<TransitionEvent>
-  transitioncancel?: BivariantHandler<TransitionEvent>
+type GeaInputEvent<T extends Element> = Omit<InputEvent, 'currentTarget' | 'target'> & {
+  readonly currentTarget: T
+  readonly target: T
+}
+
+type GeaEventAttributes<T extends Element> = {
+  click?: BivariantHandler<GeaEvent<MouseEvent, T>>
+  dblclick?: BivariantHandler<GeaEvent<MouseEvent, T>>
+  mousedown?: BivariantHandler<GeaEvent<MouseEvent, T>>
+  mouseup?: BivariantHandler<GeaEvent<MouseEvent, T>>
+  mouseover?: BivariantHandler<GeaEvent<MouseEvent, T>>
+  mouseout?: BivariantHandler<GeaEvent<MouseEvent, T>>
+  mousemove?: BivariantHandler<GeaEvent<MouseEvent, T>>
+  mouseenter?: BivariantHandler<GeaEvent<MouseEvent, T>>
+  mouseleave?: BivariantHandler<GeaEvent<MouseEvent, T>>
+  contextmenu?: BivariantHandler<GeaEvent<MouseEvent, T>>
+  drag?: BivariantHandler<GeaEvent<DragEvent, T>>
+  dragend?: BivariantHandler<GeaEvent<DragEvent, T>>
+  dragenter?: BivariantHandler<GeaEvent<DragEvent, T>>
+  dragleave?: BivariantHandler<GeaEvent<DragEvent, T>>
+  dragover?: BivariantHandler<GeaEvent<DragEvent, T>>
+  dragstart?: BivariantHandler<GeaEvent<DragEvent, T>>
+  drop?: BivariantHandler<GeaEvent<DragEvent, T>>
+  input?: BivariantHandler<GeaInputEvent<T>>
+  change?: BivariantHandler<GeaEvent<Event, T>>
+  submit?: BivariantHandler<GeaEvent<SubmitEvent, T>>
+  reset?: BivariantHandler<GeaEvent<Event, T>>
+  keydown?: BivariantHandler<GeaEvent<KeyboardEvent, T>>
+  keyup?: BivariantHandler<GeaEvent<KeyboardEvent, T>>
+  keypress?: BivariantHandler<GeaEvent<KeyboardEvent, T>>
+  focus?: BivariantHandler<GeaEvent<FocusEvent, T>>
+  blur?: BivariantHandler<GeaEvent<FocusEvent, T>>
+  scroll?: BivariantHandler<GeaEvent<Event, T>>
+  touchstart?: BivariantHandler<GeaEvent<TouchEvent, T>>
+  touchmove?: BivariantHandler<GeaEvent<TouchEvent, T>>
+  touchend?: BivariantHandler<GeaEvent<TouchEvent, T>>
+  tap?: BivariantHandler<GeaEvent<Event, T>>
+  longTap?: BivariantHandler<GeaEvent<Event, T>>
+  swipeRight?: BivariantHandler<GeaEvent<Event, T>>
+  swipeUp?: BivariantHandler<GeaEvent<Event, T>>
+  swipeLeft?: BivariantHandler<GeaEvent<Event, T>>
+  swipeDown?: BivariantHandler<GeaEvent<Event, T>>
+  pointerdown?: BivariantHandler<GeaEvent<PointerEvent, T>>
+  pointerup?: BivariantHandler<GeaEvent<PointerEvent, T>>
+  pointermove?: BivariantHandler<GeaEvent<PointerEvent, T>>
+  pointerenter?: BivariantHandler<GeaEvent<PointerEvent, T>>
+  pointerleave?: BivariantHandler<GeaEvent<PointerEvent, T>>
+  pointerover?: BivariantHandler<GeaEvent<PointerEvent, T>>
+  pointerout?: BivariantHandler<GeaEvent<PointerEvent, T>>
+  pointercancel?: BivariantHandler<GeaEvent<PointerEvent, T>>
+  resize?: BivariantHandler<GeaEvent<UIEvent, T>>
+  wheel?: BivariantHandler<GeaEvent<WheelEvent, T>>
+  animationstart?: BivariantHandler<GeaEvent<AnimationEvent, T>>
+  animationend?: BivariantHandler<GeaEvent<AnimationEvent, T>>
+  animationiteration?: BivariantHandler<GeaEvent<AnimationEvent, T>>
+  transitionstart?: BivariantHandler<GeaEvent<TransitionEvent, T>>
+  transitionend?: BivariantHandler<GeaEvent<TransitionEvent, T>>
+  transitionrun?: BivariantHandler<GeaEvent<TransitionEvent, T>>
+  transitioncancel?: BivariantHandler<GeaEvent<TransitionEvent, T>>
 }
 
 type GeaRefTarget<P> = P extends { ref?: infer R }
@@ -75,8 +79,14 @@ type GeaRefTarget<P> = P extends { ref?: infer R }
     : never
   : never
 
+type GeaEventTarget<P> = [GeaRefTarget<P>] extends [never]
+  ? Element
+  : NonNullable<GeaRefTarget<P>> extends Element
+    ? NonNullable<GeaRefTarget<P>>
+    : Element
+
 type GeaElementProps<P> = Omit<P, 'className' | 'htmlFor' | 'ref'> &
-  GeaEventAttributes & {
+  GeaEventAttributes<GeaEventTarget<P>> & {
     class?: ClassValue
     for?: P extends { htmlFor?: infer F } ? F : string
     htmlFor?: P extends { htmlFor?: infer F } ? F : string
