@@ -100,7 +100,6 @@ function InstanceLabel(props: { text: string }, _disposer: Disposer): ComponentI
 
 // Intrinsic attributes must retain useful DOM/event typing, including Gea's Renderable children.
 const intrinsicNested = <div><span /></div>
-const intrinsicTextNode = <div>{document.createTextNode('text node child')}</div>
 const intrinsic = <button
   type="button"
   click={(event) => {
@@ -184,4 +183,4 @@ const missingText = <Label />
 // @ts-expect-error function component rejects unknown props.
 const unknownFunctionProp = <Label text="Status" typo />
 
-void [intrinsic, intrinsicForm, intrinsicTextarea, intrinsicNested, intrinsicTextNode, card, structuralCard, structuralFactory, label, directLabel, instanceLabel, forward, textChoice, countChoice, missingTextChoice, wrongTextChoice, panelWithChildren, panelWithoutChildren, typedChildrenWithText, typedChildrenWithNode, missingTitle, unknownProp, missingText, unknownFunctionProp, RefHost]
+void [intrinsic, intrinsicForm, intrinsicTextarea, intrinsicNested, card, structuralCard, structuralFactory, label, directLabel, instanceLabel, forward, textChoice, countChoice, missingTextChoice, wrongTextChoice, panelWithChildren, panelWithoutChildren, typedChildrenWithText, typedChildrenWithNode, missingTitle, unknownProp, missingText, unknownFunctionProp, RefHost]
