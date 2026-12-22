@@ -1,5 +1,5 @@
 import type { Expression } from '@babel/types'
-import { t } from '../../utils/babel-interop.ts'
+import { t, traverse } from '../../utils/babel-interop.ts'
 import { substituteBindings } from '../emit/emit-substitution.ts'
 
 /** Read through the row observable so primitive replacements remain reactive too. */
@@ -35,4 +35,32 @@ export function useObservableItem(createItem: Expression, importsNeeded: Set<str
   createItem.body = substituteBindings(createItem.body, bindings)
   createItem.params[0] = observable
   importsNeeded.add('readItem')
+}
+
+/**
+ * Event-only indices have already been lifted into shared handlers. For an
+ * index still used in a row binding, read the current position when that
+ * binding runs. Look up the lexical binding so a nested map can reuse the
+ * same parameter name and so a property named "index" costs nothing.
+ */
+export function bindRenderedIndex(createItem: Expression, importsNeeded: Set<string>): boolean {
+  if (!t.isArrowFunctionExpression(createItem) || !t.isIdentifier(createItem.params[1])) return false
+  const name = createItem.params[1].name
+  let used = false
+  traverse(t.file(t.program([t.expressionStatement(createItem)])), {
+    ArrowFunctionExpression(path) {
+      if (path.node !== createItem) return
+      const binding = path.scope.getBinding(name)
+      if (binding?.constant && binding.referenced) {
+        for (const reference of binding.referencePaths) {
+          reference.replaceWith(t.callExpression(t.identifier('readItem'), [t.identifier(name)]))
+        }
+        importsNeeded.add('createItemObservable')
+        importsNeeded.add('readItem')
+        used = true
+      }
+      path.stop()
+    },
+  })
+  return used
 }

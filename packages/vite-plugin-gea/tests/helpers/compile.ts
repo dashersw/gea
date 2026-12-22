@@ -1,3 +1,5 @@
+import { countStoreRows, filterStoreRows, findStoreRow } from '../../../gea/src/runtime/find-store-row'
+import { parseTemplateRoot } from '../../../gea/src/runtime/template-root'
 import { writeProp, writeProps, propWriter, localWriter } from '../../../gea/src/runtime/component-props'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -19,7 +21,7 @@ import { CompiledStaticComponent } from '../../../gea/src/runtime/compiled-stati
 import { GEA_STATIC_TEMPLATE } from '../../../gea/src/runtime/compiled-static-symbols'
 import { GEA_OBSERVE_DIRECT, GEA_SET_PROPS } from '../../../gea/src/runtime/internal-symbols'
 import { CompiledStore } from '../../../gea/src/runtime/compiled-store'
-import { CompiledLeanStore } from '../../../gea/src/runtime/compiled-lean-store'
+import { assignLeanRows, CompiledLeanStore } from '../../../gea/src/runtime/compiled-lean-store'
 import { subscribe, readPath } from '../../../gea/src/runtime/subscribe'
 import { withTracking } from '../../../gea/src/runtime/with-tracking'
 import { patch } from '../../../gea/src/runtime/patch'
@@ -33,6 +35,7 @@ import { relationalClassProp } from '../../../gea/src/runtime/relational-class-p
 import { reactiveStyle, reactiveStyleProp } from '../../../gea/src/runtime/reactive-style'
 import { reactiveValue, reactiveValueRead } from '../../../gea/src/runtime/reactive-value'
 import { reactiveSpread, spreadAttrs } from '../../../gea/src/runtime/reactive-spread'
+import { eventRow, ensureDelegate, scheduleEventFlush } from '../../../gea/src/runtime/delegate-dispatch'
 import { delegateEvent } from '../../../gea/src/runtime/delegate-event'
 import { delegateEventFast } from '../../../gea/src/runtime/delegate-event-fast'
 import { delegateClick, ensureClickDelegate } from '../../../gea/src/runtime/delegate-click'
@@ -74,6 +77,7 @@ export const geaRuntimeForEval: Record<string, unknown> = {
   GEA_SET_PROPS,
   CompiledStore,
   CompiledLeanStore,
+  assignLeanRows,
   subscribe,
   readPath,
   withTracking,
@@ -94,6 +98,13 @@ export const geaRuntimeForEval: Record<string, unknown> = {
   reactiveSpread,
   spreadAttrs,
   reactiveHtml,
+  countStoreRows,
+  filterStoreRows,
+  findStoreRow,
+  parseTemplateRoot,
+  eventRow,
+  ensureDelegate,
+  scheduleEventFlush,
   delegateEvent,
   delegateEventFast,
   delegateClick,

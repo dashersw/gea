@@ -1,10 +1,13 @@
+import { GEA_DOM_ITEM } from './keyed-list-symbols'
+
 /**
  * The single per-document listener behind every delegate helper.
  *
  * `delegateClick` (`__gc`), `delegateEvent` (`__on_*` / `__onct_*`) and
  * `delegateEventFast` (`__onf_*`) only differ in which expando slot they stash
- * a handler in. They all install through `ensureDelegate`, so each event type
- * gets exactly one `document` listener that reads every slot. Two listeners
+ * a handler in. A click-only route reads just `__gc` until a different slot
+ * is installed, then upgrades in place. Each event type still gets exactly
+ * one document listener. Two listeners
  * for the same type would each run their own matches, and `stopPropagation()`
  * in one could never stop the other, since both sit on `document`.
  *
@@ -33,16 +36,27 @@ const _INSTALLED = '__' + 'gd_'
 
 // Per-node handler stash and per-document flag, read through computed keys.
 type HandlerStash = Record<string, Handler | undefined>
-type FlagStash = Record<string, number | undefined>
+type Dispatch = (node: Node, e: Event) => boolean
+type Route = { dispatch?: Dispatch }
+type FlagStash = Record<string, Route | undefined>
+
+function shadow(event: Event, key: string, value: unknown, writable = false) {
+  const previous = Object.getOwnPropertyDescriptor(event, key)
+  Object.defineProperty(event, key, { configurable: true, writable, value })
+  return previous
+}
+
+function restore(event: Event, key: string, previous: PropertyDescriptor | undefined) {
+  if (previous) Object.defineProperty(event, key, previous)
+  else Reflect.deleteProperty(event, key)
+}
 
 function dispatchWithCurrentTarget(handler: Handler, event: Event, currentTarget: Element): void {
-  const previous = Object.getOwnPropertyDescriptor(event, 'currentTarget')
-  Object.defineProperty(event, 'currentTarget', { configurable: true, value: currentTarget })
+  const previous = shadow(event, 'currentTarget', currentTarget)
   try {
     handler(event)
   } finally {
-    if (previous) Object.defineProperty(event, 'currentTarget', previous)
-    else delete (event as any).currentTarget
+    restore(event, 'currentTarget', previous)
   }
 }
 
@@ -53,20 +67,12 @@ function runNode(n: Node, e: Event, gc: string, on: string, ct: string, fast: st
   const h = stash[on]
   const hf = stash[fast]
   const hct = stash[ct]
-  let count = 0
-  if (hg !== undefined) count++
-  if (h !== undefined) count++
-  if (hf !== undefined) count++
-  if (hct !== undefined) count++
-  if (count === 0) return false
-  if (count > 1) {
-    runSeveral(n as Element, e, hg, h, hf, hct)
-    return true
-  }
-  if (hg !== undefined) hg(e)
-  else if (h !== undefined) h(e)
-  else if (hf !== undefined) hf(e)
-  else if (hct !== undefined) dispatchWithCurrentTarget(hct, e, n as Element)
+  const direct = hg || h || hf
+  if (direct) {
+    if (hct || (hg && (h || hf)) || (h && hf)) runSeveral(n as Element, e, hg, h, hf, hct)
+    else direct(e)
+  } else if (hct) dispatchWithCurrentTarget(hct, e, n as Element)
+  else return false
   return true
 }
 
@@ -86,57 +92,153 @@ function runSeveral(
   hct: Handler | undefined,
 ): void {
   let stopped = false
-  const own = Object.getOwnPropertyDescriptor(e, 'stopImmediatePropagation')
   const native = e.stopImmediatePropagation
-  Object.defineProperty(e, 'stopImmediatePropagation', {
-    configurable: true,
-    writable: true,
-    value: () => {
+  const own = shadow(
+    e,
+    'stopImmediatePropagation',
+    () => {
       stopped = true
       native.call(e)
     },
-  })
+    true,
+  )
   try {
-    if (hg !== undefined) hg(e)
-    if (h !== undefined && !stopped) h(e)
-    if (hf !== undefined && !stopped) hf(e)
-    if (hct !== undefined && !stopped) dispatchWithCurrentTarget(hct, e, el)
+    if (hg) hg(e)
+    if (h && !stopped) h(e)
+    if (hf && !stopped) hf(e)
+    if (hct && !stopped) dispatchWithCurrentTarget(hct, e, el)
   } finally {
-    if (own) Object.defineProperty(e, 'stopImmediatePropagation', own)
-    else delete (e as any).stopImmediatePropagation
+    restore(e, 'stopImmediatePropagation', own)
   }
 }
 
+type Flush = (atEventEnd?: boolean) => void
+type RowNode = Node & { [GEA_DOM_ITEM]?: unknown }
+// Only the matching event can read the saved path. A focus or scroll event
+// on the same target may run synchronously inside a click handler.
+let bubblingEvent: Event | undefined
+let eventPath: RowNode[]
+let ownerIndex = 0
+
+// Shared handlers can reuse the path captured for delegation. Outside of
+// dispatch (including non-bubbling events), walk from the supplied target.
+// An outer handler must skip row roots owned by nested lists below it.
+export function eventRow(event: Event): Node | null {
+  if (event === bubblingEvent) {
+    const path = eventPath
+    for (let i = ownerIndex; i < path.length; i++) if (path[i][GEA_DOM_ITEM] !== undefined) return path[i]
+    return null
+  }
+  let n = event.target as Node | null
+  while (n && (n as RowNode)[GEA_DOM_ITEM] === undefined) n = n.parentNode
+  return n
+}
+
+let batching = false
+let firstFlush: Flush | undefined
+let pending: Flush[] | undefined
+let endBatch: (() => void) | undefined
+
+function finish(flush: Flush): void {
+  try {
+    flush(true)
+  } catch (error) {
+    queueMicrotask(() => {
+      throw error
+    })
+  }
+}
+
+function flushBatch(): void {
+  const first = firstFlush!
+  const rest = pending
+  endBatch = firstFlush = pending = undefined
+  finish(first)
+  if (rest) for (let i = 0; i < rest.length; i++) finish(rest[i])
+}
+
+// The first store needs no queue. Keep the end hook separate so apps that
+// never schedule a flush can omit the queue and its error handling.
+export function scheduleEventFlush(flush: Flush): void {
+  if (!batching) queueMicrotask(flush)
+  else if (firstFlush) (pending ??= []).push(flush)
+  else {
+    firstFlush = flush
+    endBatch = flushBatch
+  }
+}
+
+export function ensureClickDelegate(root: Element): void {
+  install(root, 'click')
+}
+
 export function ensureDelegate(root: Element, type: string): void {
-  // Prefer the live global `document` — template clones' ownerDocument may
-  // differ from the adopted document (jsdom installs fresh docs per test).
-  const rt: Document = typeof document !== 'undefined' ? document : (root.ownerDocument as Document)
-  const flag = _INSTALLED + type
-  if ((rt as unknown as FlagStash)[flag]) return
-  ;(rt as unknown as FlagStash)[flag] = 1
+  const route = install(root, type, _NON_BUBBLING.has(type))
+  // Older runtimes marked a fully installed delegate with the number 1.
+  if (typeof route !== 'object' || route.dispatch) return
   const gc = type === 'click' ? _GC : ''
   const on = '__on_' + type
   const ct = '__onct_' + type
   const fast = '__onf_' + type
-  if (_NON_BUBBLING.has(type)) {
-    // Capture: the document never sees these in the bubble phase.
-    rt.addEventListener(
-      type,
-      (e: Event) => {
-        const n = e.target as Node | null
-        if (n && n !== rt) runNode(n, e, gc, on, ct, fast)
-      },
-      true,
-    )
-    return
-  }
-  rt.addEventListener(type, (e: Event) => {
-    // Snapshot the path before running anything, as the DOM does: a handler
-    // that detaches its row must not hide the row's ancestors from the walk.
-    const path: Node[] = []
-    for (let n: Node | null = e.target as Node | null; n && n !== rt; n = n.parentNode) path.push(n)
-    for (let i = 0; i < path.length; i++) {
-      if (runNode(path[i], e, gc, on, ct, fast) && e.cancelBubble) return
-    }
-  })
+  route.dispatch = (node, e) => runNode(node, e, gc, on, ct, fast)
+}
+
+function install(root: Element, type: string, capture = false): Route {
+  const rt: Document = typeof document !== 'undefined' ? document : (root.ownerDocument as Document)
+  const flag = _INSTALLED + type
+  const routes = rt as unknown as FlagStash
+  const prior = routes[flag]
+  if (prior) return prior
+  const route: Route = {}
+  routes[flag] = route
+  rt.addEventListener(
+    type,
+    (e: Event) => {
+      if (capture) {
+        const node = e.target as Node | null
+        if (node && node !== rt) route.dispatch!(node, e)
+        return
+      }
+      // Snapshot the path before running anything, as the DOM does: a handler
+      // that detaches its row must not hide the row's ancestors from the walk.
+      let path = e.composedPath?.() as Node[] | undefined
+      if (!path || path[0] !== e.target) {
+        path = []
+        for (let n: Node | null = e.target as Node | null; n && n !== rt; n = n.parentNode) path.push(n)
+      }
+      // Nested events share the outer batch. Keep the original bubble path.
+      // A programmatic dispatch can return to application code that makes
+      // further writes in this turn. Preserve its microtask boundary.
+      const previousEvent = bubblingEvent
+      const previousPath = eventPath
+      const previousOwner = ownerIndex
+      bubblingEvent = e
+      eventPath = path
+      const start = !batching && e.isTrusted
+      if (start) batching = true
+      try {
+        for (let i = 0; i < path.length && path[i] !== rt; i++) {
+          ownerIndex = i
+          if (route.dispatch) {
+            if (route.dispatch(path[i], e) && e.cancelBubble) return
+          } else {
+            const handler = (path[i] as unknown as HandlerStash)[_GC]
+            if (!handler) continue
+            handler(e)
+            if (e.cancelBubble) return
+          }
+        }
+      } finally {
+        bubblingEvent = previousEvent
+        eventPath = previousPath
+        ownerIndex = previousOwner
+        if (start) {
+          batching = false
+          endBatch?.()
+        }
+      }
+    },
+    capture,
+  )
+  return route
 }

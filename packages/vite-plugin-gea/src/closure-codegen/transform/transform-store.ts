@@ -14,6 +14,8 @@ import {
   type GeaIrConstant,
   type GeaIrStore,
 } from '../ir.ts'
+import { lowerListSearches, lowerRowAssignments } from './list-search.ts'
+import { isScalarType, lowerListWrites, replaceLeanPlaceholders } from './list-store-codegen.ts'
 import { classHasDecorators } from './transform-components.ts'
 
 export interface StoreTransformResult {
@@ -34,6 +36,7 @@ export function transformCompiledStoreModule(
   source: string,
   moduleId = '<unknown>',
   resolveImportPath?: ResolveImportPath,
+  embedded = false,
 ): StoreTransformResult | null {
   if (!source.includes('extends Store')) return null
   if (source.includes('CompiledStore')) return null
@@ -80,14 +83,25 @@ export function transformCompiledStoreModule(
     return fallback
   }
 
+  // Keep the original application methods in the IR. Only the executable
+  // web module uses direct lookups, regardless of the selected store base.
+  const storeBases = classDecls.map((classDecl) => (canUseLeanStore(classDecl) ? 'CompiledLeanStore' : 'CompiledStore'))
+  const searches = embedded ? [] : lowerListSearches(ast, new Map(classDecls.map((decl, i) => [decl, storeBases[i]])))
   if (classDecls.length === 1) {
-    const leanResult = transformLeanListStore(ast, classDecls[0], imported, moduleId, constants)
-    if (leanResult) return { ...leanResult, irs: leanResult.ir ? [leanResult.ir] : undefined }
+    const leanResult = transformLeanListStore(ast, classDecls[0], imported, fallbackIrs[0], searches)
+    if (leanResult) return leanResult
   }
 
-  const storeBases = classDecls.map((classDecl) => (canUseLeanStore(classDecl) ? 'CompiledLeanStore' : 'CompiledStore'))
-  const storeIrs = classDecls.map((classDecl, index) =>
-    buildStoreIr(classDecl, moduleId, storeBases[index] === 'CompiledLeanStore' ? 'lean' : 'compiled', constants, ast),
+  if (!embedded && source.includes('forEach')) {
+    const lean = classDecls.filter((_, i) => storeBases[i] === 'CompiledLeanStore')
+    if (lean.length && lowerRowAssignments(ast, lean)) searches.push('assignLeanRows')
+  }
+
+  const storeIrs = fallbackIrs.map(
+    (ir, index): GeaIrStore => ({
+      ...ir,
+      runtimeBase: storeBases[index] === 'CompiledLeanStore' ? 'lean' : 'compiled',
+    }),
   )
 
   removeStoreSpecifier(imported.importDecl, imported.localName)
@@ -95,10 +109,11 @@ export function transformCompiledStoreModule(
     if (node !== imported.importDecl) return true
     return imported.importDecl.specifiers.length > 0
   })
-  for (const storeBase of [...new Set(storeBases)]) {
+  const helpers = new Set<string>([...storeBases, ...searches])
+  for (const helper of helpers) {
     ast.program.body.unshift(
       t.importDeclaration(
-        [t.importSpecifier(t.identifier(storeBase), t.identifier(storeBase))],
+        [t.importSpecifier(t.identifier(helper), t.identifier(helper))],
         t.stringLiteral(COMPILER_RUNTIME_ID),
       ),
     )
@@ -108,7 +123,11 @@ export function transformCompiledStoreModule(
   })
 
   return {
-    code: generate(ast, { retainLines: false, compact: false, jsescOption: { minimal: true } }).code,
+    code: generate(ast, {
+      retainLines: false,
+      compact: false,
+      jsescOption: { minimal: true },
+    }).code,
     changed: true,
     ir: storeIrs[0],
     irs: storeIrs,
@@ -116,96 +135,156 @@ export function transformCompiledStoreModule(
 }
 
 const LEAN_LIST_STORE_SOURCE = `
-const __rowProxy = new WeakMap();
+let __rowProxy;
 let __data = __DATA_INIT__;
 let __dataProxy = null;
 let __scalar = __VALUE_INIT__;
 const __obs = new Map();
 const __direct = new Set();
-let __pending = new Map();
-const __raw = (v) => v && v[GEA_PROXY_RAW] || v;
-const __flush = () => {
-  const pending = __pending;
-  __pending = new Map();
-  for (const [prop, changes] of pending) {
-    const bucket = __obs.get(prop);
-    if (bucket) for (const h of bucket) h(__store[prop], changes);
+let __pending, __view;
+// A single compiled view accepts a deletion [index, row], or edits of one
+// field [field, row, old, next, ...]. Retain both values until
+// delivery so mixed actions and late observers see normal records.
+const __expand = (batch) => {
+  if (batch.length === 2) return __queue(__LIST_PROP__, { type: "remove", start: batch[0], count: 1 });
+  for (let i = 1; i < batch.length; i += 3) {
+    const row = batch[i];
+    row[GEA_DIRTY] = true;
+    __queue(__LIST_PROP__, { row, field: batch[0], previousValue: batch[i + 1], newValue: batch[i + 2] });
   }
-  if (__obs.has("")) for (const h of __obs.get("")) h(__store, [...pending.values()].flat());
+};
+const __promote = () => {
+  const batch = __pending;
+  if (!Array.isArray(batch)) return;
+  __pending = Object.create(null);
+  __expand(batch);
+};
+const __raw = (v) => v && v[GEA_PROXY_RAW] || v;
+// Enrich a batch only when it crosses the public observer boundary.
+// A subscriber may be added after a write or during another callback.
+const __describe = (prop, changes) => {
+  if (!changes.length || changes[0].target) return;
+  for (const rec of changes) {
+    rec.prop = prop;
+    rec.pathParts = [prop];
+    rec.target = __store;
+  }
+};
+// Keep public observers asynchronous, even if subscribed during dispatch.
+let __public = false;
+const __flush = (atEventEnd = false) => {
+  if (atEventEnd && __public) return queueMicrotask(__flush);
+  const pending = __pending;
+  __pending = null;
+  for (const prop in pending) {
+    const changes = pending[prop];
+    const bucket = __obs.get(prop);
+    if (bucket) for (const h of bucket) {
+      if (bucket.public) __describe(prop, changes);
+      h(!bucket.public && prop === __LIST_PROP__ ? __data : __store[prop], changes);
+    }
+  }
+  if (__obs.has("")) __notifyRoot(pending);
+};
+const __notifyRoot = (pending) => {
+  for (const prop in pending) __describe(prop, pending[prop]);
+  for (const h of __obs.get("")) h(__store, Object.values(pending).flat());
 };
 const __queue = (prop, rec) => {
   if (!__obs.has(prop) && !__obs.has("")) return;
-  if (!__pending.size) queueMicrotask(__flush);
-  rec.prop = prop;
-  rec.pathParts = [prop];
+  __promote();
+  if (!__pending) {
+    __pending = Object.create(null);
+    (__public ? queueMicrotask : scheduleEventFlush)(__flush);
+  }
   rec.type ??= "update";
-  rec.target = __store;
-  const arr = __pending.get(prop);
-  if (arr) arr.push(rec);
-  else __pending.set(prop, [rec]);
+  (__pending[prop] ??= []).push(rec);
 };
-const __wrapRow = (row) => {
-  let proxy = __rowProxy.get(row);
-  if (proxy) return proxy;
-  proxy = new Proxy(row, {
-    get(obj, prop) {
-      if (prop === GEA_PROXY_RAW) return obj;
-      return obj[prop];
-    },
-    set(obj, prop, value) {
-      value = __raw(value);
-      const old = obj[prop];
-      if (old === value) return true;
-      obj[prop] = value;
-      obj[GEA_DIRTY] = true;
-      __queue(__LIST_PROP__, { row: obj, field: prop, previousValue: old, newValue: value });
-      return true;
-    }
-  });
-  __rowProxy.set(row, proxy);
-  return proxy;
+const __push = (obj, ...items) => {
+  const start = obj.length;
+  const result = obj.push(...items.map(__raw));
+  if (result > start) __queue(__LIST_PROP__, { type: "append", start, count: items.length });
+  return result;
 };
-const __wrapData = (arr) => __dataProxy || (__dataProxy = new Proxy(arr, {
+const __splice = (obj, ...args) => {
+  const start = args[0];
+  const result = args.length === 2 ? obj.splice(start, args[1]) : obj.splice(...args.map(__raw));
+  if (args.length <= 2 && Number.isInteger(start) && start >= 0) {
+    if (result.length === 1) __commitRows(obj, [start, result[0]]);
+    else __queue(__LIST_PROP__, { type: "remove", start, count: result.length });
+  } else __queue(__LIST_PROP__, { type: "reorder" });
+  return result;
+};
+// Keep single-view delivery independent of the public record traversal.
+// Registration, disposal or a second write may have promoted this batch.
+const __flushRows = (atEventEnd) => {
+  const batch = __pending;
+  if (!Array.isArray(batch)) return __flush(atEventEnd);
+  __pending = null;
+  __view.patch(__data, batch);
+};
+const __commitRows = (list, batch) => {
+  if (list === __data && __view?.patch && !__pending) {
+    __pending = batch;
+    scheduleEventFlush(__flushRows);
+  } else __expand(batch);
+};
+const __rowHandler = {
   get(obj, prop) {
     if (prop === GEA_PROXY_RAW) return obj;
-    if (prop === "push") return (...items) => {
-      const start = obj.length;
-      const result = obj.push(...items.map(__raw));
-      if (obj.length > start) __queue(__LIST_PROP__, { type: "append", start, count: obj.length - start });
-      return result;
-    };
-    if (prop === "splice") return (...args) => {
-      const start = args[0];
-      const result = obj.splice(...args.map(__raw));
-      if (args.length <= 2 && Number.isInteger(start) && start >= 0) __queue(__LIST_PROP__, { type: "remove", start, count: result.length });
-      else __queue(__LIST_PROP__, { type: "reorder" });
-      return result;
-    };
-    const value = obj[prop];
-    return value && typeof value === "object" ? __wrapRow(value) : value;
+    return obj[prop];
   },
   set(obj, prop, value) {
     value = __raw(value);
     const old = obj[prop];
     if (old === value) return true;
     obj[prop] = value;
-    const idx = typeof prop === "string" ? +prop : NaN;
-    if (idx === (idx | 0)) {
-      __queue(__LIST_PROP__, { aipu: true, arix: idx, previousValue: old, newValue: value });
-      return true;
-    }
-    __queue(__LIST_PROP__, { previousValue: old, newValue: value });
+    obj[GEA_DIRTY] = true;
+    __queue(__LIST_PROP__, { row: obj, field: prop, previousValue: old, newValue: value });
     return true;
   }
-}));
+};
+const __wrapRow = (row) => {
+  let proxy = (__rowProxy ||= new WeakMap()).get(row);
+  if (proxy) return proxy;
+  proxy = new Proxy(row, __rowHandler);
+  __rowProxy.set(row, proxy);
+  return proxy;
+};
+const __setItem = (obj, prop, value) => {
+  value = __raw(value);
+  const old = obj[prop];
+  if (old === value) return true;
+  obj[prop] = value;
+  const idx = typeof prop === "symbol" ? NaN : +prop;
+  if (idx === (idx | 0)) {
+    __queue(__LIST_PROP__, { aipu: true, arix: idx, previousValue: old, newValue: value });
+    return true;
+  }
+  __queue(__LIST_PROP__, { previousValue: old, newValue: value });
+  return true;
+};
 const __store = {
   get __LIST_KEY__() {
-    return __wrapData(__data);
+    return __dataProxy ||= new Proxy(__data, {
+      get(obj, prop) {
+        if (prop === GEA_PROXY_RAW) return obj;
+        if (prop === "push") return __push.bind(null, obj);
+        if (prop === "splice") return __splice.bind(null, obj);
+        const value = obj[prop];
+        return value && typeof value === "object" ? __wrapRow(value) : value;
+      },
+      set: __setItem
+    });
   },
   set __LIST_KEY__(value) {
     value = __raw(value);
     const old = __data;
     if (old === value) return;
+    // A public filter/slice can return a plain array of tracked rows. Strip
+    // those wrappers once so later reads reuse the same row proxy. Keep
+    // ordinary input arrays by reference.
+    if (value.some(row => row?.[GEA_PROXY_RAW])) value = value.map(__raw);
     __data = value;
     __dataProxy = null;
     __queue(__LIST_PROP__, { previousValue: old, newValue: value });
@@ -220,7 +299,7 @@ const __store = {
     for (const h of __direct) h(value);
     __queue(__VALUE_PROP__, { previousValue: old, newValue: value });
   },
-  observe(prop, handler) {
+  observe(prop, handler, internal, view) {
     if (Array.isArray(prop)) {
       const [key, ...path] = prop;
       return __store.observe(key, path.length ? (v, changes) => handler(path.reduce((x,k) => x?.[k],v), changes) : handler);
@@ -228,8 +307,22 @@ const __store = {
     prop ||= "";
     let bucket = __obs.get(prop);
     if (!bucket) __obs.set(prop, bucket = new Set());
+    if (internal !== GEA_PROXY_RAW) bucket.public = __public = true;
+    if (view && internal === GEA_PROXY_RAW && prop === __LIST_PROP__) {
+      view.read = () => __data;
+      view.index = row => __data.indexOf(row);
+    }
+    __promote();
+    // A public subscriber or a second consumer needs normal records.
+    __view = !__public && prop === __LIST_PROP__ && !bucket.size ? view : null;
     bucket.add(handler);
-    return () => bucket.delete(handler);
+    return () => {
+      if (view && __view === view) {
+        __promote();
+        __view = null;
+      }
+      return bucket.delete(handler);
+    };
   },
   [GEA_OBSERVE_DIRECT](prop, handler) {
     if (prop !== __VALUE_PROP__) return __store.observe(prop, handler);
@@ -244,8 +337,8 @@ function transformLeanListStore(
   ast: File,
   classDecl: ClassDeclaration,
   imported: { importDecl: ImportDeclaration; localName: string },
-  moduleId: string,
-  constants: GeaIrConstant[],
+  original: GeaIrStore,
+  searches: string[],
 ): StoreTransformResult | null {
   if (!classDecl.id) return null
   const classIndex = ast.program.body.indexOf(classDecl)
@@ -258,14 +351,15 @@ function transformLeanListStore(
   if (!fields) return null
   // The inlined helper shares module scope with user code.
   if (hasListStoreConflict(ast, classDecl, defaultExportIndex)) return null
-  const storeIr = buildStoreIr(classDecl, moduleId, 'lean', constants, ast)
+  const storeIr: GeaIrStore = { ...original, runtimeBase: 'lean' }
 
-  const methodProps = buildLeanStoreMethods(classDecl)
-  if (!methodProps) return null
+  const methods = buildLeanStoreMethods(classDecl, fields.list.key.name)
+  if (!methods) return null
 
   removeStoreSpecifier(imported.importDecl, imported.localName)
 
   const helperAst = t.cloneNode(listStoreTemplate, true)
+  if (methods.editor) helperAst.program.body.unshift(methods.editor)
   replaceLeanPlaceholders(helperAst, {
     __DATA_INIT__: fields.list.value,
     __VALUE_INIT__: fields.scalar.value,
@@ -274,7 +368,7 @@ function transformLeanListStore(
     __LIST_PROP__: t.stringLiteral(fields.list.key.name),
     __VALUE_PROP__: t.stringLiteral(fields.scalar.key.name),
   })
-  appendStoreMethods(helperAst, methodProps)
+  appendStoreMethods(helperAst, methods.props)
 
   ast.program.body = ast.program.body.filter((node, index) => {
     if (node === imported.importDecl && imported.importDecl.specifiers.length === 0) return false
@@ -284,8 +378,10 @@ function transformLeanListStore(
     t.importDeclaration(
       [
         t.importSpecifier(t.identifier('GEA_PROXY_RAW'), t.identifier('GEA_PROXY_RAW')),
+        t.importSpecifier(t.identifier('scheduleEventFlush'), t.identifier('scheduleEventFlush')),
         t.importSpecifier(t.identifier('GEA_DIRTY'), t.identifier('GEA_DIRTY')),
         t.importSpecifier(t.identifier('GEA_OBSERVE_DIRECT'), t.identifier('GEA_OBSERVE_DIRECT')),
+        ...searches.map((name) => t.importSpecifier(t.identifier(name), t.identifier(name))),
       ],
       t.stringLiteral(COMPILER_RUNTIME_ID),
     ),
@@ -293,9 +389,14 @@ function transformLeanListStore(
   ast.program.body.splice(classIndex, 0, ...(helperAst.program.body as Statement[]))
 
   return {
-    code: generate(ast, { retainLines: false, compact: false, jsescOption: { minimal: true } }).code,
+    code: generate(ast, {
+      retainLines: false,
+      compact: false,
+      jsescOption: { minimal: true },
+    }).code,
     changed: true,
     ir: storeIr,
+    irs: [storeIr],
   }
 }
 
@@ -433,7 +534,12 @@ function storeMethodFreeFunctionKeepAlive(ast: File, classDecls: ClassDeclaratio
 function literalConstant(name: string, value: Expression): GeaIrConstant | null {
   if (t.isStringLiteral(value)) return { name, value: value.value, valueType: 'string' }
   if (t.isNumericLiteral(value)) return { name, value: String(value.value), valueType: 'number' }
-  if (t.isBooleanLiteral(value)) return { name, value: value.value ? 'true' : 'false', valueType: 'boolean' }
+  if (t.isBooleanLiteral(value))
+    return {
+      name,
+      value: value.value ? 'true' : 'false',
+      valueType: 'boolean',
+    }
   if (t.isNullLiteral(value)) return { name, value: 'null', valueType: 'null' }
   return null
 }
@@ -448,17 +554,6 @@ function findDefaultNewStoreExportIndex(ast: File, className: string): number {
 
 // The list proxy tracks one level of row fields. Keep nested or unknown
 // shapes on the recursive store, even when their initial array is empty.
-function isScalarType(type: t.TSType): boolean {
-  return (
-    t.isTSStringKeyword(type) ||
-    t.isTSNumberKeyword(type) ||
-    t.isTSBooleanKeyword(type) ||
-    t.isTSNullKeyword(type) ||
-    t.isTSUndefinedKeyword(type) ||
-    (t.isTSUnionType(type) && type.types.every(isScalarType))
-  )
-}
-
 function isFlatRecordArray(type: t.TSType | undefined, ast: File): boolean {
   let row = t.isTSArrayType(type)
     ? type.elementType
@@ -509,12 +604,16 @@ function collectLeanStoreFields(classDecl: ClassDeclaration, ast: File) {
   return list && scalar ? { list, scalar } : null
 }
 
-const listStoreTemplate = parse(LEAN_LIST_STORE_SOURCE, { sourceType: 'module' })
+const listStoreTemplate = parse(LEAN_LIST_STORE_SOURCE, {
+  sourceType: 'module',
+})
 const listHelperNames = new Set([
+  '__editRows',
   ...listStoreTemplate.program.body.flatMap((node) => Object.keys(t.getOuterBindingIdentifiers(node))),
   'GEA_PROXY_RAW',
   'GEA_DIRTY',
   'GEA_OBSERVE_DIRECT',
+  'scheduleEventFlush',
 ])
 
 function hasListStoreConflict(ast: File, classDecl: ClassDeclaration, defaultExportIndex: number): boolean {
@@ -532,7 +631,7 @@ function hasListStoreConflict(ast: File, classDecl: ClassDeclaration, defaultExp
   return conflict
 }
 
-function buildLeanStoreMethods(classDecl: ClassDeclaration): t.ObjectProperty[] | null {
+function buildLeanStoreMethods(classDecl: ClassDeclaration, list: string) {
   const props: t.ObjectProperty[] = []
   for (const member of classDecl.body.body) {
     if (!t.isClassMethod(member)) continue
@@ -565,10 +664,11 @@ function buildLeanStoreMethods(classDecl: ClassDeclaration): t.ObjectProperty[] 
     if (unsafe) return null
     const method = t.cloneNode(member, true)
     const fn = t.arrowFunctionExpression(method.params as t.FunctionParameter[], method.body, method.async)
-    replaceThisExpressions(fn, t.identifier('__store'))
     props.push(t.objectProperty(t.identifier(member.key.name), fn))
   }
-  return props
+  const editor = lowerListWrites(props, list)
+  replaceThisExpressions(props, t.identifier('__store'))
+  return { props, editor }
 }
 
 function appendStoreMethods(helperAst: File, methods: t.ObjectProperty[]): void {
@@ -580,27 +680,6 @@ function appendStoreMethods(helperAst: File, methods: t.ObjectProperty[]): void 
       return
     }
   }
-}
-
-function replaceLeanPlaceholders(node: any, replacements: Record<string, Expression>): void {
-  if (!node || typeof node !== 'object') return
-  if (Array.isArray(node)) {
-    for (let i = 0; i < node.length; i++) {
-      if (isLeanPlaceholder(node[i], replacements)) node[i] = t.cloneNode(replacements[node[i].name], true)
-      else replaceLeanPlaceholders(node[i], replacements)
-    }
-    return
-  }
-  for (const key of Object.keys(node)) {
-    if (key === 'loc' || key === 'start' || key === 'end' || key === 'type') continue
-    const value = node[key]
-    if (isLeanPlaceholder(value, replacements)) node[key] = t.cloneNode(replacements[value.name], true)
-    else replaceLeanPlaceholders(value, replacements)
-  }
-}
-
-function isLeanPlaceholder(node: any, replacements: Record<string, Expression>): node is { name: string } {
-  return t.isIdentifier(node) && Object.prototype.hasOwnProperty.call(replacements, node.name)
 }
 
 function replaceThisExpressions(node: any, replacement: Expression): void {

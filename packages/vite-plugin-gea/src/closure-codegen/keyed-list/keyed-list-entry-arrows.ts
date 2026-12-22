@@ -12,6 +12,8 @@ export interface KeyedListEntryArrowOptions {
   rqName: string
   needsItemProxy: boolean
   needsRowDisposer: boolean
+  sharedItem?: boolean
+  renderedIndex?: boolean
   patchRowExpr: Expression | null
   substitutedKeyExpr: Expression | null
   keyItemName: string | null
@@ -172,7 +174,15 @@ function buildSimpleCreateEntryArrow(
     )
   }
 
-  const createArgs: Expression[] = [needsItemProxy ? liveItemId : itemId, idxId]
+  const position = t.identifier('__position')
+  if (options.renderedIndex) {
+    createEntryStmts.push(
+      t.variableDeclaration('const', [
+        t.variableDeclarator(position, t.callExpression(t.identifier('createItemObservable'), [idxId])),
+      ]),
+    )
+  }
+  const createArgs: Expression[] = [needsItemProxy ? liveItemId : itemId, options.renderedIndex ? position : idxId]
   if (needsRowDisposer) createArgs.push(rowDId)
   createEntryStmts.push(
     t.variableDeclaration('const', [
@@ -185,10 +195,20 @@ function buildSimpleCreateEntryArrow(
     t.objectProperty(t.identifier('item'), buildUnwrap(itemId)),
     t.objectProperty(t.identifier('element'), elementId),
   ]
+  if (options.renderedIndex) props.push(t.objectProperty(t.identifier('position'), position))
   if (needsRowDisposer) props.push(t.objectProperty(t.identifier('disposer'), rowDId))
   if (needsItemProxy) props.push(t.objectProperty(t.identifier('obs'), obsId))
   createEntryStmts.push(t.returnStatement(t.objectExpression(props)))
   return t.arrowFunctionExpression([itemId, idxId], t.blockStatement(createEntryStmts))
+}
+
+// A retained element can receive another item with the same key. Shared
+// delegated handlers read their item from the element, independently of
+// the observable used by expressions in the template.
+function refreshSharedItem(entry: Identifier, item: Identifier): Statement {
+  const element = t.memberExpression(entry, t.identifier('element'))
+  const slot = t.memberExpression(element, t.identifier('GEA_DOM_ITEM'), true)
+  return t.expressionStatement(t.assignmentExpression('=', slot, item))
 }
 
 function buildRescueBody(
@@ -202,6 +222,8 @@ function buildRescueBody(
       t.assignmentExpression('=', t.memberExpression(rescuedId, t.identifier('item')), rawOnRescueId),
     ),
   ]
+
+  if (options.sharedItem) body.push(refreshSharedItem(rescuedId, itemId))
 
   if (options.needsItemProxy) {
     body.push(
@@ -246,6 +268,8 @@ function buildPatchEntryArrow(
     t.variableDeclaration('const', [t.variableDeclarator(rawNewId, buildUnwrap(newItemId))]),
     t.expressionStatement(t.assignmentExpression('=', t.memberExpression(eId, t.identifier('item')), rawNewId)),
   )
+
+  if (options.sharedItem) patchEntryStmts.push(refreshSharedItem(eId, newItemId))
 
   if (options.needsItemProxy) {
     patchEntryStmts.push(

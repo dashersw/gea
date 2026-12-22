@@ -17,20 +17,312 @@ export interface InlinePropKeyedListOptions {
   patchEntryArrow: Expression
   relMatches: RelationalClassMatch[]
   fieldMask?: Expression | null
-  compactKey?: t.Identifier
+  compact?: { key: t.Identifier; patch: t.Identifier; create: t.Identifier; view: t.Identifier }
   componentCompact?: boolean
+  renderedIndex?: boolean
   ctx: EmitContext
 }
 
-const INLINE_PROP_LIST_SOURCE = `{
+const INLINE_PROP_LIST_COMPACT_ANCHORLESS_SOURCE = `{
   const __kl_container = __CONTAINER__;
-  const __kl_anchor = __ANCHOR__;
   const __kl_root = __ROOT__;
-  const __kl_key = __KEY__;
+  const __kl_patch = (node, item) => {
+    node[GEA_DOM_ITEM] = item;
+    __PATCH_ROW__(node, item);
+  };
+  const __kl_raw = (v) => (v && v[GEA_PROXY_RAW]) || v;
+  const __kl_resolve = () => {
+    const v = __kl_root[__PROP__];
+    return Array.isArray(v) ? v : [];
+  };
+  let __kl_prev;
+  let __kl_reconcile = (arr) => {
+    if (!Array.isArray(arr)) arr = [];
+    if (arr.length === 0) {
+      __kl_prev = arr;
+      return;
+    }
+    __kl_init(arr);
+  };
+  const __kl_init = (firstArr) => {
+    // The DOM already owns the row order. Keep a single key-to-element
+    // index and allocate an ordered buffer only during a full reorder.
+    let __kl_byKey;
+    const __kl_reset = () => {
+      __kl_byKey = new Map();
+      __BYKEY_CREATED__;
+    };
+    __kl_reset();
+    __MASK_LOOKUP__
+    const __kl_clean = (item) => {
+      if (typeof item !== "object") return;
+      if (item[GEA_DIRTY]) item[GEA_DIRTY] = false;
+      item[GEA_DIRTY_PROPS]?.clear();
+    };
+    const __kl_remove = (key) => {
+      const entry = __kl_byKey.get(key);
+      __kl_byKey.delete(key);
+      entry.remove();
+    };
+    const __kl_make = (raw) => {
+      const frag = document.createDocumentFragment();
+      for (let i = __kl_byKey.size; i < raw.length; i++) {
+        const item = raw[i];
+        const entry = __CREATE_ROW__(item, i);
+        __kl_byKey.set(item.__KEY_FIELD__, entry);
+        frag.appendChild(entry);
+        __kl_clean(item);
+      }
+      __kl_container.appendChild(frag);
+    };
+    const __kl_replaceAll = (raw) => {
+      const newLen = raw.length;
+      const retained = __kl_byKey;
+      __kl_reset();
+      const nodes = new Array(newLen);
+      for (let i = 0; i < newLen; i++) {
+        const item = raw[i];
+        // The new object can have more differences than the fields edited
+        // after it was assigned. Never mask a full replacement.
+        __kl_clean(item);
+        let entry = retained.get(item.__KEY_FIELD__);
+        if (entry) __kl_patch(entry, item);
+        else entry = __CREATE_ROW__(item, i);
+        nodes[i] = entry;
+        __kl_byKey.set(item.__KEY_FIELD__, entry);
+      }
+      __kl_container.replaceChildren(...nodes);
+    };
+    __APPLY_EDITS__
+    __kl_reconcile = (arr, changes = []) => {
+      if (!Array.isArray(arr)) arr = [];
+      const raw = __kl_raw(arr);
+      const same = raw === __kl_prev;
+      if (same && changes.length === 1 && changes[0].type === "remove" && __kl_byKey.size - raw.length === 1) {
+        const idx = changes[0].start;
+        if (idx >= 0 && idx < __kl_byKey.size) {
+          const children = __kl_container.children;
+          const nodes = children.length === __kl_byKey.size
+            ? children
+            : Array.from(children).filter(node => node[GEA_DOM_ITEM] !== undefined);
+          __kl_remove(nodes[idx][GEA_DOM_ITEM].__KEY_FIELD__);
+          return;
+        }
+      }
+      __kl_prev = raw;
+      let structural = false;
+      let sparse = changes.length > 0 && changes.length < raw.length;
+      let appended = 0;
+      let indexed = changes.length > 0;
+      for (let i = 0; i < changes.length; i++) {
+        const change = changes[i];
+        if (same) appended = change.type === "append" ? appended + change.count : NaN;
+        if (!change.aipu || !(change.arix >= 0 && change.arix < raw.length)) indexed = false;
+        if (change.aipu || change.type !== "update" || change.field === __KEY_NAME__) structural = true;
+        if (!change.row) sparse = false;
+        __PREPARE_MASK__
+      }
+      if (same && __kl_byKey.size === raw.length) {
+        if (sparse && !structural) {
+          for (let i = 0; i < changes.length; i++) {
+            const row = changes[i].row;
+            if (!row[GEA_DIRTY]) continue;
+            const entry = __kl_byKey.get(row.__KEY_FIELD__);
+            if (__kl_raw(entry?.[GEA_DOM_ITEM]) === row) {
+              __PATCH_ROW__(entry, row);
+              __kl_clean(row);
+            }
+          }
+          return;
+        }
+        if (indexed && changes.length === 2) {
+          const a = changes[0].arix;
+          const b = changes[1].arix;
+          // A view subscribed after the writes already has the new order.
+          // Compare against this view's nodes before exchanging them.
+          const children = __kl_container.children;
+          const entryA = children[a];
+          const entryB = children[b];
+          if (a < b && entryA?.[GEA_DOM_ITEM] === raw[b] && entryB?.[GEA_DOM_ITEM] === raw[a]) {
+            const refB = entryB.nextSibling;
+            __kl_container.insertBefore(entryB, entryA);
+            __kl_container.insertBefore(entryA, refB);
+            return;
+          }
+        }
+        if (indexed) {
+          for (const change of changes) {
+            const item = raw[change.arix];
+            if (change.previousValue?.__KEY_FIELD__ !== item.__KEY_FIELD__) return __kl_replaceAll(raw);
+            __kl_clean(item);
+            __kl_patch(__kl_byKey.get(item.__KEY_FIELD__), item);
+          }
+          return;
+        }
+        if (!structural) {
+          for (let i = 0; i < raw.length; i++) {
+            const item = raw[i];
+            if (item[GEA_DIRTY]) {
+              __STORE_FIELDS__
+              __kl_patch(__kl_byKey.get(item.__KEY_FIELD__), item);
+              __kl_clean(item);
+            }
+          }
+          return;
+        }
+      }
+
+      if (!__kl_byKey.size || (appended && appended === arr.length - __kl_byKey.size)) {
+        __kl_make(raw);
+        return;
+      }
+
+      if (!raw.length) {
+        if (__kl_container.childNodes.length === __kl_byKey.size) {
+          __kl_container.textContent = "";
+        } else for (const node of __kl_byKey.values()) node.remove();
+        __kl_byKey.clear();
+        return;
+      }
+
+      __kl_replaceAll(raw);
+    };
+
+    // A first mount has no previous nodes to reconcile. The entire
+    // current value is authoritative, even after several queued changes.
+    __kl_prev = __kl_raw(firstArr);
+    __kl_make(__kl_prev);
+  };
+
+  if (__kl_root && typeof __kl_root.observe === "function") {
+    const off = __kl_root.observe(__PROP__, (_value, changes) => {
+      __kl_reconcile(_value, changes);
+    }, GEA_PROXY_RAW, __VIEW__);
+    __DISPOSER__.add(off);
+  }
+  // Derived lists can return fresh records on every read. In that case the
+  // key is the stable identity. A store with direct access supplies its own
+  // lookup using the current backing array.
+  __VIEW__.index ||= row => __kl_raw(__kl_resolve()).findIndex(item => item.__KEY_FIELD__ === row.__KEY_FIELD__);
+  __kl_prev = __VIEW__.read ? __VIEW__.read() : __kl_raw(__kl_resolve());
+  if (__kl_prev.length > 0) __kl_init(__kl_prev);
+}`
+
+function listBlock(template: string, masked: boolean) {
+  // Each observer derives its own mask from the batch. Dynamic consumers
+  // retain the field Set, and older stores can still supply an existing Set.
+  const prepare = masked
+    ? 'if (change.row) change.row[GEA_DIRTY] |= __kl_bit(change.field);'
+    : 'if (change.row) { change.row[GEA_DIRTY] = true; (change.row[GEA_DIRTY_PROPS] ??= new Set()).add(change.field); }'
+  const source = template
+    .replace(
+      '__APPLY_EDITS__',
+      masked
+        ? `
+      __VIEW__.patch = (arr, edits) => {
+        if (edits.length === 2) __kl_remove(edits[1].__KEY_FIELD__);
+        else if (edits[0] === __KEY_NAME__) __kl_replaceAll(arr);
+        else {
+          const mask = __kl_bit(edits[0]) >>> 1;
+          for (let i = 1; i < edits.length; i += 3) {
+            const row = edits[i];
+            __PATCH_ROW__(__kl_byKey.get(row.__KEY_FIELD__), row, mask);
+          }
+        }
+      };`
+        : '',
+    )
+    .replace('__MASK_LOOKUP__', masked ? 'const __kl_bit = field => __BIT__;' : '')
+    .replace('__PREPARE_MASK__', prepare)
+    .replace(
+      '__STORE_FIELDS__',
+      masked
+        ? 'if (item[GEA_DIRTY_PROPS]) for (const field of item[GEA_DIRTY_PROPS]) item[GEA_DIRTY] |= __kl_bit(field);'
+        : '',
+    )
+    .replace('__DISPOSE_ENTRY__', masked ? '' : 'entry.disposer?.dispose();')
+  return parse(source, {
+    sourceType: 'module',
+    plugins: ['optionalChaining'],
+  }).program.body[0] as Statement
+}
+
+const INLINE_PROP_LIST_COMPACT_ANCHORLESS_BLOCK = listBlock(INLINE_PROP_LIST_COMPACT_ANCHORLESS_SOURCE, false)
+const MASKED_COMPACT_BLOCK = listBlock(INLINE_PROP_LIST_COMPACT_ANCHORLESS_SOURCE, true)
+
+const PATCH_ENTRIES = `
+    const same = raw === __kl_prev && __kl_entries.length === raw.length;
+    __kl_prev = raw;`
+
+// Removing a row without visiting its successors requires a stable key.
+// Computed keys may depend on the position, so reconcile those normally.
+const PATCH_BY_FIELD = `
+    const newLen = arr.length;
+    const oldLen = __kl_entries.length;
+    const inPlace = raw === __kl_prev;
+    __kl_prev = raw;
+    const same = inPlace && oldLen === newLen;
+    if (!oldLen || (inPlace && newLen > oldLen && changes.length && changes.every(c => c.type === "append"))) {
+      if (newLen) __kl_append(arr);
+      return;
+    }
+    if (inPlace && changes.length === 1 && changes[0].type === "remove" && oldLen - newLen === changes[0].count) {
+      const removed = __kl_entries.splice(changes[0].start, changes[0].count);
+      for (const entry of removed) __kl_remove(entry);
+      return;
+    }
+    if (same && changes.length === 2 && changes[0].aipu && changes[1].aipu) {
+      const a = changes[0].arix;
+      const b = changes[1].arix;
+      const left = __kl_entries[a];
+      const right = __kl_entries[b];
+      if (a < b && left && right && left.item === __kl_raw(raw[b]) && right.item === __kl_raw(raw[a])) {
+        const ref = right.element.nextSibling;
+        __kl_container.insertBefore(right.element, left.element);
+        __kl_container.insertBefore(left.element, ref);
+        __kl_entries[a] = right;
+        __kl_entries[b] = left;
+        return;
+      }
+    }`
+
+type EntryKind = 'component' | 'masked' | 'plain'
+
+// Only parse variants used by this compilation. The template is cloned
+// before substituting the application's identifiers and expressions.
+const entryTemplates = new Map<string, Statement>()
+
+function entryBlock(kind: EntryKind, byField: boolean, anchorless: boolean) {
+  const key = `${kind}:${byField}:${anchorless}`
+  const cached = entryTemplates.get(key)
+  if (cached) return cached
+
+  const direct = byField && kind !== 'component'
+  const rowKey = (item: string, index: string) => (byField ? `${item}.__KEY_FIELD__` : `__kl_key(${item}, ${index})`)
+  // Only views with the append shortcut need a reusable fragment builder.
+  const list = direct ? 'arr' : '__kl_first'
+  const render = `
+    const frag = __kl_container.ownerDocument.createDocumentFragment();
+    for (let i = ${direct ? '__kl_entries.length' : '0'}; i < ${list}.length; i++) {
+      const entry = __kl_make(${list}[i], i);
+      __kl_entries.push(entry);
+      frag.appendChild(entry.element);
+    }
+    ${anchorless ? '__kl_container.appendChild(frag);' : '__kl_container.insertBefore(frag, __kl_anchor);'}`
+  const mount = `
+    ${direct ? `const __kl_append = arr => { ${render} };` : ''}
+    const __kl_first = __kl_resolve();
+    if (__kl_first.length > 0) { ${direct ? '__kl_append(__kl_first);' : render} }`
+
+  const source = `{
+  const __kl_container = __CONTAINER__;
+  ${anchorless ? '' : 'const __kl_anchor = __ANCHOR__;'}
+  const __kl_root = __ROOT__;
+  ${byField ? '' : 'const __kl_key = __KEY__;'}
   const __kl_create = __CREATE__;
   const __kl_patch = __PATCH__;
   __MASK_LOOKUP__
-  const __kl_unwrap = (v) => (v && typeof v === "object" && v[GEA_PROXY_RAW]) || v;
+  const __kl_raw = v => v?.[GEA_PROXY_RAW] || v;
   const __kl_resolve = () => {
     const v = __kl_root?.[__PROP__];
     return Array.isArray(v) ? v : [];
@@ -43,612 +335,85 @@ const INLINE_PROP_LIST_SOURCE = `{
     __kl_byKey.delete(entry.key);
     entry.element.remove();
   };
-  const __kl_append = (arr) => {
-    const frag = __kl_container.ownerDocument.createDocumentFragment();
-    for (let i = __kl_entries.length; i < arr.length; i++) {
-      const item = arr[i];
-      const entry = __kl_create(item, i);
-      __kl_entries.push(entry);
-      __kl_byKey.set(entry.key, entry);
-      frag.appendChild(entry.element);
-      if (item && typeof item === "object") {
-        item[GEA_DIRTY] = false;
-        item[GEA_DIRTY_PROPS]?.clear();
-      }
-    }
-    __kl_container.insertBefore(frag, __kl_anchor);
-  }
-  const __kl_first = __kl_resolve();
-  if (__kl_first.length > 0) __kl_append(__kl_first);
-  let __kl_prev = __kl_first;
-  const __kl_reconcile = (arr, changes) => {
-    if (!Array.isArray(arr)) arr = [];
-    let structural = false;
-    let appended = 0;
-    let aipuOnly = changes && changes.length > 0;
-    if (aipuOnly) {
-      let aipuPatchable = true;
-      for (let i = 0; i < changes.length; i++) {
-        const change = changes[i];
-        appended = change.type === "append" ? appended + change.count : NaN;
-        if (change.aipu) {
-          structural = true;
-          const idx = change.arix;
-          if (aipuOnly && aipuPatchable && (idx < 0 || idx >= __kl_entries.length || (!change.itemDirty && __kl_entries[idx].key !== __kl_key(change.newValue, idx)))) aipuPatchable = false;
-        } else {
-          aipuOnly = false;
-          if (change.type === "append" || change.type === "remove" || change.type === "delete" || change.type === "reorder") structural = true;
-          __PREPARE_MASK__
-        }
-      }
-      if (aipuOnly && aipuPatchable) {
-        const last = changes.length > 1 ? new Map() : null;
-        if (last) for (let i = 0; i < changes.length; i++) last.set(changes[i].arix, i);
-        for (let i = 0; i < changes.length; i++) {
-          const idx = changes[i].arix;
-          if (last && last.get(idx) !== i) continue;
-          const item = changes[i].newValue;
-          __kl_patch(__kl_entries[idx], item, idx);
-          if (item && typeof item === "object") {
-            item[GEA_DIRTY] = false;
-            item[GEA_DIRTY_PROPS]?.clear();
-          }
-        }
-        return;
-      }
-    }
-    const raw = arr[GEA_PROXY_RAW] || arr;
-    if (raw === __kl_unwrap(__kl_prev) && __kl_entries.length === arr.length) {
-      if (aipuOnly && changes.length === 2) {
-        const a = changes[0].arix;
-        const b = changes[1].arix;
-        if (a >= 0 && b >= 0 && a < __kl_entries.length && b < __kl_entries.length && a !== b) {
-          const entryA = __kl_entries[a];
-          const entryB = __kl_entries[b];
-          const newAKey = __kl_key(arr[a], a);
-          const newBKey = __kl_key(arr[b], b);
-          if (entryA.key === newBKey && entryB.key === newAKey) {
-            const refB = entryB.element.nextSibling;
-            __kl_container.insertBefore(entryB.element, entryA.element);
-            __kl_container.insertBefore(entryA.element, refB);
-            __kl_entries[a] = entryB;
-            __kl_entries[b] = entryA;
-            if (__kl_unwrap(arr[a]) !== entryB.item) __kl_patch(entryB, arr[a], a);
-            if (__kl_unwrap(arr[b]) !== entryA.item) __kl_patch(entryA, arr[b], b);
-            __kl_prev = arr;
-            return;
-          }
-        }
-      }
-      if (!structural) {
-        for (let i = 0; i < raw.length; i++) {
-          const item = raw[i];
-          if (item && typeof item === "object" && item[GEA_DIRTY]) {
-            __STORE_FIELDS__
-            __kl_patch(__kl_entries[i], item, i);
-            item[GEA_DIRTY] = false;
-            item[GEA_DIRTY_PROPS]?.clear();
-          }
-        }
-        return;
-      }
-    }
-
-    if (arr.length > __kl_entries.length && (!__kl_entries.length || appended === arr.length - __kl_entries.length)) {
-      __kl_append(arr);
-      __kl_prev = arr;
-      return;
-    }
-
-    if (changes && changes.length > 0 && __kl_entries.length > arr.length) {
-      let onlyRemoves = true;
-      let totalRemoved = 0;
-      for (let i = 0; i < changes.length; i++) {
-        const change = changes[i];
-        if (change.type !== "remove") {
-          onlyRemoves = false;
-          break;
-        }
-        totalRemoved += change.count || 0;
-      }
-      if (onlyRemoves && __kl_entries.length - arr.length === totalRemoved) {
-        if (changes.length === 1 && changes[0].count === 1) {
-          const idx = changes[0].start;
-          if (idx >= 0 && idx < __kl_entries.length) {
-            __kl_remove(__kl_entries[idx]);
-            __kl_entries.splice(idx, 1);
-          }
-          __kl_prev = arr;
-          return;
-        }
-        const removed = [];
-        for (let i = 0; i < changes.length; i++) {
-          const start = changes[i].start;
-          const count = changes[i].count;
-          for (let j = 0; j < count; j++) removed.push(start + j);
-        }
-        removed.sort((a, b) => b - a);
-        for (let i = 0; i < removed.length; i++) {
-          const idx = removed[i];
-          if (idx >= 0 && idx < __kl_entries.length) {
-            __kl_remove(__kl_entries[idx]);
-            __kl_entries.splice(idx, 1);
-          }
-        }
-        __kl_prev = arr;
-        return;
-      }
-    }
-
-    const newLen = arr.length;
-    const oldLen = __kl_entries.length;
-
-    const newKeys = new Array(newLen);
-    for (let i = 0; i < newLen; i++) newKeys[i] = __kl_key(arr[i], i);
-
-    if (newLen === 0) {
-      if (__kl_container.childNodes.length === oldLen + (__kl_anchor ? 1 : 0)) {
-        __DISPOSE_ALL__
-        __kl_container.textContent = "";
-        if (__kl_anchor) __kl_container.appendChild(__kl_anchor);
-      } else {
-        for (let i = oldLen - 1; i >= 0; i--) __kl_remove(__kl_entries[i]);
-      }
-      __kl_entries = [];
-      __kl_byKey.clear();
-      __kl_prev = arr;
-      return;
-    }
-
-    if (newLen === oldLen) {
-      let diffA = -1;
-      let diffB = -1;
-      let diffCount = 0;
-      for (let i = 0; i < newLen; i++) {
-        if (__kl_entries[i].key !== newKeys[i]) {
-          if (diffCount === 0) diffA = i;
-          else if (diffCount === 1) diffB = i;
-          diffCount++;
-          if (diffCount > 2) break;
-        }
-      }
-      if (diffCount === 2 && __kl_entries[diffA].key === newKeys[diffB] && __kl_entries[diffB].key === newKeys[diffA]) {
-        const entryA = __kl_entries[diffA];
-        const entryB = __kl_entries[diffB];
-        const refB = entryB.element.nextSibling;
-        __kl_container.insertBefore(entryB.element, entryA.element);
-        __kl_container.insertBefore(entryA.element, refB);
-        __kl_entries[diffA] = entryB;
-        __kl_entries[diffB] = entryA;
-        if (__kl_unwrap(arr[diffA]) !== entryB.item) __kl_patch(entryB, arr[diffA], diffA);
-        if (__kl_unwrap(arr[diffB]) !== entryA.item) __kl_patch(entryA, arr[diffB], diffB);
-        __kl_prev = arr;
-        return;
-      }
-    }
-
-    if (oldLen > 0 && newLen > 0 && __kl_container.childNodes.length === oldLen + (__kl_anchor ? 1 : 0)) {
-      let disjoint = true;
-      for (let i = 0; i < newLen; i++) {
-        if (__kl_byKey.has(newKeys[i])) {
-          disjoint = false;
-          break;
-        }
-      }
-      if (disjoint) {
-        __DISPOSE_ALL__
-        __kl_byKey.clear();
-        const nextEntries = new Array(newLen);
-        const nextNodes = new Array(newLen + (__kl_anchor ? 1 : 0));
-        for (let i = 0; i < newLen; i++) {
-          const entry = __kl_create(arr[i], i);
-          nextEntries[i] = entry;
-          nextNodes[i] = entry.element;
-          __kl_byKey.set(entry.key, entry);
-        }
-        if (__kl_anchor) nextNodes[newLen] = __kl_anchor;
-        __kl_container.replaceChildren(...nextNodes);
-        __kl_entries = nextEntries;
-        __kl_prev = arr;
-        return;
-      }
-    }
-
-    for (let i = 0; i < oldLen; i++) __kl_entries[i]._i = i;
-    const seenOld = new Array(oldLen).fill(false);
-    const nextEntries = new Array(newLen);
-    for (let i = 0; i < newLen; i++) {
-      const entry = __kl_byKey.get(newKeys[i]);
-      if (entry) {
-        const oldIdx = entry._i;
-        seenOld[oldIdx] = true;
-        nextEntries[i] = entry;
-      }
-    }
-    for (let i = oldLen - 1; i >= 0; i--) {
-      if (!seenOld[i]) __kl_remove(__kl_entries[i]);
-    }
-    let nextRef = __kl_anchor;
-    for (let i = newLen - 1; i >= 0; i--) {
-      let entry = nextEntries[i];
-      if (!entry) {
-        entry = __kl_create(arr[i], i);
-        __kl_byKey.set(entry.key, entry);
-      } else if (entry.item !== __kl_unwrap(arr[i])) {
-        __kl_patch(entry, arr[i], i);
-      }
-      if (entry.element.parentNode !== __kl_container || entry.element.nextSibling !== nextRef) __kl_container.insertBefore(entry.element, nextRef);
-      nextEntries[i] = entry;
-      nextRef = entry.element;
-    }
-    __kl_entries = nextEntries;
-    __kl_prev = arr;
-  };
-
-  if (__kl_root && typeof __kl_root.observe === "function") {
-    const off = __kl_root.observe(__PROP__, (_value, changes) => {
-      __kl_reconcile(_value, changes);
-    });
-    __DISPOSER__.add(off);
-  }
-}`
-
-const INLINE_PROP_LIST_BLOCK = listBlock(INLINE_PROP_LIST_SOURCE, false)
-const MASKED_INLINE_PROP_LIST_BLOCK = listBlock(INLINE_PROP_LIST_SOURCE, true)
-
-const INLINE_PROP_LIST_ANCHORLESS_SOURCE = INLINE_PROP_LIST_SOURCE.replace('  const __kl_anchor = __ANCHOR__;\n', '')
-  .replaceAll('__kl_container.insertBefore(frag, __kl_anchor);', '__kl_container.appendChild(frag);')
-  .replaceAll('oldLen + (__kl_anchor ? 1 : 0)', 'oldLen')
-  .replace('        if (__kl_anchor) __kl_container.appendChild(__kl_anchor);\n', '')
-  .replaceAll('newLen + (__kl_anchor ? 1 : 0)', 'newLen')
-  .replace('        if (__kl_anchor) nextNodes[newLen] = __kl_anchor;\n', '')
-  .replace('    let nextRef = __kl_anchor;', '    let nextRef = null;')
-
-const INLINE_PROP_LIST_ANCHORLESS_BLOCK = listBlock(INLINE_PROP_LIST_ANCHORLESS_SOURCE, false)
-const MASKED_INLINE_PROP_LIST_ANCHORLESS_BLOCK = listBlock(INLINE_PROP_LIST_ANCHORLESS_SOURCE, true)
-
-const INLINE_PROP_LIST_COMPACT_ANCHORLESS_SOURCE = `{
-  const __kl_container = __CONTAINER__;
-  const __kl_root = __ROOT__;
-  const __kl_create = __CREATE__;
-  const __kl_patch = __PATCH__;
-  const __kl_raw = (v) => (v && v[GEA_PROXY_RAW]) || v;
-  const __kl_resolve = () => {
-    const v = __kl_root[__PROP__];
-    return Array.isArray(v) ? v : [];
-  };
-  let __kl_prev = __kl_resolve();
-  let __kl_reconcile = (arr, changes) => {
-    if (!Array.isArray(arr)) arr = [];
-    if (arr.length === 0) {
-      __kl_prev = arr;
-      return;
-    }
-    __kl_init(arr, changes);
-  };
-  const __kl_init = (firstArr, firstChanges) => {
-    const __kl_entries = [];
-    let __kl_byKey;
-    const __kl_reset = () => {
-      __kl_byKey = new Map();
-      __BYKEY_CREATED__;
-    };
-    __kl_reset();
-    __MASK_LOOKUP__
-    const __kl_clean = (item) => {
-      if (typeof item !== "object") return;
-      item[GEA_DIRTY] = false;
-      item[GEA_DIRTY_PROPS]?.clear();
-    };
-    const __kl_remove = (entry) => {
-      __DISPOSE_ENTRY__
-      __kl_byKey.delete(entry.key);
-      entry.element.remove();
-    };
-    const __kl_make = (raw) => {
-      const frag = document.createDocumentFragment();
-      for (let i = __kl_entries.length; i < raw.length; i++) {
-        const item = raw[i];
-        const entry = __kl_create(item, i);
-        __kl_entries.push(entry);
-        __kl_byKey.set(entry.key, entry);
-        frag.appendChild(entry.element);
-        __kl_clean(item);
-      }
-      __kl_container.appendChild(frag);
-    };
-    const __kl_replaceAll = (raw) => {
-      const newLen = raw.length;
-      const retained = __kl_byKey;
-      __kl_reset();
-      __kl_entries.length = newLen;
-      const nextNodes = new Array(newLen);
-      for (let i = 0; i < newLen; i++) {
-        const item = raw[i];
-        let entry = retained.get(item.__KEY_FIELD__);
-        if (entry) __kl_patch(entry, item, i);
-        else entry = __kl_create(item, i);
-        __kl_clean(item);
-        __kl_entries[i] = entry;
-        nextNodes[i] = entry.element;
-        __kl_byKey.set(entry.key, entry);
-      }
-      __kl_container.replaceChildren(...nextNodes);
-    };
-    const __kl_real_reconcile = (arr, changes = []) => {
-      if (!Array.isArray(arr)) arr = [];
-      const raw = __kl_raw(arr);
-      const same = raw === __kl_prev && __kl_entries.length === raw.length;
-      __kl_prev = raw;
-      let structural = false;
-      let appended = 0;
-      let indexed = changes.length > 0;
-      for (const change of changes) {
-        appended = change.type === "append" ? appended + change.count : NaN;
-        if (!change.aipu) indexed = false;
-        if (change.aipu || change.type !== "update" || change.field === __KEY_NAME__) structural = true;
-        __PREPARE_MASK__
-      }
-      if (same) {
-        const row = changes.length === 1 && changes[0].row;
-        if (row && !structural) {
-          const entry = __kl_byKey.get(row.__KEY_FIELD__);
-          if (entry?.item === row) {
-            __kl_patch(entry, row);
-            __kl_clean(row);
-            return;
-          }
-        }
-        if (indexed && changes.length === 2) {
-          const a = changes[0].arix;
-          const b = changes[1].arix;
-          const entryA = __kl_entries[a];
-          const entryB = __kl_entries[b];
-          if (a < b && entryA.item === raw[b] && entryB.item === raw[a]) {
-            const refB = entryB.element.nextSibling;
-            __kl_container.insertBefore(entryB.element, entryA.element);
-            __kl_container.insertBefore(entryA.element, refB);
-            __kl_entries[a] = entryB;
-            __kl_entries[b] = entryA;
-            return;
-          }
-        }
-        if (indexed) {
-          for (const {arix: i} of changes) {
-            if (__kl_entries[i].key !== raw[i].__KEY_FIELD__) return __kl_replaceAll(raw);
-            __kl_patch(__kl_entries[i], raw[i], i);
-            __kl_clean(raw[i]);
-          }
-          return;
-        }
-        if (!structural) {
-          for (let i = 0; i < raw.length; i++) {
-            const item = raw[i];
-            if (item[GEA_DIRTY]) {
-              __STORE_FIELDS__
-              __kl_patch(__kl_entries[i], item, i);
-              __kl_clean(item);
-            }
-          }
-          return;
-        }
-      }
-
-      if (!__kl_entries.length || (appended && appended === arr.length - __kl_entries.length)) {
-        __kl_make(raw);
-        return;
-      }
-
-      if (changes.length === 1 && changes[0].type === "remove" && __kl_entries.length - arr.length === 1) {
-        const idx = changes[0].start;
-        if (idx >= 0 && idx < __kl_entries.length) {
-          __kl_remove(__kl_entries[idx]);
-          __kl_entries.splice(idx, 1);
-        }
-        return;
-      }
-
-      if (!raw.length) {
-        if (__kl_container.childNodes.length === __kl_entries.length) {
-          __DISPOSE_ALL__
-          __kl_container.textContent = "";
-        } else for (let i = __kl_entries.length - 1; i >= 0; i--) __kl_remove(__kl_entries[i]);
-        __kl_entries.length = 0;
-        __kl_byKey.clear();
-        return;
-      }
-
-      __kl_replaceAll(raw);
-    };
-
-    __kl_reconcile = __kl_real_reconcile;
-    __kl_real_reconcile(firstArr, firstChanges);
-  };
-  if (__kl_prev.length > 0) __kl_init(__kl_prev);
-
-  if (__kl_root && typeof __kl_root.observe === "function") {
-    const off = __kl_root.observe(__PROP__, (_value, changes) => {
-      __kl_reconcile(_value, changes);
-    });
-    __DISPOSER__.add(off);
-  }
-}`
-
-function listBlock(template: string, masked: boolean) {
-  // Each observer derives its own mask from the batch. Dynamic consumers
-  // retain the field Set, and older stores can still supply an existing Set.
-  const prepare = masked
-    ? 'if (change.row) change.row[GEA_DIRTY] |= __kl_bit(change.field);'
-    : 'if (change.row) { change.row[GEA_DIRTY] = true; (change.row[GEA_DIRTY_PROPS] ??= new Set()).add(change.field); }'
-  const source = template
-    .replace('__MASK_LOOKUP__', masked ? 'const __kl_bit = field => __BIT__;' : '')
-    .replace('__PREPARE_MASK__', prepare)
-    .replace(
-      '__STORE_FIELDS__',
-      masked
-        ? 'if (item[GEA_DIRTY_PROPS]) for (const field of item[GEA_DIRTY_PROPS]) item[GEA_DIRTY] |= __kl_bit(field);'
-        : '',
-    )
-    .replace('__DISPOSE_ENTRY__', masked ? '' : 'entry.disposer?.dispose();')
-    .replaceAll(
-      '__DISPOSE_ALL__',
-      masked ? '' : 'for (let i = 0; i < __kl_entries.length; i++) __kl_entries[i].disposer?.dispose();',
-    )
-  return parse(source, {
-    sourceType: 'module',
-    plugins: ['optionalChaining'],
-  }).program.body[0] as Statement
-}
-
-const INLINE_PROP_LIST_COMPACT_ANCHORLESS_BLOCK = listBlock(INLINE_PROP_LIST_COMPACT_ANCHORLESS_SOURCE, false)
-const MASKED_COMPACT_BLOCK = listBlock(INLINE_PROP_LIST_COMPACT_ANCHORLESS_SOURCE, true)
-
-const INLINE_PROP_LIST_COMPONENT_SOURCE = `{
-  const __kl_container = __CONTAINER__;
-  const __kl_anchor = __ANCHOR__;
-  const __kl_root = __ROOT__;
-  const __kl_key = __KEY__;
-  const __kl_create = __CREATE__;
-  const __kl_patch = __PATCH__;
-  const __kl_raw = (v) => (v && typeof v === "object" && v[GEA_PROXY_RAW]) || v;
-  const __kl_resolve = () => {
-    const v = __kl_root?.[__PROP__];
-    return Array.isArray(v) ? v : [];
-  };
-  let __kl_entries = [];
-  const __kl_byKey = new Map();
-  const __kl_remove = (entry) => {
-    entry.disposer?.dispose();
-    __kl_byKey.delete(entry.key);
-    if (entry.element.parentNode) entry.element.parentNode.removeChild(entry.element);
+  const __kl_clean = item => {
+    if (item?.[GEA_DIRTY]) item[GEA_DIRTY] = false;
+    item?.[GEA_DIRTY_PROPS]?.clear();
   };
   const __kl_make = (item, idx) => {
     const entry = __kl_create(item, idx);
     __kl_byKey.set(entry.key, entry);
-    if (item && typeof item === "object") {
-      item[GEA_DIRTY] = false;
-      item[GEA_DIRTY_PROPS]?.clear();
-    }
+    __kl_clean(item);
     return entry;
   };
-  const __kl_first = __kl_resolve();
-  if (__kl_first.length > 0) {
-    const frag = __kl_container.ownerDocument.createDocumentFragment();
-    for (let i = 0; i < __kl_first.length; i++) {
-      const entry = __kl_make(__kl_first[i], i);
-      __kl_entries.push(entry);
-      frag.appendChild(entry.element);
-    }
-    __kl_container.insertBefore(frag, __kl_anchor);
-  }
-  let __kl_prev = __kl_first;
-  const __kl_reconcile = (arr, changes) => {
+  ${mount}
+  let __kl_prev = __kl_raw(__kl_first);
+  const __kl_reconcile = (arr, changes = []) => {
     if (!Array.isArray(arr)) arr = [];
-    if (changes && changes.length > 0) {
-      let aipuPatchable = true;
-      for (let i = 0; i < changes.length; i++) {
-        const change = changes[i];
-        const idx = change.arix;
-        if (!change.aipu || idx < 0 || idx >= __kl_entries.length || (!change.itemDirty && __kl_entries[idx].key !== __kl_key(change.newValue, idx))) {
-          aipuPatchable = false;
-          break;
-        }
-      }
-      if (aipuPatchable) {
-        const last = changes.length > 1 ? new Map() : null;
-        if (last) for (let i = 0; i < changes.length; i++) last.set(changes[i].arix, i);
-        for (let i = 0; i < changes.length; i++) {
-          const idx = changes[i].arix;
-          if (last && last.get(idx) !== i) continue;
-          const item = changes[i].newValue;
-          __kl_patch(__kl_entries[idx], item, idx);
-          if (item && typeof item === "object") {
-            item[GEA_DIRTY] = false;
-            item[GEA_DIRTY_PROPS]?.clear();
-          }
-        }
-        return;
-      }
-      let dirtyOnly = true;
-      for (let i = 0; i < changes.length; i++) {
-        const change = changes[i];
-        if (change.row) change.row[GEA_DIRTY] = true;
-        if (change.aipu || change.type === "append" || change.type === "remove" || change.type === "delete" || change.type === "reorder") {
-          dirtyOnly = false;
-          break;
-        }
-      }
-      if (dirtyOnly) {
-        const raw = __kl_raw(arr);
-        if (__kl_entries.length === arr.length) {
-          let patched = false;
-          for (let i = 0; i < raw.length; i++) {
-            const item = raw[i];
-            if (item && typeof item === "object" && item[GEA_DIRTY]) {
-              __kl_patch(__kl_entries[i], item, i);
-              item[GEA_DIRTY] = false;
-              item[GEA_DIRTY_PROPS]?.clear();
-              __kl_entries[i].item = item;
-              patched = true;
-            }
-          }
-          if (patched) return;
-        }
-      }
-    }
     const raw = __kl_raw(arr);
-    if (arr === __kl_prev && __kl_entries.length === arr.length) {
-      let structural = false;
-      if (changes && changes.length > 0) {
-        for (let i = 0; i < changes.length; i++) {
-          const change = changes[i];
-          if (change.aipu || change.type === "append" || change.type === "remove" || change.type === "delete" || change.type === "reorder") {
-            structural = true;
-            break;
-          }
-        }
-      }
-      if (!structural) {
-        for (let i = 0; i < raw.length; i++) {
-          const item = raw[i];
-          if (item && typeof item === "object" && item[GEA_DIRTY]) {
-            __kl_patch(__kl_entries[i], item, i);
-            item[GEA_DIRTY] = false;
-            item[GEA_DIRTY_PROPS]?.clear();
-            __kl_entries[i].item = item;
-          }
-        }
-        return;
+    ${direct ? PATCH_BY_FIELD : PATCH_ENTRIES}
+    let indexed = same && changes.length > 0;
+    let dirtyOnly = same;
+    for (const change of changes) {
+      // Derive dirty fields for each observer even on a structural update.
+      // An earlier observer may already have cleared the row.
+      ${kind === 'component' ? 'if (change.row) change.row[GEA_DIRTY] = true;' : '__PREPARE_MASK__'}
+      if (change.aipu || change.type !== "update") dirtyOnly = false;
+      if (indexed) {
+        const idx = change.arix;
+        if (!change.aipu || idx < 0 || idx >= raw.length || __kl_entries[idx].key !== ${rowKey('raw[idx]', 'idx')}) indexed = false;
       }
     }
-    const newLen = arr.length;
-    const oldLen = __kl_entries.length;
-    if (newLen === 0) {
-      for (let i = oldLen - 1; i >= 0; i--) __kl_remove(__kl_entries[i]);
-      __kl_entries = [];
-      __kl_byKey.clear();
-      __kl_prev = arr;
+    if (indexed) {
+      // Read the final value at each position even when it was written
+      // several times. Updating the entry also marks that value as seen.
+      for (const change of changes) {
+        const idx = change.arix;
+        const item = arr[idx];
+        const entry = __kl_entries[idx];
+        if (entry.item !== __kl_raw(item) || item?.[GEA_DIRTY] || change.itemDirty) {
+          __kl_clean(item);
+          __kl_patch(entry, item, idx);
+        }
+      }
       return;
     }
+    if (dirtyOnly) {
+      let i = 0;
+      for (; i < raw.length; i++) {
+        const item = raw[i];
+        if (item?.[GEA_DIRTY]) {
+          const entry = __kl_entries[i];
+          if (entry.key !== ${rowKey('item', 'i')}) break;
+          __STORE_FIELDS__
+          __kl_patch(entry, arr[i], i);
+          __kl_clean(item);
+        }
+      }
+      if (i === raw.length) return;
+    }
+    ${direct ? '' : 'const newLen = arr.length; const oldLen = __kl_entries.length;'}
+    // A retained entry's new slot points back to it. The identity check
+    // also handles a stale slot without a second array of visited flags.
     const nextEntries = new Array(newLen);
-    const seenOld = new Array(oldLen).fill(false);
-    for (let i = 0; i < oldLen; i++) __kl_entries[i]._i = i;
     for (let i = 0; i < newLen; i++) {
-      const entry = __kl_byKey.get(__kl_key(arr[i], i));
+      const entry = __kl_byKey.get(${rowKey('raw[i]', 'i')});
       if (entry) {
-        seenOld[entry._i] = true;
+        entry._i = i;
         nextEntries[i] = entry;
       }
     }
     for (let i = oldLen - 1; i >= 0; i--) {
-      if (!seenOld[i]) __kl_remove(__kl_entries[i]);
+      const entry = __kl_entries[i];
+      if (nextEntries[entry._i] !== entry) __kl_remove(entry);
     }
-    let nextRef = __kl_anchor;
+    let nextRef = ${anchorless ? 'null' : '__kl_anchor'};
     for (let i = newLen - 1; i >= 0; i--) {
       let entry = nextEntries[i];
       if (!entry) {
         entry = __kl_make(arr[i], i);
-      } else if (entry.item !== __kl_raw(arr[i])) {
+      } else if (entry.item !== __kl_raw(raw[i]) || raw[i]?.[GEA_DIRTY]) {
+        // A replacement may differ in fields outside the last edit.
+        __kl_clean(raw[i]);
         __kl_patch(entry, arr[i], i);
       }
       if (entry.element.parentNode !== __kl_container || entry.element.nextSibling !== nextRef) __kl_container.insertBefore(entry.element, nextRef);
@@ -656,7 +421,6 @@ const INLINE_PROP_LIST_COMPONENT_SOURCE = `{
       nextRef = entry.element;
     }
     __kl_entries = nextEntries;
-    __kl_prev = arr;
   };
   if (__kl_root && typeof __kl_root.observe === "function") {
     const off = __kl_root.observe(__PROP__, (_value, changes) => {
@@ -665,72 +429,27 @@ const INLINE_PROP_LIST_COMPONENT_SOURCE = `{
     __DISPOSER__.add(off);
   }
 }`
-
-const INLINE_PROP_LIST_COMPONENT_BLOCK = parse(INLINE_PROP_LIST_COMPONENT_SOURCE, {
-  sourceType: 'module',
-  plugins: ['optionalChaining'],
-}).program.body[0] as Statement
-
-const INLINE_PROP_LIST_COMPONENT_ANCHORLESS_SOURCE = INLINE_PROP_LIST_COMPONENT_SOURCE.replace(
-  '  const __kl_anchor = __ANCHOR__;\n',
-  '',
-)
-  .replaceAll('__kl_container.insertBefore(frag, __kl_anchor);', '__kl_container.appendChild(frag);')
-  .replace('    let nextRef = __kl_anchor;', '    let nextRef = null;')
-
-const INLINE_PROP_LIST_COMPONENT_ANCHORLESS_BLOCK = parse(INLINE_PROP_LIST_COMPONENT_ANCHORLESS_SOURCE, {
-  sourceType: 'module',
-  plugins: ['optionalChaining'],
-}).program.body[0] as Statement
-
-const INLINE_PROP_LIST_COMPONENT_ID_SOURCE = INLINE_PROP_LIST_COMPONENT_SOURCE.replace(
-  '  const __kl_key = __KEY__;\n',
-  '',
-)
-  .replace('__kl_byKey.get(__kl_key(arr[i], i))', '__kl_byKey.get(arr[i].id)')
-  .replaceAll('__kl_key(change.newValue, idx)', 'change.newValue.id')
-
-const INLINE_PROP_LIST_COMPONENT_ID_BLOCK = parse(INLINE_PROP_LIST_COMPONENT_ID_SOURCE, {
-  sourceType: 'module',
-  plugins: ['optionalChaining'],
-}).program.body[0] as Statement
-
-const INLINE_PROP_LIST_COMPONENT_ID_ANCHORLESS_SOURCE = INLINE_PROP_LIST_COMPONENT_ANCHORLESS_SOURCE.replace(
-  '  const __kl_key = __KEY__;\n',
-  '',
-)
-  .replace('__kl_byKey.get(__kl_key(arr[i], i))', '__kl_byKey.get(arr[i].id)')
-  .replaceAll('__kl_key(change.newValue, idx)', 'change.newValue.id')
-
-const INLINE_PROP_LIST_COMPONENT_ID_ANCHORLESS_BLOCK = parse(INLINE_PROP_LIST_COMPONENT_ID_ANCHORLESS_SOURCE, {
-  sourceType: 'module',
-  plugins: ['optionalChaining'],
-}).program.body[0] as Statement
+  const block = listBlock(source, kind === 'masked')
+  entryTemplates.set(key, block)
+  return block
+}
 
 export function buildInlinePropKeyedListBlock(options: InlinePropKeyedListOptions): Statement {
   options.ctx.importsNeeded.add('GEA_DIRTY')
   options.ctx.importsNeeded.add('GEA_DIRTY_PROPS')
 
-  const directIdKey = isDirectIdKey(options.keyFn)
+  const keyField = directKeyField(options.keyFn)
   let sourceBlock: Statement
-  if (options.componentCompact && options.anchorless && directIdKey) {
-    sourceBlock = INLINE_PROP_LIST_COMPONENT_ID_ANCHORLESS_BLOCK
-  } else if (options.componentCompact && options.anchorless) {
-    sourceBlock = INLINE_PROP_LIST_COMPONENT_ANCHORLESS_BLOCK
-  } else if (options.componentCompact && directIdKey) {
-    sourceBlock = INLINE_PROP_LIST_COMPONENT_ID_BLOCK
-  } else if (options.componentCompact) {
-    sourceBlock = INLINE_PROP_LIST_COMPONENT_BLOCK
-  } else if (options.compactKey && options.anchorless) {
+  if (options.compact && options.anchorless) {
     sourceBlock = options.fieldMask ? MASKED_COMPACT_BLOCK : INLINE_PROP_LIST_COMPACT_ANCHORLESS_BLOCK
-  } else if (options.anchorless) {
-    sourceBlock = options.fieldMask ? MASKED_INLINE_PROP_LIST_ANCHORLESS_BLOCK : INLINE_PROP_LIST_ANCHORLESS_BLOCK
   } else {
-    sourceBlock = options.fieldMask ? MASKED_INLINE_PROP_LIST_BLOCK : INLINE_PROP_LIST_BLOCK
+    const kind = options.componentCompact ? 'component' : options.fieldMask ? 'masked' : 'plain'
+    sourceBlock = entryBlock(kind, !!keyField, !!options.anchorless)
   }
   // Without the template's locations: they are positions in the template
   // string, and the source map would point them at the user's file.
   const block = t.cloneNode(sourceBlock, true, true)
+  if (options.renderedIndex) updateRenderedIndices(block)
   const anchorExpr = options.anchorless ? t.nullLiteral() : options.anchorId
   replacePlaceholders(block, {
     __ANCHOR__: anchorExpr,
@@ -739,8 +458,15 @@ export function buildInlinePropKeyedListBlock(options: InlinePropKeyedListOption
     __DISPOSER__: t.identifier(options.ctx.names.disposer),
     __PROP__: t.stringLiteral(options.prop),
     __KEY__: options.keyFn,
-    ...(options.compactKey
-      ? { __KEY_FIELD__: options.compactKey, __KEY_NAME__: t.stringLiteral(options.compactKey.name) }
+    ...(keyField ? { __KEY_FIELD__: keyField } : {}),
+    ...(options.compact
+      ? {
+          __PATCH_ROW__: options.compact.patch,
+          __CREATE_ROW__: options.compact.create,
+          __VIEW__: options.compact.view,
+          __KEY_FIELD__: options.compact.key,
+          __KEY_NAME__: t.stringLiteral(options.compact.key.name),
+        }
       : {}),
     __CREATE__: options.createEntryArrow,
     __PATCH__: options.patchEntryArrow,
@@ -756,6 +482,31 @@ export function buildInlinePropKeyedListBlock(options: InlinePropKeyedListOption
   // so the two targets emit the form each one needs.
   if (options.ctx.embedded) rewriteObserveReconcileForEmbedded(block)
   return block
+}
+
+// A retained keyed element may have moved even if its item is identical.
+// Only emit the loop for lists whose render expressions read the index.
+const REFRESH_POSITIONS = parse(`
+  for (let i = 0; i < __kl_entries.length; i++) {
+    const position = __kl_entries[i].position;
+    if (position.current !== i) {
+      position.current = i;
+      position._fire();
+    }
+  }`).program.body[0]
+
+function updateRenderedIndices(block: Statement) {
+  t.traverseFast(block, (node) => {
+    if (!t.isArrowFunctionExpression(node) || !t.isBlockStatement(node.body)) return
+    const [stmt] = node.body.body
+    if (
+      t.isExpressionStatement(stmt) &&
+      t.isCallExpression(stmt.expression) &&
+      t.isIdentifier(stmt.expression.callee, { name: '__kl_reconcile' })
+    ) {
+      node.body.body.push(t.cloneNode(REFRESH_POSITIONS, true, true))
+    }
+  })
 }
 
 // See the `ctx.embedded` branch in buildInlinePropKeyedListBlock: rewrite the
@@ -783,16 +534,18 @@ function rewriteObserveReconcileForEmbedded(node: any): void {
   }
 }
 
-function isDirectIdKey(expr: Expression): boolean {
-  if (!t.isArrowFunctionExpression(expr) || expr.params.length === 0) return false
-  const firstParam = expr.params[0]
-  if (!t.isIdentifier(firstParam)) return false
-  return (
-    t.isMemberExpression(expr.body) &&
-    !expr.body.computed &&
-    t.isIdentifier(expr.body.object, { name: firstParam.name }) &&
-    t.isIdentifier(expr.body.property, { name: 'id' })
+function directKeyField(expr: Expression): t.Identifier | undefined {
+  if (!t.isArrowFunctionExpression(expr)) return
+  const [item] = expr.params
+  const key = expr.body
+  if (
+    t.isIdentifier(item) &&
+    t.isMemberExpression(key) &&
+    !key.computed &&
+    t.isIdentifier(key.object, { name: item.name }) &&
+    t.isIdentifier(key.property)
   )
+    return key.property
 }
 
 function replaceByKeyMarker(node: any, relMatches: RelationalClassMatch[]): void {

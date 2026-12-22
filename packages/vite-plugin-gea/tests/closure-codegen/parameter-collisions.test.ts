@@ -96,7 +96,10 @@ test('row locals cannot redeclare callback bindings, including inside a map bran
     const code = compile(
       component(prefix + 'this.rows.map((root, el0) => <span key={root.id}>{root.label + el0}</span>)'),
     )
-    assert.match(code, /readItem\(__geaItemObservable\)\.label \+ _row\d*/)
+    // The conditional branch uses the runtime list. The compiled list
+    // tracks the rendered position separately so a move updates the text.
+    if (prefix) assert.match(code, /readItem\(__geaItemObservable\)\.label \+ _row\d*/)
+    else assert.match(code, /readItem\(__geaItemObservable\)\.label \+ readItem\(_row\d*\)/)
   }
 })
 

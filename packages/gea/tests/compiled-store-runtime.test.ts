@@ -248,3 +248,30 @@ describe('compiled stores return class values unbound (#133)', () => {
     })
   }
 })
+
+describe('compiled store batch delivery', () => {
+  for (const Base of [CompiledStore, CompiledLeanStore]) {
+    it(`${Base.name} delivers reentrant writes in a separate microtask`, async () => {
+      class Counter extends Base {
+        value = 0
+      }
+      const counter = new Counter()
+      const batches: unknown[][] = []
+      const off = counter.observe('value', (_, changes) => {
+        batches.push(changes.map((change) => change.newValue))
+        if (batches.length === 1) counter.value = 3
+      })
+      counter.value = 1
+      counter.value = 2
+      assert.equal(batches.length, 0)
+      await Promise.resolve()
+      assert.deepEqual(batches, [[1, 2]])
+      await Promise.resolve()
+      assert.deepEqual(batches, [[1, 2], [3]])
+      off()
+      counter.value = 4
+      await Promise.resolve()
+      assert.equal(batches.length, 2)
+    })
+  }
+})

@@ -4,19 +4,7 @@ import { GEA_DIRTY } from './dirty-symbols'
 import { trackRead } from './with-tracking'
 import { isClassConstructorValue } from './class-constructor'
 import type { Change } from '../store'
-
-/**
- * A store observer: the changed value, and the batch of changes that
- * produced it. `S` is `CompiledStore<S>`'s own type parameter — the
- * concrete store subclass's field shape, resolved once per subclass exactly
- * the way `CompiledComponent<P>` resolves `P` for a component's props. A
- * single `Map<string, Set<Handler<S>>>` holds observers across every field
- * of `S` at once, so the exact field a given handler fires for isn't known
- * at this layer — but the closed set of types it could possibly be (every
- * member of `S`) is, which is why `value` is `S[keyof S]` rather than
- * `any`/`unknown`.
- */
-type Handler<S> = (value: S[keyof S], changes: Change[]) => void
+import { fireBucket, rawValue, type Handler } from './store-helpers'
 
 interface StoreState<S> {
   observers?: Map<string, Set<Handler<S>>>
@@ -27,8 +15,6 @@ interface StoreState<S> {
    * each entry is `Change`-shaped (built by `_queue` below), not a raw
    * store value, so `Change[]` is exact rather than `any[]`. */
   pending?: Map<string, Change[]>
-  scheduled?: boolean
-  ready?: boolean
 }
 
 // Symbol properties, not `WeakMap`s keyed by the store object. See the same
@@ -58,35 +44,8 @@ function _isPlain<V>(v: V): boolean {
   return p === Object.prototype || p === null || Array.isArray(v)
 }
 
-/** Unwrap a proxy value to its raw target, preserving whatever type it was. */
-function _unwrap<V>(v: V): V {
-  const rawTarget = v && (v as unknown as Record<symbol, unknown>)[GEA_PROXY_RAW]
-  return (rawTarget as V) || v
-}
-
-function _fireBucket<S>(bucket: Set<Handler<S>>, value: S[keyof S], changes: Change[]): void {
-  if (bucket.size === 0) return
-  if (bucket.size === 1) {
-    for (const h of bucket) {
-      h(value, changes)
-      return
-    }
-  }
-  const snapshot: Handler<S>[] = []
-  for (const h of bucket) snapshot.push(h)
-  for (let i = 0; i < snapshot.length; i++) {
-    try {
-      snapshot[i](value, changes)
-    } catch {
-      /* isolate sibling observers */
-    }
-  }
-}
-
 function _flush<S>(raw: S, state: StoreState<S>): void {
-  state.scheduled = false
-  const pending = state.pending
-  if (!pending || pending.size === 0) return
+  const pending = state.pending!
   state.pending = undefined
   let allChanges: Change[] | null = null
   for (const entry of pending) {
@@ -97,11 +56,10 @@ function _flush<S>(raw: S, state: StoreState<S>): void {
       for (let i = 0; i < changes.length; i++) allChanges.push(changes[i])
     }
     const bucket = state.observers?.get(prop)
-    if (!bucket || bucket.size === 0) continue
-    _fireBucket(bucket, raw[prop as keyof S], changes)
+    if (bucket?.size) fireBucket(bucket, raw[prop as keyof S], changes)
   }
   if (allChanges && state.rootObservers) {
-    _fireBucket(state.rootObservers, raw as S[keyof S], allChanges)
+    fireBucket(state.rootObservers, raw as S[keyof S], allChanges)
   }
   if (allChanges && state.derived) {
     for (const entry of state.derived) {
@@ -114,22 +72,13 @@ function _flush<S>(raw: S, state: StoreState<S>): void {
       } catch {
         continue
       }
-      _fireBucket(bucket, value, allChanges)
+      fireBucket(bucket, value, allChanges)
     }
   }
 }
 
-function _hasQueuedConsumers<S>(state: StoreState<S>, prop: string): boolean {
-  const bucket = state.observers?.get(prop)
-  return !!(
-    (bucket && bucket.size > 0) ||
-    (state.rootObservers && state.rootObservers.size > 0) ||
-    (state.derived && state.derived.size > 0)
-  )
-}
-
 function _queue<S>(raw: S, state: StoreState<S>, prop: string, change: Partial<Change> = {}): void {
-  if (!state.ready || !_hasQueuedConsumers(state, prop)) return
+  if (!state.observers?.get(prop)?.size && !state.rootObservers?.size && !state.derived?.size) return
   // Each caller supplies a fresh record. Keep the row and field on it
   // without allocating a second object per property write.
   const rec = change as Change
@@ -137,14 +86,16 @@ function _queue<S>(raw: S, state: StoreState<S>, prop: string, change: Partial<C
   rec.pathParts = [prop]
   rec.type ??= 'update'
   rec.target = raw
-  const pending = state.pending ?? (state.pending = new Map())
+  // A nonempty pending map already has a microtask. Detaching it before
+  // invoking observers lets reentrant writes schedule their own delivery.
+  let pending = state.pending
+  if (!pending) {
+    pending = state.pending = new Map()
+    queueMicrotask(() => _flush(raw, state))
+  }
   const arr = pending.get(prop)
   if (arr) arr.push(rec)
   else pending.set(prop, [rec])
-  if (!state.scheduled) {
-    state.scheduled = true
-    queueMicrotask(() => _flush(raw, state))
-  }
 }
 
 /**
@@ -158,7 +109,7 @@ function _queue<S>(raw: S, state: StoreState<S>, prop: string, change: Partial<C
  * value's shape goes isn't knowable without walking `S` structurally.
  */
 function _wrapNested<S, V>(raw: S, state: StoreState<S>, target: V, rootProp: string): V {
-  if (!_isPlain(target)) return target
+  // The two get traps already checked the value before calling this helper.
   const targetObj = target as unknown as Record<PropertyKey, unknown>
   let perTarget: Map<string, unknown> | undefined = (targetObj as unknown as Record<symbol, Map<string, unknown>>)[
     _NESTED
@@ -177,7 +128,7 @@ function _wrapNested<S, V>(raw: S, state: StoreState<S>, target: V, rootProp: st
         if (prop === 'push') {
           return (...args: unknown[]) => {
             const start = (obj as unknown[]).length
-            const result = Array.prototype.push.apply(obj, args.map(_unwrap))
+            const result = Array.prototype.push.apply(obj, args.map(rawValue))
             if (obj === (raw as Record<string, unknown>)[rootProp] && (obj as unknown[]).length > start) {
               _queue(raw, state, rootProp, { type: 'append', start, count: (obj as unknown[]).length - start })
             } else {
@@ -189,17 +140,24 @@ function _wrapNested<S, V>(raw: S, state: StoreState<S>, target: V, rootProp: st
         if (prop === 'splice') {
           return (...args: unknown[]) => {
             const before = (obj as unknown[]).length
-            const start = (args[0] as number) | 0
+            const start = args[0] as number
             const result = Array.prototype.splice.apply(
               obj,
               args.length > 2
-                ? ([args[0], args[1], ...args.slice(2).map(_unwrap)] as [number, number, ...unknown[]])
+                ? ([args[0], args[1], ...args.slice(2).map(rawValue)] as [number, number, ...unknown[]])
                 : (args as [number, number]),
             )
             if (obj === (raw as Record<string, unknown>)[rootProp]) {
               const after = (obj as unknown[]).length
-              if (after < before) _queue(raw, state, rootProp, { type: 'remove', start, count: before - after })
-              else _queue(raw, state, rootProp, { type: 'reorder' })
+              // A net decrease can also replace rows. Only a pure deletion
+              // permits consumers to remove nodes without inspecting new keys.
+              if (after < before && args.length <= 2 && Number.isInteger(start)) {
+                _queue(raw, state, rootProp, {
+                  type: 'remove',
+                  start: start < 0 ? Math.max(before + start, 0) : start,
+                  count: before - after,
+                })
+              } else _queue(raw, state, rootProp, { type: 'reorder' })
             } else {
               _queue(raw, state, rootProp)
             }
@@ -224,7 +182,7 @@ function _wrapNested<S, V>(raw: S, state: StoreState<S>, target: V, rootProp: st
         }
         if (prop === 'unshift' || prop === 'sort' || prop === 'reverse') {
           return (...args: unknown[]) => {
-            const callArgs = prop === 'unshift' ? args.map(_unwrap) : args
+            const callArgs = prop === 'unshift' ? args.map(rawValue) : args
             const result = (Array.prototype as unknown as Record<string, (...a: unknown[]) => unknown>)[prop].apply(
               obj,
               callArgs,
@@ -245,7 +203,7 @@ function _wrapNested<S, V>(raw: S, state: StoreState<S>, target: V, rootProp: st
         obj[prop] = value
         return true
       }
-      value = _unwrap(value)
+      value = rawValue(value)
       const old = obj[prop]
       if (old === value) return true
       obj[prop] = value
@@ -290,7 +248,7 @@ function _wrapNested<S, V>(raw: S, state: StoreState<S>, target: V, rootProp: st
 
 export class CompiledStore<S extends Record<string, any> = Record<string, any>> {
   constructor() {
-    const state: StoreState<S> = { ready: false }
+    const state: StoreState<S> = {}
     _hidden(this, _PRIV, state)
     const proxy = new Proxy(this as unknown as S, {
       get(target: S, prop: string | symbol, receiver: object) {
@@ -309,7 +267,7 @@ export class CompiledStore<S extends Record<string, any> = Record<string, any>> 
           ;(target as Record<symbol, unknown>)[prop] = value
           return true
         }
-        value = _unwrap(value)
+        value = rawValue(value)
         const old = target[prop as keyof S]
         if (old === value && prop in target) {
           if (Array.isArray(value)) _queue(target, state, prop, { previousValue: old, newValue: value })
@@ -331,7 +289,6 @@ export class CompiledStore<S extends Record<string, any> = Record<string, any>> 
   observe(pathOrProp: string | readonly string[], handler: Handler<S>): () => void {
     const state: StoreState<S> | undefined = (this as unknown as Record<symbol, StoreState<S>>)[_PRIV]
     if (!state) return () => {}
-    state.ready = true
     const isArr = Array.isArray(pathOrProp)
     // `path` / `text` carry the two alternatives in their own exact slots so
     // `.length` / `[0]` / `.slice` have a `readonly string[]` receiver: called on
@@ -390,7 +347,6 @@ export class CompiledStore<S extends Record<string, any> = Record<string, any>> 
   [GEA_OBSERVE_DIRECT](prop: string, handler: (value: S[keyof S]) => void): () => void {
     const state: StoreState<S> | undefined = (this as unknown as Record<symbol, StoreState<S>>)[_PRIV]
     if (!state) return () => {}
-    state.ready = true
     const direct = state.direct ?? (state.direct = new Map())
     let bucket = direct.get(prop)
     if (!bucket) direct.set(prop, (bucket = new Set()))

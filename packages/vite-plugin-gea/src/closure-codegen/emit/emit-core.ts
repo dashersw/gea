@@ -4,8 +4,9 @@ import { t } from '../../utils/babel-interop.ts'
 
 import { emitWalkExpr } from '../utils/dom-walk.ts'
 import type { EmitContext } from './emit-context.ts'
+import { emitEventInstall } from './emit-event-install.ts'
 import { emitSlot } from './emit-slot.ts'
-import { emitTemplateCloneExpression, emitTemplateDecl } from './template-decl.ts'
+import { canShareTemplateParser, emitTemplateCloneExpression, emitTemplateDecl } from './template-decl.ts'
 import { normalizeEventAttrName, walkJsxToTemplate, type Slot, type TemplateSpec } from '../generator.ts'
 import { templateSpecToIr } from '../ir.ts'
 
@@ -47,12 +48,14 @@ export function compileJsxToBlockWithSlots(jsxRoot: any, ctx: EmitContext): { bl
     })
   }
   const tplName = '_tpl' + ctx.tplCounter++
-  ctx.templateDecls.push(...emitTemplateDecl(spec.html, tplName))
+  const sharedParser = !ctx.embedded && canShareTemplateParser(spec.html)
+  if (sharedParser) ctx.importsNeeded.add('parseTemplateRoot')
+  ctx.templateDecls.push(...emitTemplateDecl(spec.html, tplName, sharedParser))
 
   const stmts: Statement[] = []
   stmts.push(
     t.variableDeclaration('const', [
-      t.variableDeclarator(t.identifier('root'), emitTemplateCloneExpression(tplName, spec.html)),
+      t.variableDeclarator(t.identifier('root'), emitTemplateCloneExpression(tplName, spec.html, sharedParser)),
     ]),
   )
   // ── Phase 1: hoist ALL walk captures (anchor/marker/el/evt vars) ──
@@ -71,12 +74,10 @@ export function compileJsxToBlockWithSlots(jsxRoot: any, ctx: EmitContext): { bl
   ctx._documentClickDelegateInstalled = false
   // ── Phase 2: emit slot wiring using hoisted captures ──
   for (const slot of spec.slots) emitSlot(slot, stmts, ctx)
-  // ── Phase 3: group event slots by eventType. Keyed-list rows emit
-  // inline `evtN.__on_<type> = hN` writes in createItem and one
-  // `delegateEvent(container, type, [], d)` install at list scope.
-  // Non-keyed-list sites emit a single `delegateEvent(root, type, pairs, d)`.
+  // Phase 3: write delegated handlers directly onto the DOM nodes.
+  // Keyed lists install each event type once outside the row factory.
   const events = ctx._pendingEvents
-  ctx._pendingEvents = savedPending
+  ctx._pendingEvents = []
   ctx._inputValueExprByEventSlot = savedInputValueExprByEventSlot
   if (events.length > 0) {
     const groups = new Map<string, typeof events>()
@@ -86,41 +87,40 @@ export function compileJsxToBlockWithSlots(jsxRoot: any, ctx: EmitContext): { bl
       else groups.set(e.eventType, [e])
     }
     for (const [eventType, eventSlots] of groups) {
-      const canUseFastDelegate = eventSlots.every((event) => !event.needsCurrentTarget)
-      if (ctx._inKeyedListRow) {
-        // Inline `evtN.__on_<type> = hN` writes per row. One install call at
-        // list scope handles document listener registration — see
-        // `emitKeyedListSlot` below.
+      const simpleClick = eventType === 'click' && eventSlots.every((event) => !event.needsCurrentTarget)
+      if (ctx._inKeyedListRow || !ctx.embedded) {
+        if (ctx._inKeyedListRow) {
+          const types = simpleClick ? ctx._rowFastEventTypes : ctx._rowEventTypes
+          types!.add(eventType)
+        } else {
+          emitEventInstall(t.identifier('root'), eventType, simpleClick, stmts, ctx)
+        }
         for (const event of eventSlots) {
-          const k =
-            canUseFastDelegate && eventType === 'click'
-              ? '__gc'
-              : (event.needsCurrentTarget ? '__onct_' : '__on_') + eventType
+          const key = simpleClick ? '__gc' : (event.needsCurrentTarget ? '__onct_' : '__on_') + eventType
+          const computed = !t.isValidIdentifier(key)
           const handler = event.handler ? t.cloneNode(event.handler) : t.identifier('h' + event.slotIndex)
           stmts.push(
             t.expressionStatement(
               t.assignmentExpression(
                 '=',
-                t.memberExpression(t.identifier('evt' + event.slotIndex), t.identifier(k)),
+                t.memberExpression(
+                  t.identifier('evt' + event.slotIndex),
+                  computed ? t.stringLiteral(key) : t.identifier(key),
+                  computed,
+                ),
                 handler,
               ),
             ),
           )
         }
-        if (canUseFastDelegate && eventType === 'click') ctx._rowFastEventTypes!.add(eventType)
-        else ctx._rowEventTypes!.add(eventType)
       } else {
+        const helperName = simpleClick ? 'delegateClick' : 'delegateEvent'
         const pairs = eventSlots.map((event) => {
           const handler = event.handler ? t.cloneNode(event.handler) : t.identifier('h' + event.slotIndex)
           const pair: Expression[] = [t.identifier('evt' + event.slotIndex), handler]
           if (!event.needsCurrentTarget) pair.push(t.booleanLiteral(false))
           return t.arrayExpression(pair)
         })
-        const helperName = canUseFastDelegate
-          ? eventType === 'click'
-            ? 'delegateClick'
-            : 'delegateEvent'
-          : 'delegateEvent'
         ctx.importsNeeded.add(helperName)
         const args =
           helperName === 'delegateClick'
@@ -136,6 +136,7 @@ export function compileJsxToBlockWithSlots(jsxRoot: any, ctx: EmitContext): { bl
       }
     }
   }
+  ctx._pendingEvents = savedPending
   ctx._documentClickDelegateInstalled = savedDocumentClickDelegateInstalled
   stmts.push(t.returnStatement(t.identifier('root')))
   return { block: t.blockStatement(stmts), slots: spec.slots }

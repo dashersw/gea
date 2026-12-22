@@ -175,3 +175,92 @@ test('wide rows fall back before a property bit could wrap', async () => {
     assert.equal(code.includes('.has("f0")'), count > 30)
   }
 })
+
+test('indexed list writes retain previous values, metadata and async batching for late observers', async () => {
+  const restore = installDom()
+  try {
+    const source = `import { Store } from '@geajs/core'
+      class Inventory extends Store {
+        bins: Array<{ sku: string; stock: number }> = []
+        active = ''
+        replenish() {
+          const inventory = this.bins
+          for (let slot = 0; slot < inventory.length; slot += 2) {
+            inventory[slot].stock += 3
+          }
+        }
+        take(start: number, count: number) {
+          return this.bins.splice(start, count)
+        }
+        exchange() {
+          return this.bins.splice(-1, 1, { sku: 'z', stock: 7 })
+        }
+        lookup() {
+          const entries = this.bins
+          return entries[0]
+        }
+      }
+      export default new Inventory()`
+    const body = await transformGeaSourceToEvalBody(source, '/virtual/inventory.ts')
+    assert.match(body, /__commitRows\(inventory, /)
+    const bindings = mergeEvalBindings({})
+    const store = new Function(
+      ...Object.keys(bindings),
+      buildEvalPrelude() + body.replace('export default __store', 'return __store'),
+    )(...Object.values(bindings))
+    store.bins = ['a', 'b', 'c'].map((sku, stock) => ({ sku, stock }))
+    await flushMicrotasks()
+    const batches: any[][] = []
+    const root: any[][] = []
+    store.observe('bins', () => {}, bindings.GEA_PROXY_RAW)
+    store.replenish()
+    store.observe('bins', (_: unknown, changes: any[]) => batches.push(changes))
+    store.observe('', (_: unknown, changes: any[]) => root.push(changes))
+    assert.equal(batches.length, 0)
+    await flushMicrotasks()
+    assert.equal(batches.length, 1)
+    assert.deepEqual(
+      batches[0].map((c) => [c.field, c.previousValue, c.newValue]),
+      [
+        ['stock', 0, 3],
+        ['stock', 2, 5],
+      ],
+    )
+    for (const change of batches[0]) {
+      assert.equal(change.target, store)
+      assert.deepEqual(change.pathParts, ['bins'])
+    }
+    assert.deepEqual(root, batches)
+    store.lookup().stock++
+    await flushMicrotasks()
+    assert.equal(batches[1][0].newValue, 4)
+
+    // Scalar and list records must retain first-write order for root observers.
+    store.active = 'b'
+    assert.equal(store.take(1, 1)[0].sku, 'b')
+    store.active = 'a'
+    assert.equal(root.length, 2)
+    await flushMicrotasks()
+    assert.deepEqual(
+      root[2].map((c) => c.prop),
+      ['active', 'active', 'bins'],
+    )
+    assert.equal(batches[2][0].type, 'remove')
+    assert.equal(batches[2][0].start, 1)
+    assert.equal(batches[2][0].count, 1)
+    assert.equal(store.exchange()[0].sku, 'c')
+    const splice = store.bins.splice
+    assert.equal(splice(0, 1)[0].sku, 'a')
+    await flushMicrotasks()
+    assert.deepEqual(
+      root[3].map((c) => c.type),
+      ['reorder', 'remove'],
+    )
+    assert.deepEqual(
+      store.bins.map((row: any) => row.sku),
+      ['z'],
+    )
+  } finally {
+    restore()
+  }
+})

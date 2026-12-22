@@ -71,8 +71,15 @@ function parseTinyTextElementHtml(html: string): { tag: string; text: string } |
   return { tag: match[1], text: match[2] }
 }
 
+// Keep tiny elements on createElement and SVG roots in their own namespace.
+// Other DOM templates can share one parser across all compiled modules.
+export function canShareTemplateParser(html: string): boolean {
+  return !parseTinyTextElementHtml(html) && !isSvgTemplateHtml(html)
+}
+
 /**
- * Emit the module-top lazy template root cache:
+ * Web HTML templates need only the cache variable. Inline a local parser
+ * for targets that require it, including SVG roots and embedded output:
  *   let _tpl<N>_root = null
  *   function _tpl<N>_create() {
  *     const t = document.createElement('template')
@@ -80,7 +87,7 @@ function parseTinyTextElementHtml(html: string): { tag: string; text: string } |
  *     return t.content.firstChild
  *   }
  */
-export function emitTemplateDecl(html: string, tplName: string): Statement[] {
+export function emitTemplateDecl(html: string, tplName: string, shared = false): Statement[] {
   const tiny = parseTinyTextElementHtml(html)
   if (tiny) {
     const el = t.identifier('e')
@@ -109,6 +116,10 @@ export function emitTemplateDecl(html: string, tplName: string): Statement[] {
 
   const rootName = tplName + '_root'
   const createName = tplName + '_create'
+  const cache = t.variableDeclaration('let', [
+    t.variableDeclarator(t.identifier(rootName), shared ? null : t.nullLiteral()),
+  ])
+  if (shared) return [cache]
   const tl = t.identifier('t')
   const statements: Statement[] = [
     t.variableDeclaration('const', [
@@ -157,20 +168,17 @@ export function emitTemplateDecl(html: string, tplName: string): Statement[] {
   statements.push(
     t.returnStatement(t.memberExpression(t.memberExpression(tl, t.identifier('content')), t.identifier('firstChild'))),
   )
-  return [
-    t.variableDeclaration('let', [t.variableDeclarator(t.identifier(rootName), t.nullLiteral())]),
-    t.functionDeclaration(t.identifier(createName), [], t.blockStatement(statements)),
-  ]
+  return [cache, t.functionDeclaration(t.identifier(createName), [], t.blockStatement(statements))]
 }
 
-export function emitTemplateCloneExpression(tplName: string, html?: string): Expression {
+export function emitTemplateCloneExpression(tplName: string, html?: string, shared = false): Expression {
   if (html && parseTinyTextElementHtml(html)) return t.callExpression(t.identifier(tplName + '_create'), [])
 
+  const create =
+    shared && html
+      ? t.callExpression(t.identifier('parseTemplateRoot'), [t.stringLiteral(html)])
+      : t.callExpression(t.identifier(tplName + '_create'), [])
   const rootId = t.identifier(tplName + '_root')
-  const lazyRoot = t.logicalExpression(
-    '||',
-    rootId,
-    t.assignmentExpression('=', t.cloneNode(rootId), t.callExpression(t.identifier(tplName + '_create'), [])),
-  )
+  const lazyRoot = t.logicalExpression('||', rootId, t.assignmentExpression('=', t.cloneNode(rootId), create))
   return t.callExpression(t.memberExpression(lazyRoot, t.identifier('cloneNode')), [t.booleanLiteral(true)])
 }

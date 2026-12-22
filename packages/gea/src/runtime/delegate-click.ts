@@ -1,4 +1,4 @@
-import { ensureDelegate } from './delegate-dispatch'
+import { ensureClickDelegate } from './delegate-dispatch'
 import type { Disposer } from './disposer'
 
 type Handler = (e: Event) => void
@@ -16,9 +16,7 @@ const _GC = '__' + 'gc'
 // spelling `compiled-lean-store.ts` uses for its symbol stashes.
 type HandlerStash = Record<string, Handler | undefined>
 
-export function ensureClickDelegate(root: Element): void {
-  ensureDelegate(root, 'click')
-}
+export { ensureClickDelegate }
 
 export function delegateClick(root: Element, pairs: HandlerPair[], disposer?: Disposer): void {
   ensureClickDelegate(root)

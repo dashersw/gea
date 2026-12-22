@@ -750,12 +750,12 @@ async function compileBenchmarkComponent(bindings: Record<string, unknown>): Pro
   )
   assert.match(
     transformed,
-    /let __kl_reconcile = \(arr, changes\) => \{\s*if \(!Array\.isArray\(arr\)\) arr = \[\];\s*if \(arr\.length === 0\)/,
+    /let __kl_reconcile = \(arr\) => \{\s*if \(!Array\.isArray\(arr\)\) arr = \[\];\s*if \(arr\.length === 0\)/,
     'empty benchmark lists should keep the compact kernel cold until rows exist',
   )
   assert.match(
     transformed,
-    /const __kl_init = \(firstArr, firstChanges\) =>/,
+    /const __kl_init = \(firstArr\) =>/,
     'compact benchmark list setup should be lazily initialized',
   )
   assert.match(
@@ -765,8 +765,13 @@ async function compileBenchmarkComponent(bindings: Record<string, unknown>): Pro
   )
   assert.match(
     transformed,
-    /const raw = __kl_raw\(arr\);[\s\S]*const item = raw\[i\];/,
+    /__kl_prev = __kl_raw\(firstArr\);\s*__kl_make\(__kl_prev\);/,
     'benchmark-shaped row creation should avoid per-row array proxy reads',
+  )
+  assert.match(
+    transformed,
+    /const __kl_make = \(raw\) => \{[\s\S]*?const item = raw\[i\];/,
+    'row creation should read directly from the raw array',
   )
   assert.doesNotMatch(
     transformed,
@@ -811,12 +816,12 @@ async function compileBenchmarkComponent(bindings: Record<string, unknown>): Pro
   )
   assert.match(
     transformed,
-    /\bdelegateClick\(root, \[/,
+    /\bensureClickDelegate\(root\)/,
     'benchmark root buttons should install the shared document click delegate',
   )
   assert.doesNotMatch(
     transformed,
-    /\bdelegateClick\(parent\d+, \[\]\)/,
+    /\b(?:delegateClick|ensureClickDelegate)\(parent\d+[,)]/,
     'benchmark rows should reuse the root click delegate instead of emitting an empty list installer',
   )
   assert.doesNotMatch(

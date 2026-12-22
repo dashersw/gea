@@ -33,5 +33,5 @@ test('root component in .map() compiles into inline keyed-list mounting', () => 
   assert.doesNotMatch(output.code, /_rescue/)
   assert.match(output.code, /mount\(TodoItem/)
   assert.doesNotMatch(output.code, /const __kl_key =/)
-  assert.match(output.code, /__kl_byKey\.get\(arr\[i\]\.id\)/)
+  assert.match(output.code, /__kl_byKey\.get\(raw\[i\]\.id\)/)
 })

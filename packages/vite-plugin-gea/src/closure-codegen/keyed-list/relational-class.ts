@@ -249,17 +249,13 @@ export function emitRelationalClassSetup(
     // is the compiler-side invariant we're already assuming (the byKey
     // detection gates on `item.<Y>` equaling the key expression).
     const kArg = t.identifier('k')
+    const get = t.callExpression(t.memberExpression(t.cloneNode(byKeyId), t.identifier('get')), [kArg])
     const lookupArrow = t.arrowFunctionExpression(
       [kArg],
       t.logicalExpression(
         '&&',
         t.cloneNode(byKeyId),
-        t.optionalMemberExpression(
-          t.callExpression(t.memberExpression(t.cloneNode(byKeyId), t.identifier('get')), [kArg]),
-          t.identifier('element'),
-          false,
-          true,
-        ),
+        options.inlineDirectProp ? get : t.optionalMemberExpression(get, t.identifier('element'), false, true),
       ),
     )
     stmts.push(
@@ -330,10 +326,7 @@ function emitDirectByKeyRelationalClassProp(
               t.expressionStatement(
                 t.assignmentExpression(
                   '=',
-                  t.memberExpression(
-                    t.memberExpression(t.cloneNode(prevEntryId), t.identifier('element')),
-                    t.identifier('className'),
-                  ),
+                  t.memberExpression(t.cloneNode(prevEntryId), t.identifier('className')),
                   t.stringLiteral(''),
                 ),
               ),
@@ -355,10 +348,7 @@ function emitDirectByKeyRelationalClassProp(
               t.expressionStatement(
                 t.assignmentExpression(
                   '=',
-                  t.memberExpression(
-                    t.memberExpression(t.cloneNode(nextEntryId), t.identifier('element')),
-                    t.identifier('className'),
-                  ),
+                  t.memberExpression(t.cloneNode(nextEntryId), t.identifier('className')),
                   t.stringLiteral(m.cls),
                 ),
               ),

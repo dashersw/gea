@@ -1,11 +1,13 @@
 import type { Expression, IfStatement, Statement } from '@babel/types'
 
 import { t } from '../../utils/babel-interop.ts'
-import { useObservableItem } from './keyed-list-item-reader.ts'
+import { bindRenderedIndex, useObservableItem } from './keyed-list-item-reader.ts'
 
+import { emitEventInstall } from '../emit/emit-event-install.ts'
 import type { EmitContext } from '../emit/emit-context.ts'
 import { expressionToPathOrGetter } from '../emit/emit-reactive-source.ts'
 import { buildKeyedListConfig, buildSimpleKeyedListConfig } from './keyed-list-config.ts'
+import { bindListView, isLowercaseJsxTagRoot, type SharedRowHandler } from './keyed-list-shared-handlers.ts'
 import { buildKeyedListCreateItem } from './keyed-list-create-item.ts'
 import { buildKeyedListEntryArrows, buildSimpleKeyedListEntryArrows } from './keyed-list-entry-arrows.ts'
 import { buildInlinePropKeyedListBlock } from './inline-prop-list.ts'
@@ -22,15 +24,19 @@ export function emitKeyedListSlot(slot: Slot, stmts: Statement[], ctx: EmitConte
   const anchorId = t.identifier('anchor' + slot.index)
   const anchorless = !!slot.payload?.anchorless
   const parentId = t.identifier('parent' + slot.index)
-  const sourcePathOrGetter = expressionToPathOrGetter(slot.expr, ctx, { allowForeignRoot: true })
+  const sourcePathOrGetter = expressionToPathOrGetter(slot.expr, ctx, {
+    allowForeignRoot: true,
+  })
   const callback = slot.payload.mapCallback
   const cb =
     t.isArrowFunctionExpression(callback) || t.isFunctionExpression(callback) ? prepareRowCallback(callback) : callback
   const row = buildKeyedListParams(cb, ctx.names)
   const { itemParam, idxParam, keyFn, keyItemName, keyIdxName, substitutedKeyExpr } = row
+  const handlers: SharedRowHandler[] = []
   const savedBindings = installRowBindings(ctx, row)
   const { createItem, writes, patchRowExpr, relMatches, rowEventTypes, rowFastEventTypes, prevRowHandlers } =
     buildKeyedListCreateItem({
+      handlers,
       cbBody: cb?.body,
       itemParam,
       idxParam,
@@ -69,11 +75,21 @@ export function emitKeyedListSlot(slot: Slot, stmts: Statement[], ctx: EmitConte
   const hasOnlyByKeyRelationalClasses = relMatches.every((m) => m.useByKey)
   const canUseSimpleKeyedList = sourcePathOrGetter.kind === 'path' && hasOnlyByKeyRelationalClasses
   const singleProp = canUseSimpleKeyedList ? extractSingleProp(sourcePathOrGetter.value) : null
+  const renderedIndex = !!(
+    singleProp &&
+    !ctx.embedded &&
+    cb?.params?.[1] &&
+    // An index used as the key cannot move to another position.
+    !(t.isIdentifier(idxParam) && t.isIdentifier(substitutedKeyExpr, { name: idxParam.name })) &&
+    bindRenderedIndex(createItem, ctx.importsNeeded)
+  )
   // Raw entries can be reconciled directly by a single row field. No
   // component proxies, anchor or per-row cleanup may be required.
   const compactKey =
     singleProp &&
     anchorless &&
+    !renderedIndex &&
+    isLowercaseJsxTagRoot(cb?.body) &&
     !ctx.embedded &&
     !needsItemProxy &&
     !needsRowDisposer &&
@@ -89,13 +105,22 @@ export function emitKeyedListSlot(slot: Slot, stmts: Statement[], ctx: EmitConte
       ? substitutedKeyExpr.property
       : undefined
 
+  const view = t.identifier('__view_' + listId)
+  if (compactKey) {
+    const init = bindListView(handlers, view, compactKey, slot.expr)
+    stmts.push(t.variableDeclaration('const', [t.variableDeclarator(view, init)]))
+  }
+
   const fieldMask =
     singleProp && !needsItemProxy && !needsRowDisposer && !ctx.embedded
-      ? specializeDirtyMask(patchRowExpr, writes)
+      ? specializeDirtyMask(patchRowExpr, writes, !!compactKey)
       : null
 
   if (relMatches.length > 0) {
-    for (const m of relMatches) emitRelationalClassSetup(m, stmts, ctx, { inlineDirectProp: !!compactKey })
+    for (const m of relMatches)
+      emitRelationalClassSetup(m, stmts, ctx, {
+        inlineDirectProp: !!compactKey,
+      })
   }
 
   if (anchorless && !singleProp) {
@@ -113,8 +138,8 @@ export function emitKeyedListSlot(slot: Slot, stmts: Statement[], ctx: EmitConte
   }
 
   const eventContainer = anchorless ? parentId : t.memberExpression(anchorId, t.identifier('parentNode'))
-  emitListScopedEventInstalls(eventContainer, rowEventTypes, 'delegateEvent', stmts, ctx)
-  emitListScopedEventInstalls(eventContainer, rowFastEventTypes, 'delegateEventFast', stmts, ctx)
+  for (const type of rowEventTypes) emitEventInstall(eventContainer, type, false, stmts, ctx)
+  for (const type of rowFastEventTypes) emitEventInstall(eventContainer, type, true, stmts, ctx)
 
   const entryArrowOptions = {
     names: ctx.names,
@@ -123,6 +148,8 @@ export function emitKeyedListSlot(slot: Slot, stmts: Statement[], ctx: EmitConte
     rqName,
     needsItemProxy,
     needsRowDisposer,
+    sharedItem: handlers.some((handler) => handler.item),
+    renderedIndex,
     patchRowExpr,
     substitutedKeyExpr,
     keyItemName,
@@ -146,10 +173,13 @@ export function emitKeyedListSlot(slot: Slot, stmts: Statement[], ctx: EmitConte
         keyFn,
         createEntryArrow,
         patchEntryArrow,
+        compact: compactKey
+          ? { key: compactKey, patch: t.identifier(prName), create: t.identifier(ciName), view }
+          : undefined,
         relMatches,
         fieldMask,
-        compactKey,
         componentCompact,
+        renderedIndex,
         ctx,
       }),
     )
@@ -212,59 +242,29 @@ function resolveListRoot(sourceExpr: Expression, sourcePathOrGetter: any, ctx: E
   return info && !t.isThisExpression(info.root) ? info.root : ctx.reactiveRoot
 }
 
-function emitListScopedEventInstalls(
-  container: Expression,
-  rowEventTypes: Set<string>,
-  helperName: 'delegateEvent' | 'delegateEventFast',
-  stmts: Statement[],
-  ctx: EmitContext,
-): void {
-  if (rowEventTypes.size === 0) return
-  for (const evType of rowEventTypes) {
-    const actualHelper = helperName === 'delegateEventFast' && evType === 'click' ? 'delegateClick' : helperName
-    if (actualHelper === 'delegateClick') {
-      if (ctx._documentClickDelegateInstalled || pendingEventsWillInstallDelegateClick(ctx)) continue
-      ctx._documentClickDelegateInstalled = true
-      ctx.importsNeeded.add('ensureClickDelegate')
-      stmts.push(t.expressionStatement(t.callExpression(t.identifier('ensureClickDelegate'), [t.cloneNode(container)])))
-      continue
-    }
-    ctx.importsNeeded.add(actualHelper)
-    const args = [
-      t.cloneNode(container),
-      t.stringLiteral(evType),
-      t.arrayExpression([]),
-      t.identifier(ctx.names.disposer),
-    ]
-    stmts.push(t.expressionStatement(t.callExpression(t.identifier(actualHelper), args)))
-  }
-}
-
-function pendingEventsWillInstallDelegateClick(ctx: EmitContext): boolean {
-  const events = ctx._pendingEvents
-  if (!events || events.length === 0) return false
-  let hasClick = false
-  for (const event of events) {
-    if (event.eventType !== 'click') continue
-    hasClick = true
-    if (event.needsCurrentTarget) return false
-  }
-  return hasClick
-}
-
 // Keep bits local to this list. Bit zero is the store's boolean dirty marker,
 // bit one represents a write outside the template. An unmasked replacement
 // must refresh every field, including rows delivered by older stores.
-function specializeDirtyMask(patch: Expression | null, writes?: Map<IfStatement, string>): Expression | null {
+function specializeDirtyMask(
+  patch: Expression | null,
+  writes: Map<IfStatement, string> | undefined,
+  direct: boolean,
+): Expression | null {
   if (!writes || !t.isArrowFunctionExpression(patch) || !t.isBlockStatement(patch.body)) return null
   const keys = [...new Set(writes.values())]
   if (!keys.length || keys.length > 30) return null
   const mask = t.identifier('__mask')
   const dirty = t.memberExpression(t.identifier('item'), t.identifier('GEA_DIRTY'), true)
   const bits = t.binaryExpression('>>>', dirty, t.numericLiteral(1))
-  patch.body.body.unshift(
-    t.variableDeclaration('const', [t.variableDeclarator(mask, t.logicalExpression('||', bits, t.numericLiteral(-1)))]),
-  )
+  // A direct batch already knows which field changed. Other list paths
+  // reconstruct the mask from the pending dirty bits on the row.
+  let value: Expression = t.logicalExpression('||', bits, t.numericLiteral(-1))
+  if (direct) {
+    const fieldMask = t.identifier('__fieldMask')
+    patch.params.push(fieldMask)
+    value = t.logicalExpression('??', fieldMask, value)
+  }
+  patch.body.body.unshift(t.variableDeclaration('const', [t.variableDeclarator(mask, value)]))
   for (const [guard, field] of writes) {
     guard.test = t.binaryExpression('&', mask, t.numericLiteral(2 ** (keys.indexOf(field) + 1)))
   }

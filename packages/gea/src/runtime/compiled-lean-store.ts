@@ -4,19 +4,7 @@ import { GEA_DIRTY } from './dirty-symbols'
 import { trackRead } from './with-tracking'
 import { isClassConstructorValue } from './class-constructor'
 import type { Change } from '../store'
-
-/**
- * A store observer: the changed value, and the batch of changes that
- * produced it. `S` is `CompiledLeanStore<S>`'s own type parameter — the
- * concrete store subclass's field shape, resolved once per subclass exactly
- * the way `CompiledComponent<P>` resolves `P` for a component's props. A
- * single `Map<string, Set<Handler<S>>>` holds observers across every field
- * of `S` at once, so the exact field a given handler fires for isn't known
- * at this layer — but the closed set of types it could possibly be (every
- * member of `S`) is, which is why `value` is `S[keyof S]` rather than
- * `any`/`unknown`.
- */
-type Handler<S> = (value: S[keyof S], changes: Change[]) => void
+import { fireBucket, rawValue, type Handler } from './store-helpers'
 
 interface LeanState<S> {
   observers?: Map<string, Set<Handler<S>>>
@@ -67,31 +55,6 @@ export function _plain<V>(v: V): boolean {
   return p === Object.prototype || p === null || Array.isArray(v)
 }
 
-/** Unwrap a proxy value to its raw target, preserving whatever type it was. */
-function _raw<V>(v: V): V {
-  const rawTarget = v && (v as unknown as Record<symbol, unknown>)[GEA_PROXY_RAW]
-  return (rawTarget as V) || v
-}
-
-function _fireBucket<S>(bucket: Set<Handler<S>>, value: S[keyof S], changes: Change[]): void {
-  if (bucket.size === 0) return
-  if (bucket.size === 1) {
-    for (const h of bucket) {
-      h(value, changes)
-      return
-    }
-  }
-  const snapshot: Handler<S>[] = []
-  for (const h of bucket) snapshot.push(h)
-  for (let i = 0; i < snapshot.length; i++) {
-    try {
-      snapshot[i](value, changes)
-    } catch {
-      /* isolate sibling observers */
-    }
-  }
-}
-
 function _flush<S>(state: LeanState<S>): void {
   const pending = state.pending!
   state.pending = undefined
@@ -104,10 +67,10 @@ function _flush<S>(state: LeanState<S>): void {
       for (let i = 0; i < changes.length; i++) all.push(changes[i])
     }
     const bucket = state.observers?.get(prop)
-    if (bucket) _fireBucket(bucket, (state.proxy as S)[prop as keyof S], changes)
+    if (bucket) fireBucket(bucket, (state.proxy as S)[prop as keyof S], changes)
   }
   if (all && state.rootObservers) {
-    _fireBucket(state.rootObservers, state.proxy as S[keyof S], all)
+    fireBucket(state.rootObservers, state.proxy as S[keyof S], all)
   }
   if (all && state.derived) {
     for (const entry of state.derived) {
@@ -120,7 +83,7 @@ function _flush<S>(state: LeanState<S>): void {
       } catch {
         continue
       }
-      _fireBucket(bucket, value, all)
+      fireBucket(bucket, value, all)
     }
   }
 }
@@ -162,6 +125,44 @@ function _queue<S>(
 }
 
 /**
+ * A simple field assignment never exposes the row to user code. The array
+ * is already tracked under the root property. Publish the same changes as
+ * the nested write trap without wrapping every record in between.
+ */
+export function assignLeanRows<S>(
+  store: S,
+  root: string,
+  list: Record<PropertyKey, unknown>[],
+  field: string,
+  value: unknown,
+  statement?: boolean,
+): void {
+  const state = (store as Record<symbol, LeanState<S>>)[_PRIV]
+  const rows = rawValue(list)
+  const each = list.forEach
+  if (!state || rows === list || each !== Array.prototype.forEach) {
+    return Reflect.apply(each, list, [
+      (row: Record<string, unknown>) => {
+        row[field] = value
+        if (!statement) return value
+      },
+    ])
+  }
+  value = rawValue(value)
+  rows.forEach((row, i) => {
+    if (!_plain(row) || Array.isArray(row) || row[GEA_PROXY_RAW] || !Object.isExtensible(row)) {
+      list[i][field] = value
+      return
+    }
+    const previousValue = row[field]
+    if (previousValue === value) return
+    row[field] = value
+    row[GEA_DIRTY] = true
+    _queue(state, root, { row, field, previousValue, newValue: value })
+  })
+}
+
+/**
  * Nested nested-object/array traversal INSIDE one of `S`'s own fields (e.g.
  * `store.list[0].name`): once inside a field's own substructure, the shape
  * is no longer described by `S` (a field's element/property types aren't
@@ -172,7 +173,7 @@ function _queue<S>(
  * value's shape goes isn't knowable without walking `S` structurally.
  */
 function _wrap<S, V>(state: LeanState<S>, target: V, rootProp: string): V {
-  if (!_plain(target)) return target
+  // The two get traps already checked the value before calling this helper.
   const targetObj = target as unknown as Record<PropertyKey, unknown>
   let perTarget: Map<string, unknown> | undefined = (targetObj as unknown as Record<symbol, Map<string, unknown>>)[
     _NESTED
@@ -191,7 +192,7 @@ function _wrap<S, V>(state: LeanState<S>, target: V, rootProp: string): V {
         if (prop === 'push') {
           return (...items: unknown[]) => {
             const start = (obj as unknown[]).length
-            const result = Array.prototype.push.apply(obj, items.map(_raw))
+            const result = Array.prototype.push.apply(obj, items.map(rawValue))
             if ((obj as unknown[]).length > start) {
               _queue(state, rootProp, { type: 'append', start, count: (obj as unknown[]).length - start })
             }
@@ -206,7 +207,7 @@ function _wrap<S, V>(state: LeanState<S>, target: V, rootProp: string): V {
         obj[prop] = value
         return true
       }
-      value = _raw(value)
+      value = rawValue(value)
       const old = obj[prop]
       if (old === value) return true
       obj[prop] = value
@@ -278,8 +279,8 @@ export function createLeanProxy<S extends object>(raw: S): S {
         ;(target as Record<symbol, unknown>)[prop] = value
         return true
       }
-      value = _raw(value)
-      if (Array.isArray(value)) value = value.map(_raw)
+      value = rawValue(value)
+      if (Array.isArray(value)) value = value.map(rawValue)
       const old = target[prop as keyof S]
       if (old === value && prop in target) return true
       if (old && typeof old === 'object') delete (old as Record<symbol, unknown>)[_NESTED]
@@ -333,7 +334,7 @@ export function leanObserve<S>(
         handler(next as S[keyof S], changes)
       }
     : handler
-  const target = Object.prototype.hasOwnProperty.call(_raw(self), prop)
+  const target = Object.prototype.hasOwnProperty.call(rawValue(self), prop)
     ? (state.observers ?? (state.observers = new Map()))
     : (state.derived ?? (state.derived = new Map()))
   let bucket = target.get(prop)

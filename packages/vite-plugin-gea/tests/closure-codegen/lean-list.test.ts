@@ -45,7 +45,7 @@ it('selects list specializations independently of names, method count and declar
   ]) {
     const result = transformCompiledStoreModule(source)
     assert.equal(result?.ir?.runtimeBase, 'lean')
-    assert.match(result.code, /const __rowProxy/)
+    assert.match(result.code, /\b__rowProxy\b/)
     assert.doesNotMatch(result.code, /__LIST_|__VALUE_|CompiledLeanStore/)
   }
   for (const source of [
@@ -72,7 +72,7 @@ it('keeps unsupported shapes and colliding bindings on the regular store path', 
   ]) {
     const result = transformCompiledStoreModule(source)
     assert.ok(result?.changed)
-    assert.doesNotMatch(result.code, /const __rowProxy/)
+    assert.doesNotMatch(result.code, /\b__rowProxy\b/)
   }
 })
 

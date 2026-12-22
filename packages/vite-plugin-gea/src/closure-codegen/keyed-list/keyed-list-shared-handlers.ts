@@ -12,6 +12,92 @@ export function isLowercaseJsxTagRoot(el: any): boolean {
   return first >= 'a' && first <= 'z'
 }
 
+// The list strategy becomes known after extracting the patch function.
+// Keep the row bindings separate from the application handler until then.
+export interface SharedRowHandler {
+  node: t.Identifier
+  index: t.Identifier
+  usesIndex: boolean
+  item?: t.Identifier
+  original: t.Node
+  block: t.BlockStatement
+  prefix: Statement[]
+  statements: Statement[]
+}
+
+function onlyReadsKey(body: t.Node, item: string, key: string): boolean {
+  let safe = true
+  t.traverse(body, (node, parents) => {
+    if (!safe || !t.isIdentifier(node, { name: item })) return
+    const access = parents.at(-1)?.node
+    const parent = parents.at(-2)?.node
+    if (
+      !t.isMemberExpression(access) ||
+      access.object !== node ||
+      access.computed ||
+      !t.isIdentifier(access.property, { name: key })
+    ) {
+      safe = false
+      return
+    }
+    if (
+      (t.isAssignmentExpression(parent) && parent.left === access) ||
+      t.isUpdateExpression(parent) ||
+      t.isUnaryExpression(parent, { operator: 'delete' }) ||
+      (t.isCallExpression(parent) && parent.callee === access) ||
+      t.isObjectProperty(parent) ||
+      t.isArrayPattern(parent) ||
+      t.isForXStatement(parent)
+    )
+      safe = false
+  })
+  return safe
+}
+
+function rowItem(node: t.Identifier) {
+  return t.memberExpression(t.cloneNode(node), t.identifier('GEA_DOM_ITEM'), true)
+}
+
+function declare(id: t.Identifier, value: t.Expression): Statement {
+  return t.variableDeclaration('const', [t.variableDeclarator(t.cloneNode(id), value)])
+}
+
+// Resolve an index in the current array. A second event in the same turn can
+// see a splice before the DOM batch has been delivered. Ignore a stale target
+// rather than passing -1 to a method that might splice the last row.
+export function bindListView(handlers: SharedRowHandler[], view: t.Identifier, key: t.Identifier, list: t.Expression) {
+  let needsItem = false
+  for (const { node, index, usesIndex, item, original, block, prefix, statements } of handlers) {
+    const reactive = item && !onlyReadsKey(original, item.name, key.name)
+    if (!reactive && !usesIndex) continue
+    const offset = t.callExpression(t.memberExpression(t.cloneNode(view), t.identifier('index')), [rowItem(node)])
+    const bindings = [
+      declare(index, offset),
+      t.ifStatement(t.binaryExpression('<', t.cloneNode(index), t.numericLiteral(0)), t.returnStatement()),
+    ]
+    if (item) {
+      // Let the store wrap the single row lazily when the reference escapes
+      // or is written. Passing a key to another method needs no proxy.
+      if (reactive) needsItem = true
+      const value = reactive
+        ? t.callExpression(t.memberExpression(t.cloneNode(view), t.identifier('item')), [t.cloneNode(index)])
+        : rowItem(node)
+      bindings.push(declare(item, value))
+    }
+    block.body = [...prefix, ...bindings, ...statements]
+  }
+  if (!needsItem) return t.objectExpression([])
+  const i = t.identifier(
+    t.isMemberExpression(list) && t.isIdentifier(list.object, { name: 'index' }) ? '_index' : 'index',
+  )
+  return t.objectExpression([
+    t.objectProperty(
+      t.identifier('item'),
+      t.arrowFunctionExpression([i], t.memberExpression(t.cloneNode(list), t.cloneNode(i), true)),
+    ),
+  ])
+}
+
 let __sharedHandlerCounter = 0
 
 export function extractSharedHandlersFromBlock(
@@ -20,6 +106,7 @@ export function extractSharedHandlersFromBlock(
   idxParam: any,
   outerStmts: Statement[],
   ctx: EmitContext,
+  handlers?: SharedRowHandler[],
 ): Map<string, string> {
   ctx.importsNeeded.add('GEA_DOM_ITEM')
   const idxName = t.isIdentifier(idxParam) ? idxParam.name : null
@@ -29,63 +116,63 @@ export function extractSharedHandlersFromBlock(
       if (!t.isIdentifier(d.id) || !d.init) continue
       if (!/^h\d+$/.test(d.id.name)) continue
       if (!t.isArrowFunctionExpression(d.init) && !t.isFunctionExpression(d.init)) continue
-      const handlerFn = d.init as any
-      const usesItem = referencesIdentifier(handlerFn.body, itemName)
-      const usesIndex = !!idxName && referencesIdentifier(handlerFn.body, idxName)
+      const handlerFn = d.init
+      const [param] = handlerFn.params
+      if (handlerFn.params.length > 1 || (param && !t.isIdentifier(param))) continue
+      const eventName = t.isIdentifier(param) ? param.name : ''
+      const usesItem = eventName !== itemName && referencesIdentifier(handlerFn.body, itemName)
+      const usesIndex = !!idxName && eventName !== idxName && referencesIdentifier(handlerFn.body, idxName)
       if (!usesItem && !usesIndex) continue
-      const origParams = handlerFn.params ?? []
-      if (origParams.length > 1) continue
-
       const sharedId = t.identifier('__hm_' + __sharedHandlerCounter++)
-      const eParam = t.identifier('e')
-      const nId = t.identifier('n')
-      const symRead = t.memberExpression(nId, t.identifier('GEA_DOM_ITEM'), true)
-      const walkTest = t.logicalExpression('&&', nId, t.binaryExpression('===', symRead, t.identifier('undefined')))
-      const bodyStmts: Statement[] = [
-        t.variableDeclaration('let', [t.variableDeclarator(nId, t.memberExpression(eParam, t.identifier('target')))]),
-        t.whileStatement(
-          walkTest,
-          t.expressionStatement(t.assignmentExpression('=', nId, t.memberExpression(nId, t.identifier('parentNode')))),
-        ),
-        t.ifStatement(t.unaryExpression('!', nId), t.returnStatement()),
-      ]
-      if (usesItem) {
-        bodyStmts.push(
-          t.variableDeclaration('const', [
-            t.variableDeclarator(t.identifier(itemName), t.memberExpression(nId, t.identifier('GEA_DOM_ITEM'), true)),
-          ]),
-        )
+      // The event may have any user-chosen name. Avoid introducing a
+      // binding that shadows a free variable or a local in the handler.
+      const taken = new Set([itemName, idxName])
+      t.traverseFast(handlerFn, (node) => {
+        if (t.isIdentifier(node)) taken.add(node.name)
+      })
+      const fresh = (name: string) => {
+        while (taken.has(name)) name = '_' + name
+        return t.identifier(name)
       }
-      if (usesIndex && idxName) {
-        bodyStmts.push(
-          t.variableDeclaration('const', [
-            t.variableDeclarator(
-              t.identifier(idxName),
-              t.callExpression(
-                t.memberExpression(
-                  t.memberExpression(
-                    t.memberExpression(t.identifier('Array'), t.identifier('prototype')),
-                    t.identifier('indexOf'),
-                  ),
-                  t.identifier('call'),
-                ),
-                [
-                  t.memberExpression(t.memberExpression(nId, t.identifier('parentNode')), t.identifier('children')),
-                  nId,
-                ],
-              ),
+      const eParam = eventName ? t.identifier(eventName) : fresh('e')
+      const nId = fresh('n')
+      const prefix: Statement[] = []
+      if (ctx.embedded) {
+        // Embedded events have a parent chain but no native composed path.
+        prefix.push(
+          t.variableDeclaration('let', [t.variableDeclarator(nId, t.memberExpression(eParam, t.identifier('target')))]),
+          t.whileStatement(
+            t.logicalExpression('&&', nId, t.binaryExpression('===', rowItem(nId), t.identifier('undefined'))),
+            t.expressionStatement(
+              t.assignmentExpression('=', nId, t.memberExpression(nId, t.identifier('parentNode'))),
             ),
-          ]),
+          ),
+        )
+      } else {
+        ctx.importsNeeded.add('eventRow')
+        prefix.push(declare(nId, t.callExpression(t.identifier('eventRow'), [t.cloneNode(eParam)])))
+      }
+      prefix.push(t.ifStatement(t.unaryExpression('!', t.cloneNode(nId)), t.returnStatement()))
+      const item = usesItem ? t.identifier(itemName) : undefined
+      const index = usesIndex && idxName ? t.identifier(idxName) : fresh('index')
+      const declarations: Statement[] = []
+      if (item) declarations.push(declare(item, rowItem(nId)))
+      if (usesIndex) {
+        const children = t.memberExpression(
+          t.memberExpression(nId, t.identifier('parentNode')),
+          t.identifier('children'),
+        )
+        const arrayPrototype = t.memberExpression(t.identifier('Array'), t.identifier('prototype'))
+        const indexOf = t.memberExpression(arrayPrototype, t.identifier('indexOf'))
+        declarations.push(
+          declare(index, t.callExpression(t.memberExpression(indexOf, t.identifier('call')), [children, nId])),
         )
       }
-      const origBody = handlerFn.body
-      if (t.isBlockStatement(origBody)) {
-        for (const s of origBody.body) bodyStmts.push(s)
-      } else {
-        bodyStmts.push(t.expressionStatement(origBody as any))
-      }
-
-      const sharedArrow = t.arrowFunctionExpression([eParam], t.blockStatement(bodyStmts))
+      const original = handlerFn.body
+      const statements = t.isBlockStatement(original) ? original.body : [t.expressionStatement(original)]
+      const body = t.blockStatement([...prefix, ...declarations, ...statements])
+      handlers?.push({ node: nId, index, usesIndex, item, original, block: body, prefix, statements })
+      const sharedArrow = t.arrowFunctionExpression([eParam], body, handlerFn.async)
       outerStmts.push(t.variableDeclaration('const', [t.variableDeclarator(sharedId, sharedArrow)]))
       ;(d as any).__sharedHandlerId = sharedId.name
       d.init = t.cloneNode(sharedId)

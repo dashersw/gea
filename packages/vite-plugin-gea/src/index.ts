@@ -285,7 +285,12 @@ export function geaPlugin(options: GeaPluginOptions = {}): Plugin {
           changed = true
         }
 
-        const storeResult = transformCompiledStoreModule(transformedCode, cleanId, resolveImportPath)
+        const storeResult = transformCompiledStoreModule(
+          transformedCode,
+          cleanId,
+          resolveImportPath,
+          !!irOptions?.enabled,
+        )
         for (const storeIr of storeResult?.irs ?? (storeResult?.ir ? [storeResult.ir] : [])) {
           recordStoreIr(cleanId, storeIr)
         }

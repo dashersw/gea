@@ -1,3 +1,4 @@
+import type { SharedRowHandler } from './keyed-list-shared-handlers.ts'
 import type { Expression, IfStatement, Statement } from '@babel/types'
 
 import { t } from '../../utils/babel-interop.ts'
@@ -17,6 +18,7 @@ import {
 } from './relational-class.ts'
 
 export interface KeyedListCreateItemOptions {
+  handlers?: SharedRowHandler[]
   cbBody: any
   itemParam: any
   idxParam: any
@@ -74,7 +76,7 @@ export function buildKeyedListCreateItem(options: KeyedListCreateItemOptions): K
       patchRowExpr = result.patch
       writes = result.writes
       if (patchRowExpr) ctx.importsNeeded.add('GEA_DIRTY_PROPS')
-      const sharedHandlerMap = extractSharedHandlersFromBlock(block, itemName, idxParam, stmts, ctx)
+      const sharedHandlerMap = extractSharedHandlersFromBlock(block, itemName, idxParam, stmts, ctx, options.handlers)
       rewriteRowEventHandlers(ctx, sharedHandlerMap)
     }
 
@@ -94,7 +96,15 @@ export function buildKeyedListCreateItem(options: KeyedListCreateItemOptions): K
     )
   }
 
-  return { createItem, writes, patchRowExpr, relMatches, rowEventTypes, rowFastEventTypes, prevRowHandlers }
+  return {
+    createItem,
+    writes,
+    patchRowExpr,
+    relMatches,
+    rowEventTypes,
+    rowFastEventTypes,
+    prevRowHandlers,
+  }
 }
 
 function detectRelationalClasses(cbBody: any, itemParam: any, ctx: EmitContext): RelationalClassMatch[] {

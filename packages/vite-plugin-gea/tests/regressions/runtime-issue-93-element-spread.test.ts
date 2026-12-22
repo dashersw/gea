@@ -23,7 +23,7 @@ import {
   SPREAD_ANIMATION_ATTRIBUTES,
   SPREAD_ANIMATION_ELEMENTS,
   SPREAD_BOOL_ATTRS,
-  SPREAD_EVENT_NAMES,
+  spreadEventNames,
   spreadKeyName,
 } from '../../../gea/src/runtime/reactive-spread'
 
@@ -690,7 +690,7 @@ describe('element spread attributes (#93)', { concurrency: false }, () => {
 
 describe('element spread names match the compiler (#93)', () => {
   it('uses the same event, boolean attribute and animation lists', () => {
-    assert.deepEqual([...SPREAD_EVENT_NAMES].sort(), [...EVENT_NAMES].sort())
+    assert.deepEqual([...spreadEventNames()].sort(), [...EVENT_NAMES].sort())
     assert.deepEqual([...SPREAD_BOOL_ATTRS].sort(), [...BOOL_ATTRS].sort())
     assert.deepEqual([...SPREAD_ANIMATION_ELEMENTS].sort(), [...COMPILER_ANIMATION_ELEMENTS].sort())
     assert.deepEqual([...SPREAD_ANIMATION_ATTRIBUTES].sort(), [...COMPILER_ANIMATION_ATTRIBUTES].sort())

@@ -19,6 +19,7 @@ import { GEA_STATIC_TEMPLATE } from '../../../gea/src/runtime/compiled-static-sy
 import { GEA_CREATE_TEMPLATE } from '../../../gea/src/runtime/symbols.ts'
 import { scheduleAfterRenderAsync } from '../../../gea/src/runtime/after-render-async.ts'
 import { reactiveText, reactiveTextValue } from '../../../gea/src/runtime/reactive-text.ts'
+import { parseTemplateRoot } from '../../../gea/src/runtime/template-root.ts'
 import { Store } from '../../../gea/src/store.ts'
 
 const geaCore = {
@@ -34,6 +35,7 @@ const geaCore = {
   scheduleAfterRenderAsync,
   reactiveText,
   reactiveTextValue,
+  parseTemplateRoot,
   Store,
 }
 
@@ -120,6 +122,7 @@ export default class Counter extends Component {
       GEA_CREATE_TEMPLATE: (geaCore as any).GEA_CREATE_TEMPLATE,
       reactiveText: (geaCore as any).reactiveText,
       reactiveTextValue: (geaCore as any).reactiveTextValue,
+      parseTemplateRoot: geaCore.parseTemplateRoot,
     })
     assert.ok(Counter)
     const c = new Counter()

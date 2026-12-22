@@ -1,3 +1,5 @@
+export { countStoreRows, filterStoreRows, findStoreRow } from './runtime/find-store-row'
+export { parseTemplateRoot } from './runtime/template-root'
 export { writeProp, writeProps, propWriter, localWriter } from './runtime/component-props'
 export { createDisposer, NOOP_DISPOSER } from './runtime/disposer'
 export { scheduleAfterRenderAsync } from './runtime/after-render-async'
@@ -10,6 +12,7 @@ export { CompiledLeanReactiveComponent } from './runtime/compiled-lean-reactive-
 // live; no physical checkout path is part of that authority.
 export {
   CompiledLeanStore,
+  assignLeanRows,
   createLeanProxy,
   leanObserve,
   leanObserveDirect,
@@ -55,3 +58,4 @@ export { GEA_STATIC_TEMPLATE } from './runtime/compiled-static-symbols'
 export { GEA_OBSERVE_DIRECT, GEA_SET_PROPS } from './runtime/internal-symbols'
 export { GEA_PROXY_RAW } from './runtime/symbols'
 export { GEA_DIRTY, GEA_DIRTY_PROPS } from './runtime/dirty-symbols'
+export { scheduleEventFlush, ensureDelegate, eventRow } from './runtime/delegate-dispatch'

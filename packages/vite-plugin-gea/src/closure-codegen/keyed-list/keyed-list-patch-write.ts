@@ -130,7 +130,8 @@ function withDirtyPropGuard(stmt: Statement, itemPath: string[]): IfStatement {
   const dirtyProps = t.memberExpression(t.identifier('item'), t.identifier('GEA_DIRTY_PROPS'), true)
   const shouldPatch = t.logicalExpression(
     '||',
-    t.unaryExpression('!', t.cloneNode(dirtyProps)),
+    // A cleared set carries no field restriction after a row replacement.
+    t.unaryExpression('!', t.optionalMemberExpression(t.cloneNode(dirtyProps), t.identifier('size'), false, true)),
     t.callExpression(t.memberExpression(t.cloneNode(dirtyProps), t.identifier('has')), [t.stringLiteral(itemPath[0])]),
   )
   return t.ifStatement(shouldPatch, t.isBlockStatement(stmt) ? stmt : t.blockStatement([stmt]))

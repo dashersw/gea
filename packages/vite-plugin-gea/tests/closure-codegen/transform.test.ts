@@ -58,7 +58,8 @@ export default class App extends Component {
 }`
     const { code, changed } = transformFile(src)
     assert.equal(changed, true)
-    assert.match(code, /delegateClick\(root, \[\[evt\d+, h\d+, false\]\]\)/)
+    assert.match(code, /ensureClickDelegate\(root\)/)
+    assert.match(code, /evt\d+\.__gc = h\d+/)
     assert.match(code, /class App extends CompiledStaticElementComponent/)
     assert.doesNotMatch(code, /CompiledStaticComponent/)
   })
@@ -170,7 +171,8 @@ export class App extends Component {
 }`
     const { code } = transformFile(src)
     // Click handlers that do not read currentTarget use the smallest delegated path.
-    assert.match(code, /delegateClick\(root, \[\[evt\d+, h\d+, false\]\]\)/)
+    assert.match(code, /ensureClickDelegate\(root\)/)
+    assert.match(code, /evt\d+\.__gc = h\d+/)
   })
 
   it('inlines local static function components as direct DOM factories', () => {

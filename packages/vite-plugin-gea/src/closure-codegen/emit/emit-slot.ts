@@ -9,6 +9,7 @@ import { substituteBindings } from './emit-substitution.ts'
 import { emitKeyedListSlot } from '../keyed-list/emit-keyed-list.ts'
 import { emitMountSlot } from './emit-mount.ts'
 import { expressionToPathOrGetter } from './emit-reactive-source.ts'
+import { emitEventInstall } from './emit-event-install.ts'
 import { eventHandlerNeedsCurrentTarget } from './emit-event-current-target.ts'
 import { normalizeEventAttrName, type Slot } from '../generator.ts'
 import { classifyAttrKind } from '../generator/generator-attrs.ts'
@@ -532,40 +533,8 @@ function emitDirectFnSlot(slot: Slot, stmts: Statement[], ctx: EmitContext): voi
 function emitDirectFnEventInstalls(slot: Slot, root: Expression, stmts: Statement[], ctx: EmitContext): void {
   const events = ctx.directFnEventTypes?.get(slot.payload.tag)
   if (!events) return
-  for (const eventType of events.eventTypes) emitEmptyEventInstall(root, eventType, false, stmts, ctx)
-  for (const eventType of events.fastEventTypes) emitEmptyEventInstall(root, eventType, true, stmts, ctx)
-}
-
-function emitEmptyEventInstall(
-  root: Expression,
-  eventType: string,
-  fast: boolean,
-  stmts: Statement[],
-  ctx: EmitContext,
-): void {
-  const helperName = fast && eventType === 'click' ? 'delegateClick' : 'delegateEvent'
-  if (helperName === 'delegateClick') {
-    if (ctx._documentClickDelegateInstalled || pendingEventsWillInstallDelegateClick(ctx)) return
-    ctx._documentClickDelegateInstalled = true
-    ctx.importsNeeded.add('ensureClickDelegate')
-    stmts.push(t.expressionStatement(t.callExpression(t.identifier('ensureClickDelegate'), [t.cloneNode(root)])))
-    return
-  }
-  ctx.importsNeeded.add(helperName)
-  const args = [t.cloneNode(root), t.stringLiteral(eventType), t.arrayExpression([]), t.identifier(ctx.names.disposer)]
-  stmts.push(t.expressionStatement(t.callExpression(t.identifier(helperName), args)))
-}
-
-function pendingEventsWillInstallDelegateClick(ctx: EmitContext): boolean {
-  const events = ctx._pendingEvents
-  if (!events || events.length === 0) return false
-  let hasClick = false
-  for (const event of events) {
-    if (event.eventType !== 'click') continue
-    hasClick = true
-    if (event.needsCurrentTarget) return false
-  }
-  return hasClick
+  for (const eventType of events.eventTypes) emitEventInstall(root, eventType, false, stmts, ctx)
+  for (const eventType of events.fastEventTypes) emitEventInstall(root, eventType, true, stmts, ctx)
 }
 
 function buildDirectPropsArgs(attrs: any[], propNames: string[], ctx: EmitContext): Expression[] {

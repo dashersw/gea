@@ -76,7 +76,9 @@ describe('generator: walk JSX to template', () => {
   })
 
   it('fragment skips {/* comment */} children when computing walks (#92)', () => {
-    const ast = parseTs(`const _ = <>{/* a */}<button class={this.cls}>{this.label}</button>{/* b */}<i>{this.x}</i></>`)
+    const ast = parseTs(
+      `const _ = <>{/* a */}<button class={this.cls}>{this.label}</button>{/* b */}<i>{this.x}</i></>`,
+    )
     const expr = (ast.program.body[0] as any).declarations[0].init
     const spec = walkJsxToTemplate(expr)
     assert.equal(spec.html, '<button>0</button><i>0')
@@ -397,18 +399,20 @@ describe('generator: recursive lowering via EmitContext', () => {
     const method = buildCreateTemplateMethod(expr, ctx)
     // Parent template keeps the template/cache path; tiny nested branches use
     // direct createElement factories.
-    assert.equal(ctx.templateDecls.length, 4)
+    assert.equal(ctx.templateDecls.length, 3)
     const declsCode = ctx.templateDecls.map((d) => generate(d).code).join('\n')
     assert.match(declsCode, /_tpl0/)
     assert.match(declsCode, /_tpl1/)
     assert.match(declsCode, /_tpl2/)
-    assert.match(declsCode, /let _tpl0_root = null/)
-    assert.match(declsCode, /function _tpl0_create\(\)/)
+    assert.match(declsCode, /let _tpl0_root;/)
+    assert.doesNotMatch(declsCode, /function _tpl0_create\(\)/)
     assert.match(declsCode, /document\.createElement\("span"\)/)
     assert.match(declsCode, /e\.textContent = "yes"/)
     assert.match(declsCode, /document\.createElement\("em"\)/)
     assert.match(declsCode, /e\.textContent = "no"/)
     const methodCode = generate(method).code
+    assert.match(methodCode, /_tpl0_root \|\| \(_tpl0_root = parseTemplateRoot\("/)
+    assert.match(methodCode, /\.cloneNode\(true\)/)
     // Tiny branch functions create their element directly.
     assert.match(methodCode, /d => \{[\s\S]*const root = _tpl1_create\(\)[\s\S]*return root;?\s*\}/)
     assert.match(methodCode, /d => \{[\s\S]*const root = _tpl2_create\(\)[\s\S]*return root;?\s*\}/)

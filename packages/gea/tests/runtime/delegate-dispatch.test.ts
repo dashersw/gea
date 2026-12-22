@@ -8,6 +8,8 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { createDisposer } from '../../src/runtime/disposer'
+import { eventRow } from '../../src/runtime/delegate-dispatch'
+import { GEA_DOM_ITEM } from '../../src/runtime/keyed-list-symbols'
 import { delegateClick } from '../../src/runtime/delegate-click'
 import { delegateEvent } from '../../src/runtime/delegate-event'
 import { delegateEventFast } from '../../src/runtime/delegate-event-fast'
@@ -25,6 +27,93 @@ function tree(): { root: HTMLElement; outer: HTMLElement; inner: HTMLElement } {
 function click(el: Element): void {
   el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
 }
+
+it('upgrades a click-only document without another listener, including during propagation', () => {
+  const { root, outer, inner } = tree()
+  const original = document.addEventListener
+  const log: string[] = []
+  let listeners = 0
+  try {
+    document.addEventListener = function (...args: Parameters<Document['addEventListener']>) {
+      if (args[0] === 'click') listeners++
+      return original.call(this, ...args)
+    }
+    delegateClick(root, [
+      [
+        inner,
+        () => {
+          log.push('child')
+          delegateEvent(
+            root,
+            'click',
+            [
+              [
+                outer,
+                (e) => {
+                  assert.equal(e.currentTarget, outer)
+                  log.push('parent')
+                },
+              ],
+            ],
+            createDisposer(),
+          )
+        },
+      ],
+    ])
+    click(inner)
+    delegateClick(root, [[root, () => log.push('root')]])
+    click(inner)
+    assert.equal(listeners, 1)
+    assert.deepEqual(log, ['child', 'parent', 'child', 'parent', 'root'])
+  } finally {
+    document.addEventListener = original
+    root.remove()
+  }
+})
+
+it('restores the outer event path after a nested click detaches the row', () => {
+  const { root, outer, inner } = tree()
+  const second = document.createElement('button')
+  root.appendChild(second)
+  const log: (Node | null)[] = []
+  try {
+    Object.assign(outer, { [GEA_DOM_ITEM]: { key: 'main' } })
+    Object.assign(second, { [GEA_DOM_ITEM]: { key: 'nested' } })
+    delegateClick(root, [
+      [
+        inner,
+        (e) => {
+          inner.remove()
+          click(second)
+          log.push(eventRow(e))
+        },
+      ],
+      [second, (e) => log.push(eventRow(e))],
+    ])
+    click(inner)
+    assert.deepEqual(log, [second, outer])
+  } finally {
+    root.remove()
+  }
+})
+
+it('stays on the retargeted path when a click leaves a shadow root', () => {
+  const { root, outer } = tree()
+  const shadow = outer.attachShadow({ mode: 'open' })
+  const control = document.createElement('button')
+  shadow.appendChild(control)
+  const log: string[] = []
+  try {
+    delegateClick(root, [
+      [control, () => log.push('internal')],
+      [outer, () => log.push('host')],
+    ])
+    control.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }))
+    assert.deepEqual(log, ['host'])
+  } finally {
+    root.remove()
+  }
+})
 
 describe('delegate dispatch – bubbling across helpers', () => {
   it('runs every click handler innermost first, whichever helper stashed it', () => {
@@ -217,5 +306,87 @@ describe('delegate dispatch – non-bubbling types', () => {
         root.remove()
       }
     })
+  }
+})
+
+it('coalesces nested delegated work until the outer trusted handler exits', async () => {
+  const { ensureDelegate, scheduleEventFlush } = await import('../../src/runtime/delegate-dispatch')
+  const { root, outer, inner } = tree()
+  const order: string[] = []
+  let dispatch!: (e: Partial<Event>) => void
+  const type = 'test-batch'
+  const original = document.addEventListener
+  try {
+    document.addEventListener = ((name: string, handler: typeof dispatch) => {
+      assert.equal(name, type)
+      dispatch = handler
+    }) as typeof original
+    ensureDelegate(root, type)
+    Object.assign(inner, {
+      ['__on_' + type]: () => {
+        scheduleEventFlush(() => order.push('first'))
+        dispatch({ target: outer, isTrusted: false })
+        order.push('inner')
+      },
+    })
+    Object.assign(outer, {
+      ['__on_' + type]: () => {
+        scheduleEventFlush(() => order.push('other'))
+      },
+    })
+    dispatch({ target: inner, isTrusted: true, cancelBubble: true })
+    assert.deepEqual(order, ['inner', 'first', 'other'])
+    order.length = 0
+    dispatch({ target: outer, isTrusted: false })
+    assert.deepEqual(order, [])
+    await Promise.resolve()
+    assert.deepEqual(order, ['other'])
+  } finally {
+    document.addEventListener = original
+    root.remove()
+  }
+})
+
+it('resolves a nested list item from the element that owns each bubbling handler', () => {
+  const { root, outer, inner } = tree()
+  const button = document.createElement('button')
+  inner.appendChild(button)
+  try {
+    Object.assign(outer, { [GEA_DOM_ITEM]: { key: 'parent' } })
+    Object.assign(inner, { [GEA_DOM_ITEM]: { key: 'child' } })
+    const log: (Node | null)[] = []
+    delegateClick(root, [
+      [button, (e) => log.push(eventRow(e))],
+      [outer, (e) => log.push(eventRow(e))],
+    ])
+    click(button)
+    assert.equal(log[0], inner)
+    assert.equal(log[1] === outer, true, 'the outer handler needs its own row')
+  } finally {
+    root.remove()
+  }
+})
+
+it('resolves a focus event independently of a bubbling click on the same target', () => {
+  const { root, outer, inner } = tree()
+  const log: (Node | null)[] = []
+  try {
+    Object.assign(outer, { [GEA_DOM_ITEM]: { key: 'parent' } })
+    Object.assign(inner, { [GEA_DOM_ITEM]: { key: 'child' } })
+    delegateEvent(root, 'focus', [[inner, (e) => log.push(eventRow(e))]], createDisposer())
+    delegateClick(root, [
+      [
+        outer,
+        (e) => {
+          inner.dispatchEvent(new Event('focus', { bubbles: false }))
+          log.push(eventRow(e))
+        },
+      ],
+    ])
+    click(inner)
+    assert.equal(log[0] === inner, true, 'focus belongs to the target')
+    assert.equal(log[1] === outer, true, 'the click still belongs to the outer row')
+  } finally {
+    root.remove()
   }
 })
