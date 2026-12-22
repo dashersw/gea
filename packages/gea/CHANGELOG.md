@@ -1,5 +1,11 @@
 # @geajs/core
 
+## 1.5.4
+
+### Patch Changes
+
+- Batch internal list updates at the end of delegated user events. Keep programmatic clicks and public observers asynchronous. Reuse the event path for row handlers. Skip redundant checks when reading nested store values and avoid wrapping unrelated rows during compiled list operations. Upgrade `@geajs/core` and `@geajs/vite-plugin` together to 1.5.4.
+
 ## 1.5.3
 
 ### Patch Changes

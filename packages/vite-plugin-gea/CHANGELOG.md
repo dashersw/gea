@@ -1,5 +1,11 @@
 # @geajs/vite-plugin
 
+## 1.5.4
+
+### Patch Changes
+
+- Compile eligible list actions into direct row edits. Patch affected keyed elements and keep full change records available to observers. Track displayed positions after reordering, refresh same-key replacements, and keep row references reactive in handlers. Optimize scalar searches, counts and simple writes in class stores. Share HTML template parsing across modules. Upgrade `@geajs/core` and `@geajs/vite-plugin` together to 1.5.4.
+
 ## 1.5.3
 
 ### Patch Changes

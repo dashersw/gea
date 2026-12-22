@@ -44761,7 +44761,10 @@ function parseTinyTextElementHtml(html) {
   if (!match) return null;
   return { tag: match[1], text: match[2] };
 }
-function emitTemplateDecl(html, tplName) {
+function canShareTemplateParser(html) {
+  return !parseTinyTextElementHtml(html) && !isSvgTemplateHtml(html);
+}
+function emitTemplateDecl(html, tplName, shared = false) {
   const tiny = parseTinyTextElementHtml(html);
   if (tiny) {
     const el = libExports.identifier("e");
@@ -44784,6 +44787,10 @@ function emitTemplateDecl(html, tplName) {
   }
   const rootName = tplName + "_root";
   const createName = tplName + "_create";
+  const cache = libExports.variableDeclaration("let", [
+    libExports.variableDeclarator(libExports.identifier(rootName), shared ? null : libExports.nullLiteral())
+  ]);
+  if (shared) return [cache];
   const tl = libExports.identifier("t");
   const statements = [
     libExports.variableDeclaration("const", [
@@ -44832,19 +44839,13 @@ function emitTemplateDecl(html, tplName) {
   statements.push(
     libExports.returnStatement(libExports.memberExpression(libExports.memberExpression(tl, libExports.identifier("content")), libExports.identifier("firstChild")))
   );
-  return [
-    libExports.variableDeclaration("let", [libExports.variableDeclarator(libExports.identifier(rootName), libExports.nullLiteral())]),
-    libExports.functionDeclaration(libExports.identifier(createName), [], libExports.blockStatement(statements))
-  ];
+  return [cache, libExports.functionDeclaration(libExports.identifier(createName), [], libExports.blockStatement(statements))];
 }
-function emitTemplateCloneExpression(tplName, html) {
+function emitTemplateCloneExpression(tplName, html, shared = false) {
   if (html && parseTinyTextElementHtml(html)) return libExports.callExpression(libExports.identifier(tplName + "_create"), []);
+  const create = shared && html ? libExports.callExpression(libExports.identifier("parseTemplateRoot"), [libExports.stringLiteral(html)]) : libExports.callExpression(libExports.identifier(tplName + "_create"), []);
   const rootId = libExports.identifier(tplName + "_root");
-  const lazyRoot = libExports.logicalExpression(
-    "||",
-    rootId,
-    libExports.assignmentExpression("=", libExports.cloneNode(rootId), libExports.callExpression(libExports.identifier(tplName + "_create"), []))
-  );
+  const lazyRoot = libExports.logicalExpression("||", rootId, libExports.assignmentExpression("=", libExports.cloneNode(rootId), create));
   return libExports.callExpression(libExports.memberExpression(lazyRoot, libExports.identifier("cloneNode")), [libExports.booleanLiteral(true)]);
 }
 
@@ -44860,6 +44861,32 @@ function emitWalkExpr(root, walk, walkKinds) {
     }
     return out;
   }
+}
+
+function emitEventInstall(root, eventType, fast, stmts, ctx) {
+  if (fast && eventType === "click") {
+    if (ctx._documentClickDelegateInstalled || pendingEventsWillInstallDelegateClick(ctx)) return;
+    ctx._documentClickDelegateInstalled = true;
+    ctx.importsNeeded.add("ensureClickDelegate");
+    stmts.push(libExports.expressionStatement(libExports.callExpression(libExports.identifier("ensureClickDelegate"), [libExports.cloneNode(root)])));
+    return;
+  }
+  const helper = !ctx.embedded ? "ensureDelegate" : fast ? "delegateEventFast" : "delegateEvent";
+  const args = [libExports.cloneNode(root), libExports.stringLiteral(eventType)];
+  if (ctx.embedded) args.push(libExports.arrayExpression([]), libExports.identifier(ctx.names.disposer));
+  ctx.importsNeeded.add(helper);
+  stmts.push(libExports.expressionStatement(libExports.callExpression(libExports.identifier(helper), args)));
+}
+function pendingEventsWillInstallDelegateClick(ctx) {
+  const events = ctx._pendingEvents;
+  if (!events || events.length === 0) return false;
+  let hasClick = false;
+  for (const event of events) {
+    if (event.eventType !== "click") continue;
+    hasClick = true;
+    if (event.needsCurrentTarget) return false;
+  }
+  return hasClick;
 }
 
 function cloneExpr(expr) {
@@ -45084,28 +45111,24 @@ function injectRelationalClassIntoCreateItem(block, matches, itemParam) {
 }
 function emitRelationalClassSetup(m, stmts, ctx, options = {}) {
   const helperName = m.storePath.length === 1 ? "relationalClassProp" : "relationalClass";
-  ctx.importsNeeded.add(helperName);
+  const direct = options.inlineDirectProp && m.useByKey && helperName === "relationalClassProp";
+  if (!direct) ctx.importsNeeded.add(helperName);
   const pathOrPropArg = helperName === "relationalClassProp" ? libExports.stringLiteral(m.storePath[0]) : libExports.arrayExpression(m.storePath.map((p) => libExports.stringLiteral(p)));
   if (m.useByKey) {
     const byKeyId = libExports.identifier("__byKey_" + m.id);
     stmts.push(libExports.variableDeclaration("let", [libExports.variableDeclarator(byKeyId, libExports.nullLiteral())]));
-    if (options.inlineDirectProp && helperName === "relationalClassProp") {
-      ctx.importsNeeded.delete(helperName);
+    if (direct) {
       emitDirectByKeyRelationalClassProp(m, byKeyId, stmts, ctx);
       return;
     }
     const kArg = libExports.identifier("k");
+    const get = libExports.callExpression(libExports.memberExpression(libExports.cloneNode(byKeyId), libExports.identifier("get")), [kArg]);
     const lookupArrow = libExports.arrowFunctionExpression(
       [kArg],
       libExports.logicalExpression(
         "&&",
         libExports.cloneNode(byKeyId),
-        libExports.optionalMemberExpression(
-          libExports.callExpression(libExports.memberExpression(libExports.cloneNode(byKeyId), libExports.identifier("get")), [kArg]),
-          libExports.identifier("element"),
-          false,
-          true
-        )
+        options.inlineDirectProp ? get : libExports.optionalMemberExpression(get, libExports.identifier("element"), false, true)
       )
     );
     stmts.push(
@@ -45170,10 +45193,7 @@ function emitDirectByKeyRelationalClassProp(m, byKeyId, stmts, ctx) {
               libExports.expressionStatement(
                 libExports.assignmentExpression(
                   "=",
-                  libExports.memberExpression(
-                    libExports.memberExpression(libExports.cloneNode(prevEntryId), libExports.identifier("element")),
-                    libExports.identifier("className")
-                  ),
+                  libExports.memberExpression(libExports.cloneNode(prevEntryId), libExports.identifier("className")),
                   libExports.stringLiteral("")
                 )
               )
@@ -45195,10 +45215,7 @@ function emitDirectByKeyRelationalClassProp(m, byKeyId, stmts, ctx) {
               libExports.expressionStatement(
                 libExports.assignmentExpression(
                   "=",
-                  libExports.memberExpression(
-                    libExports.memberExpression(libExports.cloneNode(nextEntryId), libExports.identifier("element")),
-                    libExports.identifier("className")
-                  ),
+                  libExports.memberExpression(libExports.cloneNode(nextEntryId), libExports.identifier("className")),
                   libExports.stringLiteral(m.cls)
                 )
               )
@@ -45209,9 +45226,18 @@ function emitDirectByKeyRelationalClassProp(m, byKeyId, stmts, ctx) {
       )
     ]),
     libExports.expressionStatement(
-      libExports.callExpression(libExports.memberExpression(libExports.cloneNode(m.storeRoot), libExports.identifier("GEA_OBSERVE_DIRECT"), true), [
-        libExports.stringLiteral(m.storePath[0]),
-        libExports.cloneNode(updateId)
+      libExports.callExpression(libExports.memberExpression(libExports.identifier(ctx.names.disposer), libExports.identifier("add")), [
+        libExports.callExpression(
+          libExports.memberExpression(
+            libExports.logicalExpression(
+              "||",
+              libExports.memberExpression(libExports.cloneNode(m.storeRoot), libExports.identifier("GEA_OBSERVE_DIRECT"), true),
+              libExports.memberExpression(libExports.cloneNode(m.storeRoot), libExports.identifier("observe"))
+            ),
+            libExports.identifier("call")
+          ),
+          [libExports.cloneNode(m.storeRoot), libExports.stringLiteral(m.storePath[0]), libExports.cloneNode(updateId)]
+        )
       ])
     )
   );
@@ -45348,6 +45374,27 @@ function useObservableItem(createItem, importsNeeded) {
   createItem.body = substituteBindings(createItem.body, bindings);
   createItem.params[0] = observable;
   importsNeeded.add("readItem");
+}
+function bindRenderedIndex(createItem, importsNeeded) {
+  if (!libExports.isArrowFunctionExpression(createItem) || !libExports.isIdentifier(createItem.params[1])) return false;
+  const name = createItem.params[1].name;
+  let used = false;
+  traverse$1(libExports.file(libExports.program([libExports.expressionStatement(createItem)])), {
+    ArrowFunctionExpression(path) {
+      if (path.node !== createItem) return;
+      const binding = path.scope.getBinding(name);
+      if (binding?.constant && binding.referenced) {
+        for (const reference of binding.referencePaths) {
+          reference.replaceWith(libExports.callExpression(libExports.identifier("readItem"), [libExports.identifier(name)]));
+        }
+        importsNeeded.add("createItemObservable");
+        importsNeeded.add("readItem");
+        used = true;
+      }
+      path.stop();
+    }
+  });
+  return used;
 }
 
 function buildMapBranchFn(mapExpr, ctx) {
@@ -45936,6 +45983,224 @@ function addRelationalClassCallbacks(cfgProps, relMatches, itemParam) {
   }
 }
 
+function isLowercaseJsxTagRoot(el) {
+  if (!libExports.isJSXElement(el)) return false;
+  const name = el.openingElement?.name;
+  if (!name || name.type !== "JSXIdentifier") return false;
+  const first = name.name.charAt(0);
+  return first >= "a" && first <= "z";
+}
+function onlyReadsKey(body, item, key) {
+  let safe = true;
+  libExports.traverse(body, (node, parents) => {
+    if (!safe || !libExports.isIdentifier(node, { name: item })) return;
+    const access = parents.at(-1)?.node;
+    const parent = parents.at(-2)?.node;
+    if (!libExports.isMemberExpression(access) || access.object !== node || access.computed || !libExports.isIdentifier(access.property, { name: key })) {
+      safe = false;
+      return;
+    }
+    if (libExports.isAssignmentExpression(parent) && parent.left === access || libExports.isUpdateExpression(parent) || libExports.isUnaryExpression(parent, { operator: "delete" }) || libExports.isCallExpression(parent) && parent.callee === access || libExports.isObjectProperty(parent) || libExports.isArrayPattern(parent) || libExports.isForXStatement(parent))
+      safe = false;
+  });
+  return safe;
+}
+function rowItem(node) {
+  return libExports.memberExpression(libExports.cloneNode(node), libExports.identifier("GEA_DOM_ITEM"), true);
+}
+function declare(id, value) {
+  return libExports.variableDeclaration("const", [libExports.variableDeclarator(libExports.cloneNode(id), value)]);
+}
+function bindListView(handlers, view, key, list) {
+  let needsItem = false;
+  for (const { node, index, usesIndex, item, original, block, prefix, statements } of handlers) {
+    const reactive = item && !onlyReadsKey(original, item.name, key.name);
+    if (!reactive && !usesIndex) continue;
+    const offset = libExports.callExpression(libExports.memberExpression(libExports.cloneNode(view), libExports.identifier("index")), [rowItem(node)]);
+    const bindings = [
+      declare(index, offset),
+      libExports.ifStatement(libExports.binaryExpression("<", libExports.cloneNode(index), libExports.numericLiteral(0)), libExports.returnStatement())
+    ];
+    if (item) {
+      if (reactive) needsItem = true;
+      const value = reactive ? libExports.callExpression(libExports.memberExpression(libExports.cloneNode(view), libExports.identifier("item")), [libExports.cloneNode(index)]) : rowItem(node);
+      bindings.push(declare(item, value));
+    }
+    block.body = [...prefix, ...bindings, ...statements];
+  }
+  if (!needsItem) return libExports.objectExpression([]);
+  const i = libExports.identifier(
+    libExports.isMemberExpression(list) && libExports.isIdentifier(list.object, { name: "index" }) ? "_index" : "index"
+  );
+  return libExports.objectExpression([
+    libExports.objectProperty(
+      libExports.identifier("item"),
+      libExports.arrowFunctionExpression([i], libExports.memberExpression(libExports.cloneNode(list), libExports.cloneNode(i), true))
+    )
+  ]);
+}
+let __sharedHandlerCounter = 0;
+function extractSharedHandlersFromBlock(block, itemName, idxParam, outerStmts, ctx, handlers) {
+  ctx.importsNeeded.add("GEA_DOM_ITEM");
+  const idxName = libExports.isIdentifier(idxParam) ? idxParam.name : null;
+  for (const stmt of block.body) {
+    if (!libExports.isVariableDeclaration(stmt)) continue;
+    for (const d of stmt.declarations) {
+      if (!libExports.isIdentifier(d.id) || !d.init) continue;
+      if (!/^h\d+$/.test(d.id.name)) continue;
+      if (!libExports.isArrowFunctionExpression(d.init) && !libExports.isFunctionExpression(d.init)) continue;
+      const handlerFn = d.init;
+      const [param] = handlerFn.params;
+      if (handlerFn.params.length > 1 || param && !libExports.isIdentifier(param)) continue;
+      const eventName = libExports.isIdentifier(param) ? param.name : "";
+      const usesItem = eventName !== itemName && referencesIdentifier(handlerFn.body, itemName);
+      const usesIndex = !!idxName && eventName !== idxName && referencesIdentifier(handlerFn.body, idxName);
+      if (!usesItem && !usesIndex) continue;
+      const sharedId = libExports.identifier("__hm_" + __sharedHandlerCounter++);
+      const taken = /* @__PURE__ */ new Set([itemName, idxName]);
+      libExports.traverseFast(handlerFn, (node) => {
+        if (libExports.isIdentifier(node)) taken.add(node.name);
+      });
+      const fresh = (name) => {
+        while (taken.has(name)) name = "_" + name;
+        return libExports.identifier(name);
+      };
+      const eParam = eventName ? libExports.identifier(eventName) : fresh("e");
+      const nId = fresh("n");
+      const prefix = [];
+      if (ctx.embedded) {
+        prefix.push(
+          libExports.variableDeclaration("let", [libExports.variableDeclarator(nId, libExports.memberExpression(eParam, libExports.identifier("target")))]),
+          libExports.whileStatement(
+            libExports.logicalExpression("&&", nId, libExports.binaryExpression("===", rowItem(nId), libExports.identifier("undefined"))),
+            libExports.expressionStatement(
+              libExports.assignmentExpression("=", nId, libExports.memberExpression(nId, libExports.identifier("parentNode")))
+            )
+          )
+        );
+      } else {
+        ctx.importsNeeded.add("eventRow");
+        prefix.push(declare(nId, libExports.callExpression(libExports.identifier("eventRow"), [libExports.cloneNode(eParam)])));
+      }
+      prefix.push(libExports.ifStatement(libExports.unaryExpression("!", libExports.cloneNode(nId)), libExports.returnStatement()));
+      const item = usesItem ? libExports.identifier(itemName) : void 0;
+      const index = usesIndex && idxName ? libExports.identifier(idxName) : fresh("index");
+      const declarations = [];
+      if (item) declarations.push(declare(item, rowItem(nId)));
+      if (usesIndex) {
+        const children = libExports.memberExpression(
+          libExports.memberExpression(nId, libExports.identifier("parentNode")),
+          libExports.identifier("children")
+        );
+        const arrayPrototype = libExports.memberExpression(libExports.identifier("Array"), libExports.identifier("prototype"));
+        const indexOf = libExports.memberExpression(arrayPrototype, libExports.identifier("indexOf"));
+        declarations.push(
+          declare(index, libExports.callExpression(libExports.memberExpression(indexOf, libExports.identifier("call")), [children, nId]))
+        );
+      }
+      const original = handlerFn.body;
+      const statements = libExports.isBlockStatement(original) ? original.body : [libExports.expressionStatement(original)];
+      const body = libExports.blockStatement([...prefix, ...declarations, ...statements]);
+      handlers?.push({ node: nId, index, usesIndex, item, original, block: body, prefix, statements });
+      const sharedArrow = libExports.arrowFunctionExpression([eParam], body, handlerFn.async);
+      outerStmts.push(libExports.variableDeclaration("const", [libExports.variableDeclarator(sharedId, sharedArrow)]));
+      d.__sharedHandlerId = sharedId.name;
+      d.init = libExports.cloneNode(sharedId);
+    }
+  }
+  const localToShared = collectSharedHandlerAliases(block);
+  if (localToShared.size > 0) {
+    rewriteSharedHandlerReferences(block, localToShared);
+    dropSharedHandlerAliases(block, new Set(localToShared.keys()));
+  }
+  return localToShared;
+}
+function referencesIdentifier(node, name) {
+  if (!node || typeof node !== "object") return false;
+  if (node.type === "Identifier" && node.name === name) return true;
+  if ((node.type === "FunctionExpression" || node.type === "FunctionDeclaration" || node.type === "ArrowFunctionExpression") && Array.isArray(node.params)) {
+    for (const p of node.params) {
+      if (p && p.type === "Identifier" && p.name === name) return false;
+    }
+  }
+  for (const key of Object.keys(node)) {
+    if (isMetadataKey$1(key)) continue;
+    const v = node[key];
+    if (Array.isArray(v)) {
+      for (const c of v) if (referencesIdentifier(c, name)) return true;
+    } else if (v && typeof v === "object" && typeof v.type === "string") {
+      if (referencesIdentifier(v, name)) return true;
+    }
+  }
+  return false;
+}
+function collectSharedHandlerAliases(block) {
+  const localToShared = /* @__PURE__ */ new Map();
+  for (const stmt of block.body) {
+    if (!libExports.isVariableDeclaration(stmt)) continue;
+    for (const d of stmt.declarations) {
+      const sid = d.__sharedHandlerId;
+      if (sid && libExports.isIdentifier(d.id)) localToShared.set(d.id.name, sid);
+    }
+  }
+  return localToShared;
+}
+function rewriteSharedHandlerReferences(block, localToShared) {
+  const rewriteId = (node) => {
+    if (!node || typeof node !== "object") return;
+    if (Array.isArray(node)) {
+      for (let i = 0; i < node.length; i++) {
+        const c = node[i];
+        if (c && libExports.isIdentifier(c) && localToShared.has(c.name)) node[i] = libExports.identifier(localToShared.get(c.name));
+        else rewriteId(c);
+      }
+      return;
+    }
+    if (libExports.isVariableDeclarator(node)) {
+      rewriteValuePosition(node, "init", localToShared, rewriteId);
+      return;
+    }
+    if (libExports.isMemberExpression(node)) {
+      rewriteValuePosition(node, "object", localToShared, rewriteId);
+      if (node.computed) rewriteId(node.property);
+      return;
+    }
+    if (libExports.isObjectProperty(node)) {
+      if (node.computed) rewriteValuePosition(node, "key", localToShared, rewriteId);
+      rewriteValuePosition(node, "value", localToShared, rewriteId);
+      return;
+    }
+    for (const key of Object.keys(node)) {
+      if (isMetadataKey$1(key)) continue;
+      const child = node[key];
+      if (!child || typeof child !== "object") continue;
+      if (libExports.isIdentifier(child) && localToShared.has(child.name))
+        node[key] = libExports.identifier(localToShared.get(child.name));
+      else rewriteId(child);
+    }
+  };
+  for (const stmt of block.body) rewriteId(stmt);
+}
+function rewriteValuePosition(node, key, localToShared, recurse) {
+  const child = node[key];
+  if (!child) return;
+  if (libExports.isIdentifier(child) && localToShared.has(child.name)) node[key] = libExports.identifier(localToShared.get(child.name));
+  else recurse(child);
+}
+function dropSharedHandlerAliases(block, dropDecls) {
+  block.body = block.body.filter((stmt) => {
+    if (!libExports.isVariableDeclaration(stmt)) return true;
+    const kept = stmt.declarations.filter((d) => !(libExports.isIdentifier(d.id) && dropDecls.has(d.id.name)));
+    if (kept.length === stmt.declarations.length) return true;
+    if (kept.length === 0) return false;
+    stmt.declarations = kept;
+    return true;
+  });
+}
+function isMetadataKey$1(key) {
+  return key === "loc" || key === "start" || key === "end" || key === "range" || key === "type" || key === "leadingComments" || key === "trailingComments" || key === "innerComments" || key === "extra";
+}
+
 function extractWalkFromExpr(expr) {
   const w = extractWalkAndKindsFromExpr(expr);
   return w ? w.walk : null;
@@ -46173,7 +46438,8 @@ function withDirtyPropGuard(stmt, itemPath) {
   const dirtyProps = libExports.memberExpression(libExports.identifier("item"), libExports.identifier("GEA_DIRTY_PROPS"), true);
   const shouldPatch = libExports.logicalExpression(
     "||",
-    libExports.unaryExpression("!", libExports.cloneNode(dirtyProps)),
+    // A cleared set carries no field restriction after a row replacement.
+    libExports.unaryExpression("!", libExports.optionalMemberExpression(libExports.cloneNode(dirtyProps), libExports.identifier("size"), false, true)),
     libExports.callExpression(libExports.memberExpression(libExports.cloneNode(dirtyProps), libExports.identifier("has")), [libExports.stringLiteral(itemPath[0])])
   );
   return libExports.ifStatement(shouldPatch, libExports.isBlockStatement(stmt) ? stmt : libExports.blockStatement([stmt]));
@@ -46328,176 +46594,6 @@ function extractReactiveCall(stmt) {
   return { kind, args, getterBody: getterArg.body };
 }
 
-function isLowercaseJsxTagRoot(el) {
-  if (!libExports.isJSXElement(el)) return false;
-  const name = el.openingElement?.name;
-  if (!name || name.type !== "JSXIdentifier") return false;
-  const first = name.name.charAt(0);
-  return first >= "a" && first <= "z";
-}
-let __sharedHandlerCounter = 0;
-function extractSharedHandlersFromBlock(block, itemName, idxParam, outerStmts, ctx) {
-  ctx.importsNeeded.add("GEA_DOM_ITEM");
-  const idxName = libExports.isIdentifier(idxParam) ? idxParam.name : null;
-  for (const stmt of block.body) {
-    if (!libExports.isVariableDeclaration(stmt)) continue;
-    for (const d of stmt.declarations) {
-      if (!libExports.isIdentifier(d.id) || !d.init) continue;
-      if (!/^h\d+$/.test(d.id.name)) continue;
-      if (!libExports.isArrowFunctionExpression(d.init) && !libExports.isFunctionExpression(d.init)) continue;
-      const handlerFn = d.init;
-      const usesItem = referencesIdentifier(handlerFn.body, itemName);
-      const usesIndex = !!idxName && referencesIdentifier(handlerFn.body, idxName);
-      if (!usesItem && !usesIndex) continue;
-      const origParams = handlerFn.params ?? [];
-      if (origParams.length > 1) continue;
-      const sharedId = libExports.identifier("__hm_" + __sharedHandlerCounter++);
-      const eParam = libExports.identifier("e");
-      const nId = libExports.identifier("n");
-      const symRead = libExports.memberExpression(nId, libExports.identifier("GEA_DOM_ITEM"), true);
-      const walkTest = libExports.logicalExpression("&&", nId, libExports.binaryExpression("===", symRead, libExports.identifier("undefined")));
-      const bodyStmts = [
-        libExports.variableDeclaration("let", [libExports.variableDeclarator(nId, libExports.memberExpression(eParam, libExports.identifier("target")))]),
-        libExports.whileStatement(
-          walkTest,
-          libExports.expressionStatement(libExports.assignmentExpression("=", nId, libExports.memberExpression(nId, libExports.identifier("parentNode"))))
-        ),
-        libExports.ifStatement(libExports.unaryExpression("!", nId), libExports.returnStatement())
-      ];
-      if (usesItem) {
-        bodyStmts.push(
-          libExports.variableDeclaration("const", [
-            libExports.variableDeclarator(libExports.identifier(itemName), libExports.memberExpression(nId, libExports.identifier("GEA_DOM_ITEM"), true))
-          ])
-        );
-      }
-      if (usesIndex && idxName) {
-        bodyStmts.push(
-          libExports.variableDeclaration("const", [
-            libExports.variableDeclarator(
-              libExports.identifier(idxName),
-              libExports.callExpression(
-                libExports.memberExpression(
-                  libExports.memberExpression(
-                    libExports.memberExpression(libExports.identifier("Array"), libExports.identifier("prototype")),
-                    libExports.identifier("indexOf")
-                  ),
-                  libExports.identifier("call")
-                ),
-                [
-                  libExports.memberExpression(libExports.memberExpression(nId, libExports.identifier("parentNode")), libExports.identifier("children")),
-                  nId
-                ]
-              )
-            )
-          ])
-        );
-      }
-      const origBody = handlerFn.body;
-      if (libExports.isBlockStatement(origBody)) {
-        for (const s of origBody.body) bodyStmts.push(s);
-      } else {
-        bodyStmts.push(libExports.expressionStatement(origBody));
-      }
-      const sharedArrow = libExports.arrowFunctionExpression([eParam], libExports.blockStatement(bodyStmts));
-      outerStmts.push(libExports.variableDeclaration("const", [libExports.variableDeclarator(sharedId, sharedArrow)]));
-      d.__sharedHandlerId = sharedId.name;
-      d.init = libExports.cloneNode(sharedId);
-    }
-  }
-  const localToShared = collectSharedHandlerAliases(block);
-  if (localToShared.size > 0) {
-    rewriteSharedHandlerReferences(block, localToShared);
-    dropSharedHandlerAliases(block, new Set(localToShared.keys()));
-  }
-  return localToShared;
-}
-function referencesIdentifier(node, name) {
-  if (!node || typeof node !== "object") return false;
-  if (node.type === "Identifier" && node.name === name) return true;
-  if ((node.type === "FunctionExpression" || node.type === "FunctionDeclaration" || node.type === "ArrowFunctionExpression") && Array.isArray(node.params)) {
-    for (const p of node.params) {
-      if (p && p.type === "Identifier" && p.name === name) return false;
-    }
-  }
-  for (const key of Object.keys(node)) {
-    if (isMetadataKey$1(key)) continue;
-    const v = node[key];
-    if (Array.isArray(v)) {
-      for (const c of v) if (referencesIdentifier(c, name)) return true;
-    } else if (v && typeof v === "object" && typeof v.type === "string") {
-      if (referencesIdentifier(v, name)) return true;
-    }
-  }
-  return false;
-}
-function collectSharedHandlerAliases(block) {
-  const localToShared = /* @__PURE__ */ new Map();
-  for (const stmt of block.body) {
-    if (!libExports.isVariableDeclaration(stmt)) continue;
-    for (const d of stmt.declarations) {
-      const sid = d.__sharedHandlerId;
-      if (sid && libExports.isIdentifier(d.id)) localToShared.set(d.id.name, sid);
-    }
-  }
-  return localToShared;
-}
-function rewriteSharedHandlerReferences(block, localToShared) {
-  const rewriteId = (node) => {
-    if (!node || typeof node !== "object") return;
-    if (Array.isArray(node)) {
-      for (let i = 0; i < node.length; i++) {
-        const c = node[i];
-        if (c && libExports.isIdentifier(c) && localToShared.has(c.name)) node[i] = libExports.identifier(localToShared.get(c.name));
-        else rewriteId(c);
-      }
-      return;
-    }
-    if (libExports.isVariableDeclarator(node)) {
-      rewriteValuePosition(node, "init", localToShared, rewriteId);
-      return;
-    }
-    if (libExports.isMemberExpression(node)) {
-      rewriteValuePosition(node, "object", localToShared, rewriteId);
-      if (node.computed) rewriteId(node.property);
-      return;
-    }
-    if (libExports.isObjectProperty(node)) {
-      if (node.computed) rewriteValuePosition(node, "key", localToShared, rewriteId);
-      rewriteValuePosition(node, "value", localToShared, rewriteId);
-      return;
-    }
-    for (const key of Object.keys(node)) {
-      if (isMetadataKey$1(key)) continue;
-      const child = node[key];
-      if (!child || typeof child !== "object") continue;
-      if (libExports.isIdentifier(child) && localToShared.has(child.name))
-        node[key] = libExports.identifier(localToShared.get(child.name));
-      else rewriteId(child);
-    }
-  };
-  for (const stmt of block.body) rewriteId(stmt);
-}
-function rewriteValuePosition(node, key, localToShared, recurse) {
-  const child = node[key];
-  if (!child) return;
-  if (libExports.isIdentifier(child) && localToShared.has(child.name)) node[key] = libExports.identifier(localToShared.get(child.name));
-  else recurse(child);
-}
-function dropSharedHandlerAliases(block, dropDecls) {
-  block.body = block.body.filter((stmt) => {
-    if (!libExports.isVariableDeclaration(stmt)) return true;
-    const kept = stmt.declarations.filter((d) => !(libExports.isIdentifier(d.id) && dropDecls.has(d.id.name)));
-    if (kept.length === stmt.declarations.length) return true;
-    if (kept.length === 0) return false;
-    stmt.declarations = kept;
-    return true;
-  });
-}
-function isMetadataKey$1(key) {
-  return key === "loc" || key === "start" || key === "end" || key === "range" || key === "type" || key === "leadingComments" || key === "trailingComments" || key === "innerComments" || key === "extra";
-}
-
 function createItemBodyReferencesRowDisposer(fn) {
   if (!libExports.isArrowFunctionExpression(fn) || !libExports.isBlockStatement(fn.body)) return true;
   const param3 = fn.params[2];
@@ -46608,7 +46704,7 @@ function buildKeyedListCreateItem(options) {
       patchRowExpr = result.patch;
       writes = result.writes;
       if (patchRowExpr) ctx.importsNeeded.add("GEA_DIRTY_PROPS");
-      const sharedHandlerMap = extractSharedHandlersFromBlock(block, itemName, idxParam, stmts, ctx);
+      const sharedHandlerMap = extractSharedHandlersFromBlock(block, itemName, idxParam, stmts, ctx, options.handlers);
       rewriteRowEventHandlers(ctx, sharedHandlerMap);
     }
     if (itemName && libExports.isJSXElement(cbBody) && isLowercaseJsxTagRoot(cbBody)) {
@@ -46625,7 +46721,15 @@ function buildKeyedListCreateItem(options) {
       cbBody ?? libExports.nullLiteral()
     );
   }
-  return { createItem, writes, patchRowExpr, relMatches, rowEventTypes, rowFastEventTypes, prevRowHandlers };
+  return {
+    createItem,
+    writes,
+    patchRowExpr,
+    relMatches,
+    rowEventTypes,
+    rowFastEventTypes,
+    prevRowHandlers
+  };
 }
 function detectRelationalClasses(cbBody, itemParam, ctx) {
   if (!cbBody || !libExports.isJSXElement(cbBody)) return [];
@@ -46859,7 +46963,15 @@ function buildSimpleCreateEntryArrow(options, itemId, idxId) {
       libExports.variableDeclaration("const", [libExports.variableDeclarator(liveItemId, obsId)])
     );
   }
-  const createArgs = [needsItemProxy ? liveItemId : itemId, idxId];
+  const position = libExports.identifier("__position");
+  if (options.renderedIndex) {
+    createEntryStmts.push(
+      libExports.variableDeclaration("const", [
+        libExports.variableDeclarator(position, libExports.callExpression(libExports.identifier("createItemObservable"), [idxId]))
+      ])
+    );
+  }
+  const createArgs = [needsItemProxy ? liveItemId : itemId, options.renderedIndex ? position : idxId];
   if (needsRowDisposer) createArgs.push(rowDId);
   createEntryStmts.push(
     libExports.variableDeclaration("const", [
@@ -46871,10 +46983,16 @@ function buildSimpleCreateEntryArrow(options, itemId, idxId) {
     libExports.objectProperty(libExports.identifier("item"), buildUnwrap(itemId)),
     libExports.objectProperty(libExports.identifier("element"), elementId)
   ];
+  if (options.renderedIndex) props.push(libExports.objectProperty(libExports.identifier("position"), position));
   if (needsRowDisposer) props.push(libExports.objectProperty(libExports.identifier("disposer"), rowDId));
   if (needsItemProxy) props.push(libExports.objectProperty(libExports.identifier("obs"), obsId));
   createEntryStmts.push(libExports.returnStatement(libExports.objectExpression(props)));
   return libExports.arrowFunctionExpression([itemId, idxId], libExports.blockStatement(createEntryStmts));
+}
+function refreshSharedItem(entry, item) {
+  const element = libExports.memberExpression(entry, libExports.identifier("element"));
+  const slot = libExports.memberExpression(element, libExports.identifier("GEA_DOM_ITEM"), true);
+  return libExports.expressionStatement(libExports.assignmentExpression("=", slot, item));
 }
 function buildRescueBody(options, rescuedId, rawOnRescueId, itemId) {
   const body = [
@@ -46882,6 +47000,7 @@ function buildRescueBody(options, rescuedId, rawOnRescueId, itemId) {
       libExports.assignmentExpression("=", libExports.memberExpression(rescuedId, libExports.identifier("item")), rawOnRescueId)
     )
   ];
+  if (options.sharedItem) body.push(refreshSharedItem(rescuedId, itemId));
   if (options.needsItemProxy) {
     body.push(
       libExports.expressionStatement(
@@ -46918,6 +47037,7 @@ function buildPatchEntryArrow(options, eId, newItemId, newIdxId) {
     libExports.variableDeclaration("const", [libExports.variableDeclarator(rawNewId, buildUnwrap(newItemId))]),
     libExports.expressionStatement(libExports.assignmentExpression("=", libExports.memberExpression(eId, libExports.identifier("item")), rawNewId))
   );
+  if (options.sharedItem) patchEntryStmts.push(refreshSharedItem(eId, newItemId));
   if (options.needsItemProxy) {
     patchEntryStmts.push(
       libExports.expressionStatement(
@@ -46965,15 +47085,278 @@ function keyExprWith(options, subject, idxSubject) {
   return m.size === 0 ? keyExpr : substituteBindings(keyExpr, m);
 }
 
-const INLINE_PROP_LIST_SOURCE = `{
+const INLINE_PROP_LIST_COMPACT_ANCHORLESS_SOURCE = `{
   const __kl_container = __CONTAINER__;
-  const __kl_anchor = __ANCHOR__;
   const __kl_root = __ROOT__;
-  const __kl_key = __KEY__;
+  const __kl_patch = (node, item) => {
+    node[GEA_DOM_ITEM] = item;
+    __PATCH_ROW__(node, item);
+  };
+  const __kl_raw = (v) => (v && v[GEA_PROXY_RAW]) || v;
+  const __kl_resolve = () => {
+    const v = __kl_root[__PROP__];
+    return Array.isArray(v) ? v : [];
+  };
+  let __kl_prev;
+  let __kl_reconcile = (arr) => {
+    if (!Array.isArray(arr)) arr = [];
+    if (arr.length === 0) {
+      __kl_prev = arr;
+      return;
+    }
+    __kl_init(arr);
+  };
+  const __kl_init = (firstArr) => {
+    // The DOM already owns the row order. Keep a single key-to-element
+    // index and allocate an ordered buffer only during a full reorder.
+    let __kl_byKey;
+    const __kl_reset = () => {
+      __kl_byKey = new Map();
+      __BYKEY_CREATED__;
+    };
+    __kl_reset();
+    __MASK_LOOKUP__
+    const __kl_clean = (item) => {
+      if (typeof item !== "object") return;
+      if (item[GEA_DIRTY]) item[GEA_DIRTY] = false;
+      item[GEA_DIRTY_PROPS]?.clear();
+    };
+    const __kl_remove = (key) => {
+      const entry = __kl_byKey.get(key);
+      __kl_byKey.delete(key);
+      entry.remove();
+    };
+    const __kl_make = (raw) => {
+      const frag = document.createDocumentFragment();
+      for (let i = __kl_byKey.size; i < raw.length; i++) {
+        const item = raw[i];
+        const entry = __CREATE_ROW__(item, i);
+        __kl_byKey.set(item.__KEY_FIELD__, entry);
+        frag.appendChild(entry);
+        __kl_clean(item);
+      }
+      __kl_container.appendChild(frag);
+    };
+    const __kl_replaceAll = (raw) => {
+      const newLen = raw.length;
+      const retained = __kl_byKey;
+      __kl_reset();
+      const nodes = new Array(newLen);
+      for (let i = 0; i < newLen; i++) {
+        const item = raw[i];
+        // The new object can have more differences than the fields edited
+        // after it was assigned. Never mask a full replacement.
+        __kl_clean(item);
+        let entry = retained.get(item.__KEY_FIELD__);
+        if (entry) __kl_patch(entry, item);
+        else entry = __CREATE_ROW__(item, i);
+        nodes[i] = entry;
+        __kl_byKey.set(item.__KEY_FIELD__, entry);
+      }
+      __kl_container.replaceChildren(...nodes);
+    };
+    __APPLY_EDITS__
+    __kl_reconcile = (arr, changes = []) => {
+      if (!Array.isArray(arr)) arr = [];
+      const raw = __kl_raw(arr);
+      const same = raw === __kl_prev;
+      if (same && changes.length === 1 && changes[0].type === "remove" && __kl_byKey.size - raw.length === 1) {
+        const idx = changes[0].start;
+        if (idx >= 0 && idx < __kl_byKey.size) {
+          const children = __kl_container.children;
+          const nodes = children.length === __kl_byKey.size
+            ? children
+            : Array.from(children).filter(node => node[GEA_DOM_ITEM] !== undefined);
+          __kl_remove(nodes[idx][GEA_DOM_ITEM].__KEY_FIELD__);
+          return;
+        }
+      }
+      __kl_prev = raw;
+      let structural = false;
+      let sparse = changes.length > 0 && changes.length < raw.length;
+      let appended = 0;
+      let indexed = changes.length > 0;
+      for (let i = 0; i < changes.length; i++) {
+        const change = changes[i];
+        if (same) appended = change.type === "append" ? appended + change.count : NaN;
+        if (!change.aipu || !(change.arix >= 0 && change.arix < raw.length)) indexed = false;
+        if (change.aipu || change.type !== "update" || change.field === __KEY_NAME__) structural = true;
+        if (!change.row) sparse = false;
+        __PREPARE_MASK__
+      }
+      if (same && __kl_byKey.size === raw.length) {
+        if (sparse && !structural) {
+          for (let i = 0; i < changes.length; i++) {
+            const row = changes[i].row;
+            if (!row[GEA_DIRTY]) continue;
+            const entry = __kl_byKey.get(row.__KEY_FIELD__);
+            if (__kl_raw(entry?.[GEA_DOM_ITEM]) === row) {
+              __PATCH_ROW__(entry, row);
+              __kl_clean(row);
+            }
+          }
+          return;
+        }
+        if (indexed && changes.length === 2) {
+          const a = changes[0].arix;
+          const b = changes[1].arix;
+          // A view subscribed after the writes already has the new order.
+          // Compare against this view's nodes before exchanging them.
+          const children = __kl_container.children;
+          const entryA = children[a];
+          const entryB = children[b];
+          if (a < b && entryA?.[GEA_DOM_ITEM] === raw[b] && entryB?.[GEA_DOM_ITEM] === raw[a]) {
+            const refB = entryB.nextSibling;
+            __kl_container.insertBefore(entryB, entryA);
+            __kl_container.insertBefore(entryA, refB);
+            return;
+          }
+        }
+        if (indexed) {
+          for (const change of changes) {
+            const item = raw[change.arix];
+            if (change.previousValue?.__KEY_FIELD__ !== item.__KEY_FIELD__) return __kl_replaceAll(raw);
+            __kl_clean(item);
+            __kl_patch(__kl_byKey.get(item.__KEY_FIELD__), item);
+          }
+          return;
+        }
+        if (!structural) {
+          for (let i = 0; i < raw.length; i++) {
+            const item = raw[i];
+            if (item[GEA_DIRTY]) {
+              __STORE_FIELDS__
+              __kl_patch(__kl_byKey.get(item.__KEY_FIELD__), item);
+              __kl_clean(item);
+            }
+          }
+          return;
+        }
+      }
+
+      if (!__kl_byKey.size || (appended && appended === arr.length - __kl_byKey.size)) {
+        __kl_make(raw);
+        return;
+      }
+
+      if (!raw.length) {
+        if (__kl_container.childNodes.length === __kl_byKey.size) {
+          __kl_container.textContent = "";
+        } else for (const node of __kl_byKey.values()) node.remove();
+        __kl_byKey.clear();
+        return;
+      }
+
+      __kl_replaceAll(raw);
+    };
+
+    // A first mount has no previous nodes to reconcile. The entire
+    // current value is authoritative, even after several queued changes.
+    __kl_prev = __kl_raw(firstArr);
+    __kl_make(__kl_prev);
+  };
+
+  if (__kl_root && typeof __kl_root.observe === "function") {
+    const off = __kl_root.observe(__PROP__, (_value, changes) => {
+      __kl_reconcile(_value, changes);
+    }, GEA_PROXY_RAW, __VIEW__);
+    __DISPOSER__.add(off);
+  }
+  // Derived lists can return fresh records on every read. In that case the
+  // key is the stable identity. A store with direct access supplies its own
+  // lookup using the current backing array.
+  __VIEW__.index ||= row => __kl_raw(__kl_resolve()).findIndex(item => item.__KEY_FIELD__ === row.__KEY_FIELD__);
+  __kl_prev = __VIEW__.read ? __VIEW__.read() : __kl_raw(__kl_resolve());
+  if (__kl_prev.length > 0) __kl_init(__kl_prev);
+}`;
+function listBlock(template, masked) {
+  const prepare = masked ? "if (change.row) change.row[GEA_DIRTY] |= __kl_bit(change.field);" : "if (change.row) { change.row[GEA_DIRTY] = true; (change.row[GEA_DIRTY_PROPS] ??= new Set()).add(change.field); }";
+  const source = template.replace(
+    "__APPLY_EDITS__",
+    masked ? `
+      __VIEW__.patch = (arr, edits) => {
+        if (edits.length === 2) __kl_remove(edits[1].__KEY_FIELD__);
+        else if (edits[0] === __KEY_NAME__) __kl_replaceAll(arr);
+        else {
+          const mask = __kl_bit(edits[0]) >>> 1;
+          for (let i = 1; i < edits.length; i += 3) {
+            const row = edits[i];
+            __PATCH_ROW__(__kl_byKey.get(row.__KEY_FIELD__), row, mask);
+          }
+        }
+      };` : ""
+  ).replace("__MASK_LOOKUP__", masked ? "const __kl_bit = field => __BIT__;" : "").replace("__PREPARE_MASK__", prepare).replace(
+    "__STORE_FIELDS__",
+    masked ? "if (item[GEA_DIRTY_PROPS]) for (const field of item[GEA_DIRTY_PROPS]) item[GEA_DIRTY] |= __kl_bit(field);" : ""
+  ).replace("__DISPOSE_ENTRY__", masked ? "" : "entry.disposer?.dispose();");
+  return libExports$1.parse(source, {
+    sourceType: "module",
+    plugins: ["optionalChaining"]
+  }).program.body[0];
+}
+const INLINE_PROP_LIST_COMPACT_ANCHORLESS_BLOCK = listBlock(INLINE_PROP_LIST_COMPACT_ANCHORLESS_SOURCE, false);
+const MASKED_COMPACT_BLOCK = listBlock(INLINE_PROP_LIST_COMPACT_ANCHORLESS_SOURCE, true);
+const PATCH_ENTRIES = `
+    const same = raw === __kl_prev && __kl_entries.length === raw.length;
+    __kl_prev = raw;`;
+const PATCH_BY_FIELD = `
+    const newLen = arr.length;
+    const oldLen = __kl_entries.length;
+    const inPlace = raw === __kl_prev;
+    __kl_prev = raw;
+    const same = inPlace && oldLen === newLen;
+    if (!oldLen || (inPlace && newLen > oldLen && changes.length && changes.every(c => c.type === "append"))) {
+      if (newLen) __kl_append(arr);
+      return;
+    }
+    if (inPlace && changes.length === 1 && changes[0].type === "remove" && oldLen - newLen === changes[0].count) {
+      const removed = __kl_entries.splice(changes[0].start, changes[0].count);
+      for (const entry of removed) __kl_remove(entry);
+      return;
+    }
+    if (same && changes.length === 2 && changes[0].aipu && changes[1].aipu) {
+      const a = changes[0].arix;
+      const b = changes[1].arix;
+      const left = __kl_entries[a];
+      const right = __kl_entries[b];
+      if (a < b && left && right && left.item === __kl_raw(raw[b]) && right.item === __kl_raw(raw[a])) {
+        const ref = right.element.nextSibling;
+        __kl_container.insertBefore(right.element, left.element);
+        __kl_container.insertBefore(left.element, ref);
+        __kl_entries[a] = right;
+        __kl_entries[b] = left;
+        return;
+      }
+    }`;
+const entryTemplates = /* @__PURE__ */ new Map();
+function entryBlock(kind, byField, anchorless) {
+  const key = `${kind}:${byField}:${anchorless}`;
+  const cached = entryTemplates.get(key);
+  if (cached) return cached;
+  const direct = byField && kind !== "component";
+  const rowKey = (item, index) => byField ? `${item}.__KEY_FIELD__` : `__kl_key(${item}, ${index})`;
+  const list = direct ? "arr" : "__kl_first";
+  const render = `
+    const frag = __kl_container.ownerDocument.createDocumentFragment();
+    for (let i = ${direct ? "__kl_entries.length" : "0"}; i < ${list}.length; i++) {
+      const entry = __kl_make(${list}[i], i);
+      __kl_entries.push(entry);
+      frag.appendChild(entry.element);
+    }
+    ${anchorless ? "__kl_container.appendChild(frag);" : "__kl_container.insertBefore(frag, __kl_anchor);"}`;
+  const mount = `
+    ${direct ? `const __kl_append = arr => { ${render} };` : ""}
+    const __kl_first = __kl_resolve();
+    if (__kl_first.length > 0) { ${direct ? "__kl_append(__kl_first);" : render} }`;
+  const source = `{
+  const __kl_container = __CONTAINER__;
+  ${anchorless ? "" : "const __kl_anchor = __ANCHOR__;"}
+  const __kl_root = __ROOT__;
+  ${byField ? "" : "const __kl_key = __KEY__;"}
   const __kl_create = __CREATE__;
   const __kl_patch = __PATCH__;
   __MASK_LOOKUP__
-  const __kl_unwrap = (v) => (v && typeof v === "object" && v[GEA_PROXY_RAW]) || v;
+  const __kl_raw = v => v?.[GEA_PROXY_RAW] || v;
   const __kl_resolve = () => {
     const v = __kl_root?.[__PROP__];
     return Array.isArray(v) ? v : [];
@@ -46986,607 +47369,85 @@ const INLINE_PROP_LIST_SOURCE = `{
     __kl_byKey.delete(entry.key);
     entry.element.remove();
   };
-  const __kl_append = (arr) => {
-    const frag = __kl_container.ownerDocument.createDocumentFragment();
-    for (let i = __kl_entries.length; i < arr.length; i++) {
-      const item = arr[i];
-      const entry = __kl_create(item, i);
-      __kl_entries.push(entry);
-      __kl_byKey.set(entry.key, entry);
-      frag.appendChild(entry.element);
-      if (item && typeof item === "object") {
-        item[GEA_DIRTY] = false;
-        item[GEA_DIRTY_PROPS]?.clear();
-      }
-    }
-    __kl_container.insertBefore(frag, __kl_anchor);
-  }
-  const __kl_first = __kl_resolve();
-  if (__kl_first.length > 0) __kl_append(__kl_first);
-  let __kl_prev = __kl_first;
-  const __kl_reconcile = (arr, changes) => {
-    if (!Array.isArray(arr)) arr = [];
-    let structural = false;
-    let appended = 0;
-    let aipuOnly = changes && changes.length > 0;
-    if (aipuOnly) {
-      let aipuPatchable = true;
-      for (let i = 0; i < changes.length; i++) {
-        const change = changes[i];
-        appended = change.type === "append" ? appended + change.count : NaN;
-        if (change.aipu) {
-          structural = true;
-          const idx = change.arix;
-          if (aipuOnly && aipuPatchable && (idx < 0 || idx >= __kl_entries.length || (!change.itemDirty && __kl_entries[idx].key !== __kl_key(change.newValue, idx)))) aipuPatchable = false;
-        } else {
-          aipuOnly = false;
-          if (change.type === "append" || change.type === "remove" || change.type === "delete" || change.type === "reorder") structural = true;
-          __PREPARE_MASK__
-        }
-      }
-      if (aipuOnly && aipuPatchable) {
-        const last = changes.length > 1 ? new Map() : null;
-        if (last) for (let i = 0; i < changes.length; i++) last.set(changes[i].arix, i);
-        for (let i = 0; i < changes.length; i++) {
-          const idx = changes[i].arix;
-          if (last && last.get(idx) !== i) continue;
-          const item = changes[i].newValue;
-          __kl_patch(__kl_entries[idx], item, idx);
-          if (item && typeof item === "object") {
-            item[GEA_DIRTY] = false;
-            item[GEA_DIRTY_PROPS]?.clear();
-          }
-        }
-        return;
-      }
-    }
-    const raw = arr[GEA_PROXY_RAW] || arr;
-    if (raw === __kl_unwrap(__kl_prev) && __kl_entries.length === arr.length) {
-      if (aipuOnly && changes.length === 2) {
-        const a = changes[0].arix;
-        const b = changes[1].arix;
-        if (a >= 0 && b >= 0 && a < __kl_entries.length && b < __kl_entries.length && a !== b) {
-          const entryA = __kl_entries[a];
-          const entryB = __kl_entries[b];
-          const newAKey = __kl_key(arr[a], a);
-          const newBKey = __kl_key(arr[b], b);
-          if (entryA.key === newBKey && entryB.key === newAKey) {
-            const refB = entryB.element.nextSibling;
-            __kl_container.insertBefore(entryB.element, entryA.element);
-            __kl_container.insertBefore(entryA.element, refB);
-            __kl_entries[a] = entryB;
-            __kl_entries[b] = entryA;
-            if (__kl_unwrap(arr[a]) !== entryB.item) __kl_patch(entryB, arr[a], a);
-            if (__kl_unwrap(arr[b]) !== entryA.item) __kl_patch(entryA, arr[b], b);
-            __kl_prev = arr;
-            return;
-          }
-        }
-      }
-      if (!structural) {
-        for (let i = 0; i < raw.length; i++) {
-          const item = raw[i];
-          if (item && typeof item === "object" && item[GEA_DIRTY]) {
-            __STORE_FIELDS__
-            __kl_patch(__kl_entries[i], item, i);
-            item[GEA_DIRTY] = false;
-            item[GEA_DIRTY_PROPS]?.clear();
-          }
-        }
-        return;
-      }
-    }
-
-    if (arr.length > __kl_entries.length && (!__kl_entries.length || appended === arr.length - __kl_entries.length)) {
-      __kl_append(arr);
-      __kl_prev = arr;
-      return;
-    }
-
-    if (changes && changes.length > 0 && __kl_entries.length > arr.length) {
-      let onlyRemoves = true;
-      let totalRemoved = 0;
-      for (let i = 0; i < changes.length; i++) {
-        const change = changes[i];
-        if (change.type !== "remove") {
-          onlyRemoves = false;
-          break;
-        }
-        totalRemoved += change.count || 0;
-      }
-      if (onlyRemoves && __kl_entries.length - arr.length === totalRemoved) {
-        if (changes.length === 1 && changes[0].count === 1) {
-          const idx = changes[0].start;
-          if (idx >= 0 && idx < __kl_entries.length) {
-            __kl_remove(__kl_entries[idx]);
-            __kl_entries.splice(idx, 1);
-          }
-          __kl_prev = arr;
-          return;
-        }
-        const removed = [];
-        for (let i = 0; i < changes.length; i++) {
-          const start = changes[i].start;
-          const count = changes[i].count;
-          for (let j = 0; j < count; j++) removed.push(start + j);
-        }
-        removed.sort((a, b) => b - a);
-        for (let i = 0; i < removed.length; i++) {
-          const idx = removed[i];
-          if (idx >= 0 && idx < __kl_entries.length) {
-            __kl_remove(__kl_entries[idx]);
-            __kl_entries.splice(idx, 1);
-          }
-        }
-        __kl_prev = arr;
-        return;
-      }
-    }
-
-    const newLen = arr.length;
-    const oldLen = __kl_entries.length;
-
-    const newKeys = new Array(newLen);
-    for (let i = 0; i < newLen; i++) newKeys[i] = __kl_key(arr[i], i);
-
-    if (newLen === 0) {
-      if (__kl_container.childNodes.length === oldLen + (__kl_anchor ? 1 : 0)) {
-        __DISPOSE_ALL__
-        __kl_container.textContent = "";
-        if (__kl_anchor) __kl_container.appendChild(__kl_anchor);
-      } else {
-        for (let i = oldLen - 1; i >= 0; i--) __kl_remove(__kl_entries[i]);
-      }
-      __kl_entries = [];
-      __kl_byKey.clear();
-      __kl_prev = arr;
-      return;
-    }
-
-    if (newLen === oldLen) {
-      let diffA = -1;
-      let diffB = -1;
-      let diffCount = 0;
-      for (let i = 0; i < newLen; i++) {
-        if (__kl_entries[i].key !== newKeys[i]) {
-          if (diffCount === 0) diffA = i;
-          else if (diffCount === 1) diffB = i;
-          diffCount++;
-          if (diffCount > 2) break;
-        }
-      }
-      if (diffCount === 2 && __kl_entries[diffA].key === newKeys[diffB] && __kl_entries[diffB].key === newKeys[diffA]) {
-        const entryA = __kl_entries[diffA];
-        const entryB = __kl_entries[diffB];
-        const refB = entryB.element.nextSibling;
-        __kl_container.insertBefore(entryB.element, entryA.element);
-        __kl_container.insertBefore(entryA.element, refB);
-        __kl_entries[diffA] = entryB;
-        __kl_entries[diffB] = entryA;
-        if (__kl_unwrap(arr[diffA]) !== entryB.item) __kl_patch(entryB, arr[diffA], diffA);
-        if (__kl_unwrap(arr[diffB]) !== entryA.item) __kl_patch(entryA, arr[diffB], diffB);
-        __kl_prev = arr;
-        return;
-      }
-    }
-
-    if (oldLen > 0 && newLen > 0 && __kl_container.childNodes.length === oldLen + (__kl_anchor ? 1 : 0)) {
-      let disjoint = true;
-      for (let i = 0; i < newLen; i++) {
-        if (__kl_byKey.has(newKeys[i])) {
-          disjoint = false;
-          break;
-        }
-      }
-      if (disjoint) {
-        __DISPOSE_ALL__
-        __kl_byKey.clear();
-        const nextEntries = new Array(newLen);
-        const nextNodes = new Array(newLen + (__kl_anchor ? 1 : 0));
-        for (let i = 0; i < newLen; i++) {
-          const entry = __kl_create(arr[i], i);
-          nextEntries[i] = entry;
-          nextNodes[i] = entry.element;
-          __kl_byKey.set(entry.key, entry);
-        }
-        if (__kl_anchor) nextNodes[newLen] = __kl_anchor;
-        __kl_container.replaceChildren(...nextNodes);
-        __kl_entries = nextEntries;
-        __kl_prev = arr;
-        return;
-      }
-    }
-
-    for (let i = 0; i < oldLen; i++) __kl_entries[i]._i = i;
-    const seenOld = new Array(oldLen).fill(false);
-    const nextEntries = new Array(newLen);
-    for (let i = 0; i < newLen; i++) {
-      const entry = __kl_byKey.get(newKeys[i]);
-      if (entry) {
-        const oldIdx = entry._i;
-        seenOld[oldIdx] = true;
-        nextEntries[i] = entry;
-      }
-    }
-    for (let i = oldLen - 1; i >= 0; i--) {
-      if (!seenOld[i]) __kl_remove(__kl_entries[i]);
-    }
-    let nextRef = __kl_anchor;
-    for (let i = newLen - 1; i >= 0; i--) {
-      let entry = nextEntries[i];
-      if (!entry) {
-        entry = __kl_create(arr[i], i);
-        __kl_byKey.set(entry.key, entry);
-      } else if (entry.item !== __kl_unwrap(arr[i])) {
-        __kl_patch(entry, arr[i], i);
-      }
-      if (entry.element.parentNode !== __kl_container || entry.element.nextSibling !== nextRef) __kl_container.insertBefore(entry.element, nextRef);
-      nextEntries[i] = entry;
-      nextRef = entry.element;
-    }
-    __kl_entries = nextEntries;
-    __kl_prev = arr;
-  };
-
-  if (__kl_root && typeof __kl_root.observe === "function") {
-    const off = __kl_root.observe(__PROP__, (_value, changes) => {
-      __kl_reconcile(_value, changes);
-    });
-    __DISPOSER__.add(off);
-  }
-}`;
-const INLINE_PROP_LIST_BLOCK = listBlock(INLINE_PROP_LIST_SOURCE, false);
-const MASKED_INLINE_PROP_LIST_BLOCK = listBlock(INLINE_PROP_LIST_SOURCE, true);
-const INLINE_PROP_LIST_ANCHORLESS_SOURCE = INLINE_PROP_LIST_SOURCE.replace("  const __kl_anchor = __ANCHOR__;\n", "").replaceAll("__kl_container.insertBefore(frag, __kl_anchor);", "__kl_container.appendChild(frag);").replaceAll("oldLen + (__kl_anchor ? 1 : 0)", "oldLen").replace("        if (__kl_anchor) __kl_container.appendChild(__kl_anchor);\n", "").replaceAll("newLen + (__kl_anchor ? 1 : 0)", "newLen").replace("        if (__kl_anchor) nextNodes[newLen] = __kl_anchor;\n", "").replace("    let nextRef = __kl_anchor;", "    let nextRef = null;");
-const INLINE_PROP_LIST_ANCHORLESS_BLOCK = listBlock(INLINE_PROP_LIST_ANCHORLESS_SOURCE, false);
-const MASKED_INLINE_PROP_LIST_ANCHORLESS_BLOCK = listBlock(INLINE_PROP_LIST_ANCHORLESS_SOURCE, true);
-const INLINE_PROP_LIST_COMPACT_ANCHORLESS_SOURCE = `{
-  const __kl_container = __CONTAINER__;
-  const __kl_root = __ROOT__;
-  const __kl_create = __CREATE__;
-  const __kl_patch = __PATCH__;
-  const __kl_raw = (v) => (v && v[GEA_PROXY_RAW]) || v;
-  const __kl_resolve = () => {
-    const v = __kl_root[__PROP__];
-    return Array.isArray(v) ? v : [];
-  };
-  let __kl_prev = __kl_resolve();
-  let __kl_reconcile = (arr, changes) => {
-    if (!Array.isArray(arr)) arr = [];
-    if (arr.length === 0) {
-      __kl_prev = arr;
-      return;
-    }
-    __kl_init(arr, changes);
-  };
-  const __kl_init = (firstArr, firstChanges) => {
-    let __kl_entries = [];
-    const __kl_byKey = new Map();
-    __BYKEY_CREATED__;
-    __MASK_LOOKUP__
-    const __kl_clean = (item) => {
-      if (item && typeof item === "object") {
-        item[GEA_DIRTY] = false;
-        item[GEA_DIRTY_PROPS]?.clear();
-      }
-    };
-    const __kl_remove = (entry) => {
-      __DISPOSE_ENTRY__
-      __kl_byKey.delete(entry.key);
-      entry.element.remove();
-    };
-    const __kl_make = (arr, start, end) => {
-      const raw = __kl_raw(arr);
-      const frag = document.createDocumentFragment();
-      for (let i = start; i < end; i++) {
-        const item = raw[i];
-        const entry = __kl_create(item, i);
-        __kl_entries.push(entry);
-        __kl_byKey.set(entry.key, entry);
-        frag.appendChild(entry.element);
-        __kl_clean(item);
-      }
-      __kl_container.appendChild(frag);
-    };
-    const __kl_replaceAll = (raw, newLen) => {
-      __DISPOSE_ALL__
-      __kl_byKey.clear();
-      const nextEntries = new Array(newLen);
-      const nextNodes = new Array(newLen);
-      for (let i = 0; i < newLen; i++) {
-        const entry = __kl_create(raw[i], i);
-        nextEntries[i] = entry;
-        nextNodes[i] = entry.element;
-        __kl_byKey.set(entry.key, entry);
-      }
-      __kl_container.replaceChildren(...nextNodes);
-      __kl_entries = nextEntries;
-    };
-    const __kl_real_reconcile = (arr, changes = []) => {
-      if (!Array.isArray(arr)) arr = [];
-      let structural = false;
-      let appended = 0;
-      let aipuOnly = changes.length > 0;
-      if (aipuOnly) {
-        let aipuPatchable = true;
-        for (let i = 0; i < changes.length; i++) {
-          const change = changes[i];
-          appended = change.type === "append" ? appended + change.count : NaN;
-          if (change.aipu) {
-            structural = true;
-            const idx = change.arix;
-            if (aipuOnly && aipuPatchable && (idx < 0 || idx >= __kl_entries.length || (!change.itemDirty && __kl_entries[idx].key !== change.newValue?.id))) aipuPatchable = false;
-          } else {
-            aipuOnly = false;
-            if (change.type && change.type !== "update") structural = true;
-            __PREPARE_MASK__
-          }
-        }
-        if (aipuOnly && aipuPatchable) {
-          const last = changes.length > 1 ? new Map() : null;
-          if (last) for (let i = 0; i < changes.length; i++) last.set(changes[i].arix, i);
-          for (let i = 0; i < changes.length; i++) {
-            const idx = changes[i].arix;
-            if (last && last.get(idx) !== i) continue;
-            const item = changes[i].newValue;
-            __kl_patch(__kl_entries[idx], item, idx);
-            __kl_clean(item);
-          }
-          return;
-        }
-        const row = changes.length === 1 && changes[0].row;
-        if (row && arr === __kl_prev) {
-          const entry = __kl_byKey.get(row.id);
-          if (entry && entry.item === row) {
-            __kl_patch(entry, row);
-            __kl_clean(row);
-            return;
-          }
-        }
-      }
-      const raw = __kl_raw(arr);
-      if (raw === __kl_raw(__kl_prev) && __kl_entries.length === arr.length) {
-        if (aipuOnly && changes.length === 2) {
-          const a = changes[0].arix;
-          const b = changes[1].arix;
-          const entryA = __kl_entries[a];
-          const entryB = __kl_entries[b];
-          if (entryA && entryB && entryA.key === raw[b].id && entryB.key === raw[a].id) {
-            const refB = entryB.element.nextSibling;
-            __kl_container.insertBefore(entryB.element, entryA.element);
-            __kl_container.insertBefore(entryA.element, refB);
-            __kl_entries[a] = entryB;
-            __kl_entries[b] = entryA;
-            if (__kl_raw(raw[a]) !== entryB.item) __kl_patch(entryB, raw[a], a);
-            if (__kl_raw(raw[b]) !== entryA.item) __kl_patch(entryA, raw[b], b);
-            return;
-          }
-        }
-        if (!structural) {
-          for (let i = 0; i < raw.length; i++) {
-            const item = raw[i];
-            if (item && typeof item === "object" && item[GEA_DIRTY]) {
-              __STORE_FIELDS__
-              __kl_patch(__kl_entries[i], item, i);
-              __kl_clean(item);
-            }
-          }
-          return;
-        }
-      }
-
-      if (appended && appended === arr.length - __kl_entries.length) {
-        __kl_make(arr, __kl_entries.length, arr.length);
-        __kl_prev = arr;
-        return;
-      }
-
-      if (changes.length === 1 && changes[0].type === "remove" && __kl_entries.length - arr.length === 1) {
-        const idx = changes[0].start;
-        if (idx >= 0 && idx < __kl_entries.length) {
-          __kl_remove(__kl_entries[idx]);
-          __kl_entries.splice(idx, 1);
-        }
-        __kl_prev = arr;
-        return;
-      }
-
-      const newLen = arr.length;
-      const oldLen = __kl_entries.length;
-      if (newLen === 0) {
-        if (__kl_container.childNodes.length === oldLen) {
-          __DISPOSE_ALL__
-          __kl_container.textContent = "";
-        } else for (let i = oldLen - 1; i >= 0; i--) __kl_remove(__kl_entries[i]);
-        __kl_entries = [];
-        __kl_byKey.clear();
-        __kl_prev = arr;
-        return;
-      }
-      if (oldLen === 0) {
-        __kl_make(arr, 0, newLen);
-        __kl_prev = arr;
-        return;
-      }
-
-      __kl_replaceAll(raw, newLen);
-      __kl_prev = arr;
-    };
-
-    __kl_reconcile = __kl_real_reconcile;
-    __kl_real_reconcile(firstArr, firstChanges);
-  };
-  if (__kl_prev.length > 0) __kl_init(__kl_prev);
-
-  if (__kl_root && typeof __kl_root.observe === "function") {
-    const off = __kl_root.observe(__PROP__, (_value, changes) => {
-      __kl_reconcile(_value, changes);
-    });
-    __DISPOSER__.add(off);
-  }
-}`;
-function listBlock(template, masked) {
-  const prepare = masked ? "if (change.row) change.row[GEA_DIRTY] |= __kl_bit(change.field);" : "if (change.row) { change.row[GEA_DIRTY] = true; (change.row[GEA_DIRTY_PROPS] ??= new Set()).add(change.field); }";
-  const source = template.replace("__MASK_LOOKUP__", masked ? "const __kl_bit = field => __BIT__;" : "").replace("__PREPARE_MASK__", prepare).replace(
-    "__STORE_FIELDS__",
-    masked ? "if (item[GEA_DIRTY_PROPS]) for (const field of item[GEA_DIRTY_PROPS]) item[GEA_DIRTY] |= __kl_bit(field);" : ""
-  ).replace("__DISPOSE_ENTRY__", masked ? "" : "entry.disposer?.dispose();").replaceAll(
-    "__DISPOSE_ALL__",
-    masked ? "" : "for (let i = 0; i < __kl_entries.length; i++) __kl_entries[i].disposer?.dispose();"
-  );
-  return libExports$1.parse(source, {
-    sourceType: "module",
-    plugins: ["optionalChaining"]
-  }).program.body[0];
-}
-const INLINE_PROP_LIST_COMPACT_ANCHORLESS_BLOCK = listBlock(INLINE_PROP_LIST_COMPACT_ANCHORLESS_SOURCE, false);
-const MASKED_COMPACT_BLOCK = listBlock(INLINE_PROP_LIST_COMPACT_ANCHORLESS_SOURCE, true);
-const INLINE_PROP_LIST_COMPONENT_SOURCE = `{
-  const __kl_container = __CONTAINER__;
-  const __kl_anchor = __ANCHOR__;
-  const __kl_root = __ROOT__;
-  const __kl_key = __KEY__;
-  const __kl_create = __CREATE__;
-  const __kl_patch = __PATCH__;
-  const __kl_raw = (v) => (v && typeof v === "object" && v[GEA_PROXY_RAW]) || v;
-  const __kl_resolve = () => {
-    const v = __kl_root?.[__PROP__];
-    return Array.isArray(v) ? v : [];
-  };
-  let __kl_entries = [];
-  const __kl_byKey = new Map();
-  const __kl_remove = (entry) => {
-    entry.disposer?.dispose();
-    __kl_byKey.delete(entry.key);
-    if (entry.element.parentNode) entry.element.parentNode.removeChild(entry.element);
+  const __kl_clean = item => {
+    if (item?.[GEA_DIRTY]) item[GEA_DIRTY] = false;
+    item?.[GEA_DIRTY_PROPS]?.clear();
   };
   const __kl_make = (item, idx) => {
     const entry = __kl_create(item, idx);
     __kl_byKey.set(entry.key, entry);
-    if (item && typeof item === "object") {
-      item[GEA_DIRTY] = false;
-      item[GEA_DIRTY_PROPS]?.clear();
-    }
+    __kl_clean(item);
     return entry;
   };
-  const __kl_first = __kl_resolve();
-  if (__kl_first.length > 0) {
-    const frag = __kl_container.ownerDocument.createDocumentFragment();
-    for (let i = 0; i < __kl_first.length; i++) {
-      const entry = __kl_make(__kl_first[i], i);
-      __kl_entries.push(entry);
-      frag.appendChild(entry.element);
-    }
-    __kl_container.insertBefore(frag, __kl_anchor);
-  }
-  let __kl_prev = __kl_first;
-  const __kl_reconcile = (arr, changes) => {
+  ${mount}
+  let __kl_prev = __kl_raw(__kl_first);
+  const __kl_reconcile = (arr, changes = []) => {
     if (!Array.isArray(arr)) arr = [];
-    if (changes && changes.length > 0) {
-      let aipuPatchable = true;
-      for (let i = 0; i < changes.length; i++) {
-        const change = changes[i];
-        const idx = change.arix;
-        if (!change.aipu || idx < 0 || idx >= __kl_entries.length || (!change.itemDirty && __kl_entries[idx].key !== __kl_key(change.newValue, idx))) {
-          aipuPatchable = false;
-          break;
-        }
-      }
-      if (aipuPatchable) {
-        const last = changes.length > 1 ? new Map() : null;
-        if (last) for (let i = 0; i < changes.length; i++) last.set(changes[i].arix, i);
-        for (let i = 0; i < changes.length; i++) {
-          const idx = changes[i].arix;
-          if (last && last.get(idx) !== i) continue;
-          const item = changes[i].newValue;
-          __kl_patch(__kl_entries[idx], item, idx);
-          if (item && typeof item === "object") {
-            item[GEA_DIRTY] = false;
-            item[GEA_DIRTY_PROPS]?.clear();
-          }
-        }
-        return;
-      }
-      let dirtyOnly = true;
-      for (let i = 0; i < changes.length; i++) {
-        const change = changes[i];
-        if (change.row) change.row[GEA_DIRTY] = true;
-        if (change.aipu || change.type === "append" || change.type === "remove" || change.type === "delete" || change.type === "reorder") {
-          dirtyOnly = false;
-          break;
-        }
-      }
-      if (dirtyOnly) {
-        const raw = __kl_raw(arr);
-        if (__kl_entries.length === arr.length) {
-          let patched = false;
-          for (let i = 0; i < raw.length; i++) {
-            const item = raw[i];
-            if (item && typeof item === "object" && item[GEA_DIRTY]) {
-              __kl_patch(__kl_entries[i], item, i);
-              item[GEA_DIRTY] = false;
-              item[GEA_DIRTY_PROPS]?.clear();
-              __kl_entries[i].item = item;
-              patched = true;
-            }
-          }
-          if (patched) return;
-        }
-      }
-    }
     const raw = __kl_raw(arr);
-    if (arr === __kl_prev && __kl_entries.length === arr.length) {
-      let structural = false;
-      if (changes && changes.length > 0) {
-        for (let i = 0; i < changes.length; i++) {
-          const change = changes[i];
-          if (change.aipu || change.type === "append" || change.type === "remove" || change.type === "delete" || change.type === "reorder") {
-            structural = true;
-            break;
-          }
-        }
-      }
-      if (!structural) {
-        for (let i = 0; i < raw.length; i++) {
-          const item = raw[i];
-          if (item && typeof item === "object" && item[GEA_DIRTY]) {
-            __kl_patch(__kl_entries[i], item, i);
-            item[GEA_DIRTY] = false;
-            item[GEA_DIRTY_PROPS]?.clear();
-            __kl_entries[i].item = item;
-          }
-        }
-        return;
+    ${direct ? PATCH_BY_FIELD : PATCH_ENTRIES}
+    let indexed = same && changes.length > 0;
+    let dirtyOnly = same;
+    for (const change of changes) {
+      // Derive dirty fields for each observer even on a structural update.
+      // An earlier observer may already have cleared the row.
+      ${kind === "component" ? "if (change.row) change.row[GEA_DIRTY] = true;" : "__PREPARE_MASK__"}
+      if (change.aipu || change.type !== "update") dirtyOnly = false;
+      if (indexed) {
+        const idx = change.arix;
+        if (!change.aipu || idx < 0 || idx >= raw.length || __kl_entries[idx].key !== ${rowKey("raw[idx]", "idx")}) indexed = false;
       }
     }
-    const newLen = arr.length;
-    const oldLen = __kl_entries.length;
-    if (newLen === 0) {
-      for (let i = oldLen - 1; i >= 0; i--) __kl_remove(__kl_entries[i]);
-      __kl_entries = [];
-      __kl_byKey.clear();
-      __kl_prev = arr;
+    if (indexed) {
+      // Read the final value at each position even when it was written
+      // several times. Updating the entry also marks that value as seen.
+      for (const change of changes) {
+        const idx = change.arix;
+        const item = arr[idx];
+        const entry = __kl_entries[idx];
+        if (entry.item !== __kl_raw(item) || item?.[GEA_DIRTY] || change.itemDirty) {
+          __kl_clean(item);
+          __kl_patch(entry, item, idx);
+        }
+      }
       return;
     }
+    if (dirtyOnly) {
+      let i = 0;
+      for (; i < raw.length; i++) {
+        const item = raw[i];
+        if (item?.[GEA_DIRTY]) {
+          const entry = __kl_entries[i];
+          if (entry.key !== ${rowKey("item", "i")}) break;
+          __STORE_FIELDS__
+          __kl_patch(entry, arr[i], i);
+          __kl_clean(item);
+        }
+      }
+      if (i === raw.length) return;
+    }
+    ${direct ? "" : "const newLen = arr.length; const oldLen = __kl_entries.length;"}
+    // A retained entry's new slot points back to it. The identity check
+    // also handles a stale slot without a second array of visited flags.
     const nextEntries = new Array(newLen);
-    const seenOld = new Array(oldLen).fill(false);
-    for (let i = 0; i < oldLen; i++) __kl_entries[i]._i = i;
     for (let i = 0; i < newLen; i++) {
-      const entry = __kl_byKey.get(__kl_key(arr[i], i));
+      const entry = __kl_byKey.get(${rowKey("raw[i]", "i")});
       if (entry) {
-        seenOld[entry._i] = true;
+        entry._i = i;
         nextEntries[i] = entry;
       }
     }
     for (let i = oldLen - 1; i >= 0; i--) {
-      if (!seenOld[i]) __kl_remove(__kl_entries[i]);
+      const entry = __kl_entries[i];
+      if (nextEntries[entry._i] !== entry) __kl_remove(entry);
     }
-    let nextRef = __kl_anchor;
+    let nextRef = ${anchorless ? "null" : "__kl_anchor"};
     for (let i = newLen - 1; i >= 0; i--) {
       let entry = nextEntries[i];
       if (!entry) {
         entry = __kl_make(arr[i], i);
-      } else if (entry.item !== __kl_raw(arr[i])) {
+      } else if (entry.item !== __kl_raw(raw[i]) || raw[i]?.[GEA_DIRTY]) {
+        // A replacement may differ in fields outside the last edit.
+        __kl_clean(raw[i]);
         __kl_patch(entry, arr[i], i);
       }
       if (entry.element.parentNode !== __kl_container || entry.element.nextSibling !== nextRef) __kl_container.insertBefore(entry.element, nextRef);
@@ -47594,7 +47455,6 @@ const INLINE_PROP_LIST_COMPONENT_SOURCE = `{
       nextRef = entry.element;
     }
     __kl_entries = nextEntries;
-    __kl_prev = arr;
   };
   if (__kl_root && typeof __kl_root.observe === "function") {
     const off = __kl_root.observe(__PROP__, (_value, changes) => {
@@ -47603,55 +47463,23 @@ const INLINE_PROP_LIST_COMPONENT_SOURCE = `{
     __DISPOSER__.add(off);
   }
 }`;
-const INLINE_PROP_LIST_COMPONENT_BLOCK = libExports$1.parse(INLINE_PROP_LIST_COMPONENT_SOURCE, {
-  sourceType: "module",
-  plugins: ["optionalChaining"]
-}).program.body[0];
-const INLINE_PROP_LIST_COMPONENT_ANCHORLESS_SOURCE = INLINE_PROP_LIST_COMPONENT_SOURCE.replace(
-  "  const __kl_anchor = __ANCHOR__;\n",
-  ""
-).replaceAll("__kl_container.insertBefore(frag, __kl_anchor);", "__kl_container.appendChild(frag);").replace("    let nextRef = __kl_anchor;", "    let nextRef = null;");
-const INLINE_PROP_LIST_COMPONENT_ANCHORLESS_BLOCK = libExports$1.parse(INLINE_PROP_LIST_COMPONENT_ANCHORLESS_SOURCE, {
-  sourceType: "module",
-  plugins: ["optionalChaining"]
-}).program.body[0];
-const INLINE_PROP_LIST_COMPONENT_ID_SOURCE = INLINE_PROP_LIST_COMPONENT_SOURCE.replace(
-  "  const __kl_key = __KEY__;\n",
-  ""
-).replace("__kl_byKey.get(__kl_key(arr[i], i))", "__kl_byKey.get(arr[i].id)").replaceAll("__kl_key(change.newValue, idx)", "change.newValue.id");
-const INLINE_PROP_LIST_COMPONENT_ID_BLOCK = libExports$1.parse(INLINE_PROP_LIST_COMPONENT_ID_SOURCE, {
-  sourceType: "module",
-  plugins: ["optionalChaining"]
-}).program.body[0];
-const INLINE_PROP_LIST_COMPONENT_ID_ANCHORLESS_SOURCE = INLINE_PROP_LIST_COMPONENT_ANCHORLESS_SOURCE.replace(
-  "  const __kl_key = __KEY__;\n",
-  ""
-).replace("__kl_byKey.get(__kl_key(arr[i], i))", "__kl_byKey.get(arr[i].id)").replaceAll("__kl_key(change.newValue, idx)", "change.newValue.id");
-const INLINE_PROP_LIST_COMPONENT_ID_ANCHORLESS_BLOCK = libExports$1.parse(INLINE_PROP_LIST_COMPONENT_ID_ANCHORLESS_SOURCE, {
-  sourceType: "module",
-  plugins: ["optionalChaining"]
-}).program.body[0];
+  const block = listBlock(source, kind === "masked");
+  entryTemplates.set(key, block);
+  return block;
+}
 function buildInlinePropKeyedListBlock(options) {
   options.ctx.importsNeeded.add("GEA_DIRTY");
   options.ctx.importsNeeded.add("GEA_DIRTY_PROPS");
-  const directIdKey = isDirectIdKey(options.keyFn);
+  const keyField = directKeyField(options.keyFn);
   let sourceBlock;
-  if (options.componentCompact && options.anchorless && directIdKey) {
-    sourceBlock = INLINE_PROP_LIST_COMPONENT_ID_ANCHORLESS_BLOCK;
-  } else if (options.componentCompact && options.anchorless) {
-    sourceBlock = INLINE_PROP_LIST_COMPONENT_ANCHORLESS_BLOCK;
-  } else if (options.componentCompact && directIdKey) {
-    sourceBlock = INLINE_PROP_LIST_COMPONENT_ID_BLOCK;
-  } else if (options.componentCompact) {
-    sourceBlock = INLINE_PROP_LIST_COMPONENT_BLOCK;
-  } else if (options.compact && options.anchorless) {
+  if (options.compact && options.anchorless) {
     sourceBlock = options.fieldMask ? MASKED_COMPACT_BLOCK : INLINE_PROP_LIST_COMPACT_ANCHORLESS_BLOCK;
-  } else if (options.anchorless) {
-    sourceBlock = options.fieldMask ? MASKED_INLINE_PROP_LIST_ANCHORLESS_BLOCK : INLINE_PROP_LIST_ANCHORLESS_BLOCK;
   } else {
-    sourceBlock = options.fieldMask ? MASKED_INLINE_PROP_LIST_BLOCK : INLINE_PROP_LIST_BLOCK;
+    const kind = options.componentCompact ? "component" : options.fieldMask ? "masked" : "plain";
+    sourceBlock = entryBlock(kind, !!keyField, !!options.anchorless);
   }
   const block = libExports.cloneNode(sourceBlock, true, true);
+  if (options.renderedIndex) updateRenderedIndices(block);
   const anchorExpr = options.anchorless ? libExports.nullLiteral() : options.anchorId;
   replacePlaceholders(block, {
     __ANCHOR__: anchorExpr,
@@ -47660,6 +47488,14 @@ function buildInlinePropKeyedListBlock(options) {
     __DISPOSER__: libExports.identifier(options.ctx.names.disposer),
     __PROP__: libExports.stringLiteral(options.prop),
     __KEY__: options.keyFn,
+    ...keyField ? { __KEY_FIELD__: keyField } : {},
+    ...options.compact ? {
+      __PATCH_ROW__: options.compact.patch,
+      __CREATE_ROW__: options.compact.create,
+      __VIEW__: options.compact.view,
+      __KEY_FIELD__: options.compact.key,
+      __KEY_NAME__: libExports.stringLiteral(options.compact.key.name)
+    } : {},
     __CREATE__: options.createEntryArrow,
     __PATCH__: options.patchEntryArrow,
     ...options.fieldMask ? { __BIT__: options.fieldMask } : {}
@@ -47667,6 +47503,23 @@ function buildInlinePropKeyedListBlock(options) {
   replaceByKeyMarker(block, options.relMatches);
   if (options.ctx.embedded) rewriteObserveReconcileForEmbedded(block);
   return block;
+}
+const REFRESH_POSITIONS = libExports$1.parse(`
+  for (let i = 0; i < __kl_entries.length; i++) {
+    const position = __kl_entries[i].position;
+    if (position.current !== i) {
+      position.current = i;
+      position._fire();
+    }
+  }`).program.body[0];
+function updateRenderedIndices(block) {
+  libExports.traverseFast(block, (node) => {
+    if (!libExports.isArrowFunctionExpression(node) || !libExports.isBlockStatement(node.body)) return;
+    const [stmt] = node.body.body;
+    if (libExports.isExpressionStatement(stmt) && libExports.isCallExpression(stmt.expression) && libExports.isIdentifier(stmt.expression.callee, { name: "__kl_reconcile" })) {
+      node.body.body.push(libExports.cloneNode(REFRESH_POSITIONS, true, true));
+    }
+  });
 }
 function rewriteObserveReconcileForEmbedded(node) {
   if (!node || typeof node !== "object") return;
@@ -47682,11 +47535,12 @@ function rewriteObserveReconcileForEmbedded(node) {
     rewriteObserveReconcileForEmbedded(node[key]);
   }
 }
-function isDirectIdKey(expr) {
-  if (!libExports.isArrowFunctionExpression(expr) || expr.params.length === 0) return false;
-  const firstParam = expr.params[0];
-  if (!libExports.isIdentifier(firstParam)) return false;
-  return libExports.isMemberExpression(expr.body) && !expr.body.computed && libExports.isIdentifier(expr.body.object, { name: firstParam.name }) && libExports.isIdentifier(expr.body.property, { name: "id" });
+function directKeyField(expr) {
+  if (!libExports.isArrowFunctionExpression(expr)) return;
+  const [item] = expr.params;
+  const key = expr.body;
+  if (libExports.isIdentifier(item) && libExports.isMemberExpression(key) && !key.computed && libExports.isIdentifier(key.object, { name: item.name }) && libExports.isIdentifier(key.property))
+    return key.property;
 }
 function replaceByKeyMarker(node, relMatches) {
   const createByKeyAssignments = () => relMatches.filter((m) => m.useByKey).map(
@@ -47745,13 +47599,17 @@ function emitKeyedListSlot(slot, stmts, ctx) {
   const anchorId = libExports.identifier("anchor" + slot.index);
   const anchorless = !!slot.payload?.anchorless;
   const parentId = libExports.identifier("parent" + slot.index);
-  const sourcePathOrGetter = expressionToPathOrGetter(slot.expr, ctx, { allowForeignRoot: true });
+  const sourcePathOrGetter = expressionToPathOrGetter(slot.expr, ctx, {
+    allowForeignRoot: true
+  });
   const callback = slot.payload.mapCallback;
   const cb = libExports.isArrowFunctionExpression(callback) || libExports.isFunctionExpression(callback) ? prepareRowCallback(callback) : callback;
   const row = buildKeyedListParams(cb, ctx.names);
   const { itemParam, idxParam, keyFn, keyItemName, keyIdxName, substitutedKeyExpr } = row;
+  const handlers = [];
   const savedBindings = installRowBindings(ctx, row);
   const { createItem, writes, patchRowExpr, relMatches, rowEventTypes, rowFastEventTypes, prevRowHandlers } = buildKeyedListCreateItem({
+    handlers,
     cbBody: cb?.body,
     itemParam,
     idxParam,
@@ -47777,18 +47635,20 @@ function emitKeyedListSlot(slot, stmts, ctx) {
   const hasOnlyByKeyRelationalClasses = relMatches.every((m) => m.useByKey);
   const canUseSimpleKeyedList = sourcePathOrGetter.kind === "path" && hasOnlyByKeyRelationalClasses;
   const singleProp = canUseSimpleKeyedList ? extractSingleProp(sourcePathOrGetter.value) : null;
-  const compact = !!singleProp && isBenchmarkShapedInlineList({
-    anchorless,
-    singleProp,
-    sourceExpr: slot.expr,
-    substitutedKeyExpr,
-    itemParam,
-    relMatches,
-    patchRowExpr
-  });
-  const fieldMask = singleProp && !needsItemProxy && !needsRowDisposer && !ctx.embedded ? specializeDirtyMask(patchRowExpr, writes) : null;
+  const renderedIndex = !!(singleProp && !ctx.embedded && cb?.params?.[1] && // An index used as the key cannot move to another position.
+  !(libExports.isIdentifier(idxParam) && libExports.isIdentifier(substitutedKeyExpr, { name: idxParam.name })) && bindRenderedIndex(createItem, ctx.importsNeeded));
+  const compactKey = singleProp && anchorless && !renderedIndex && isLowercaseJsxTagRoot(cb?.body) && !ctx.embedded && !needsItemProxy && !needsRowDisposer && patchRowExpr && libExports.isMemberExpression(slot.expr) && !slot.expr.computed && libExports.isIdentifier(slot.expr.object) && libExports.isIdentifier(itemParam) && libExports.isMemberExpression(substitutedKeyExpr) && !substitutedKeyExpr.computed && libExports.isIdentifier(substitutedKeyExpr.object, { name: itemParam.name }) && libExports.isIdentifier(substitutedKeyExpr.property) ? substitutedKeyExpr.property : void 0;
+  const view = libExports.identifier("__view_" + listId);
+  if (compactKey) {
+    const init = bindListView(handlers, view, compactKey, slot.expr);
+    stmts.push(libExports.variableDeclaration("const", [libExports.variableDeclarator(view, init)]));
+  }
+  const fieldMask = singleProp && !needsItemProxy && !needsRowDisposer && !ctx.embedded ? specializeDirtyMask(patchRowExpr, writes, !!compactKey) : null;
   if (relMatches.length > 0) {
-    for (const m of relMatches) emitRelationalClassSetup(m, stmts, ctx, { inlineDirectProp: compact });
+    for (const m of relMatches)
+      emitRelationalClassSetup(m, stmts, ctx, {
+        inlineDirectProp: !!compactKey
+      });
   }
   if (anchorless && !singleProp) {
     stmts.push(
@@ -47804,8 +47664,8 @@ function emitKeyedListSlot(slot, stmts, ctx) {
     );
   }
   const eventContainer = anchorless ? parentId : libExports.memberExpression(anchorId, libExports.identifier("parentNode"));
-  emitListScopedEventInstalls(eventContainer, rowEventTypes, "delegateEvent", stmts, ctx);
-  emitListScopedEventInstalls(eventContainer, rowFastEventTypes, "delegateEventFast", stmts, ctx);
+  for (const type of rowEventTypes) emitEventInstall(eventContainer, type, false, stmts, ctx);
+  for (const type of rowFastEventTypes) emitEventInstall(eventContainer, type, true, stmts, ctx);
   const entryArrowOptions = {
     names: ctx.names,
     ciName,
@@ -47813,6 +47673,8 @@ function emitKeyedListSlot(slot, stmts, ctx) {
     rqName,
     needsItemProxy,
     needsRowDisposer,
+    sharedItem: handlers.some((handler) => handler.item),
+    renderedIndex,
     patchRowExpr,
     substitutedKeyExpr,
     keyItemName,
@@ -47832,10 +47694,11 @@ function emitKeyedListSlot(slot, stmts, ctx) {
         keyFn,
         createEntryArrow,
         patchEntryArrow,
+        compact: compactKey ? { key: compactKey, patch: libExports.identifier(prName), create: libExports.identifier(ciName), view } : void 0,
         relMatches,
         fieldMask,
-        compact,
         componentCompact,
+        renderedIndex,
         ctx
       })
     );
@@ -47880,18 +47743,6 @@ function emitKeyedListSlot(slot, stmts, ctx) {
   stmts.push(libExports.expressionStatement(libExports.callExpression(libExports.identifier("keyedList"), [cfg])));
   ctx._rowEventHandlers = prevRowHandlers;
 }
-function isBenchmarkShapedInlineList(options) {
-  if (!options.anchorless || options.singleProp !== "data" || !options.patchRowExpr) return false;
-  if (!libExports.isMemberExpression(options.sourceExpr) || options.sourceExpr.computed) return false;
-  if (!libExports.isIdentifier(options.sourceExpr.object, { name: "store" })) return false;
-  if (!libExports.isIdentifier(options.sourceExpr.property, { name: "data" })) return false;
-  if (!libExports.isIdentifier(options.itemParam)) return false;
-  const key = options.substitutedKeyExpr;
-  if (!key || !libExports.isMemberExpression(key) || key.computed || !libExports.isIdentifier(key.object, { name: options.itemParam.name }) || !libExports.isIdentifier(key.property, { name: "id" })) {
-    return false;
-  }
-  return options.relMatches.length > 0 && options.relMatches.every((m) => m.useByKey);
-}
 function extractSingleProp(path) {
   if (!libExports.isArrayExpression(path) || path.elements.length !== 1) return null;
   const element = path.elements[0];
@@ -47903,48 +47754,20 @@ function resolveListRoot(sourceExpr, sourcePathOrGetter, ctx) {
   const info = tryExtractPathAndRoot(sourceExpr);
   return info && !libExports.isThisExpression(info.root) ? info.root : ctx.reactiveRoot;
 }
-function emitListScopedEventInstalls(container, rowEventTypes, helperName, stmts, ctx) {
-  if (rowEventTypes.size === 0) return;
-  for (const evType of rowEventTypes) {
-    const actualHelper = helperName === "delegateEventFast" && evType === "click" ? "delegateClick" : helperName;
-    if (actualHelper === "delegateClick") {
-      if (ctx._documentClickDelegateInstalled || pendingEventsWillInstallDelegateClick$1(ctx)) continue;
-      ctx._documentClickDelegateInstalled = true;
-      ctx.importsNeeded.add("ensureClickDelegate");
-      stmts.push(libExports.expressionStatement(libExports.callExpression(libExports.identifier("ensureClickDelegate"), [libExports.cloneNode(container)])));
-      continue;
-    }
-    ctx.importsNeeded.add(actualHelper);
-    const args = [
-      libExports.cloneNode(container),
-      libExports.stringLiteral(evType),
-      libExports.arrayExpression([]),
-      libExports.identifier(ctx.names.disposer)
-    ];
-    stmts.push(libExports.expressionStatement(libExports.callExpression(libExports.identifier(actualHelper), args)));
-  }
-}
-function pendingEventsWillInstallDelegateClick$1(ctx) {
-  const events = ctx._pendingEvents;
-  if (!events || events.length === 0) return false;
-  let hasClick = false;
-  for (const event of events) {
-    if (event.eventType !== "click") continue;
-    hasClick = true;
-    if (event.needsCurrentTarget) return false;
-  }
-  return hasClick;
-}
-function specializeDirtyMask(patch, writes) {
+function specializeDirtyMask(patch, writes, direct) {
   if (!writes || !libExports.isArrowFunctionExpression(patch) || !libExports.isBlockStatement(patch.body)) return null;
   const keys = [...new Set(writes.values())];
   if (!keys.length || keys.length > 30) return null;
   const mask = libExports.identifier("__mask");
   const dirty = libExports.memberExpression(libExports.identifier("item"), libExports.identifier("GEA_DIRTY"), true);
   const bits = libExports.binaryExpression(">>>", dirty, libExports.numericLiteral(1));
-  patch.body.body.unshift(
-    libExports.variableDeclaration("const", [libExports.variableDeclarator(mask, libExports.logicalExpression("||", bits, libExports.numericLiteral(-1)))])
-  );
+  let value = libExports.logicalExpression("||", bits, libExports.numericLiteral(-1));
+  if (direct) {
+    const fieldMask = libExports.identifier("__fieldMask");
+    patch.params.push(fieldMask);
+    value = libExports.logicalExpression("??", fieldMask, value);
+  }
+  patch.body.body.unshift(libExports.variableDeclaration("const", [libExports.variableDeclarator(mask, value)]));
   for (const [guard, field] of writes) {
     guard.test = libExports.binaryExpression("&", mask, libExports.numericLiteral(2 ** (keys.indexOf(field) + 1)));
   }
@@ -49371,32 +49194,8 @@ function emitDirectFnSlot(slot, stmts, ctx) {
 function emitDirectFnEventInstalls(slot, root, stmts, ctx) {
   const events = ctx.directFnEventTypes?.get(slot.payload.tag);
   if (!events) return;
-  for (const eventType of events.eventTypes) emitEmptyEventInstall(root, eventType, false, stmts, ctx);
-  for (const eventType of events.fastEventTypes) emitEmptyEventInstall(root, eventType, true, stmts, ctx);
-}
-function emitEmptyEventInstall(root, eventType, fast, stmts, ctx) {
-  const helperName = fast && eventType === "click" ? "delegateClick" : "delegateEvent";
-  if (helperName === "delegateClick") {
-    if (ctx._documentClickDelegateInstalled || pendingEventsWillInstallDelegateClick(ctx)) return;
-    ctx._documentClickDelegateInstalled = true;
-    ctx.importsNeeded.add("ensureClickDelegate");
-    stmts.push(libExports.expressionStatement(libExports.callExpression(libExports.identifier("ensureClickDelegate"), [libExports.cloneNode(root)])));
-    return;
-  }
-  ctx.importsNeeded.add(helperName);
-  const args = [libExports.cloneNode(root), libExports.stringLiteral(eventType), libExports.arrayExpression([]), libExports.identifier(ctx.names.disposer)];
-  stmts.push(libExports.expressionStatement(libExports.callExpression(libExports.identifier(helperName), args)));
-}
-function pendingEventsWillInstallDelegateClick(ctx) {
-  const events = ctx._pendingEvents;
-  if (!events || events.length === 0) return false;
-  let hasClick = false;
-  for (const event of events) {
-    if (event.eventType !== "click") continue;
-    hasClick = true;
-    if (event.needsCurrentTarget) return false;
-  }
-  return hasClick;
+  for (const eventType of events.eventTypes) emitEventInstall(root, eventType, false, stmts, ctx);
+  for (const eventType of events.fastEventTypes) emitEventInstall(root, eventType, true, stmts, ctx);
 }
 function buildDirectPropsArgs(attrs, propNames, ctx) {
   const values = /* @__PURE__ */ new Map();
@@ -50130,11 +49929,13 @@ function compileJsxToBlockWithSlots(jsxRoot, ctx) {
     });
   }
   const tplName = "_tpl" + ctx.tplCounter++;
-  ctx.templateDecls.push(...emitTemplateDecl(spec.html, tplName));
+  const sharedParser = !ctx.embedded && canShareTemplateParser(spec.html);
+  if (sharedParser) ctx.importsNeeded.add("parseTemplateRoot");
+  ctx.templateDecls.push(...emitTemplateDecl(spec.html, tplName, sharedParser));
   const stmts = [];
   stmts.push(
     libExports.variableDeclaration("const", [
-      libExports.variableDeclarator(libExports.identifier("root"), emitTemplateCloneExpression(tplName, spec.html))
+      libExports.variableDeclarator(libExports.identifier("root"), emitTemplateCloneExpression(tplName, spec.html, sharedParser))
     ])
   );
   const walkCache = /* @__PURE__ */ new Map();
@@ -50147,7 +49948,7 @@ function compileJsxToBlockWithSlots(jsxRoot, ctx) {
   ctx._documentClickDelegateInstalled = false;
   for (const slot of spec.slots) emitSlot(slot, stmts, ctx);
   const events = ctx._pendingEvents;
-  ctx._pendingEvents = savedPending;
+  ctx._pendingEvents = [];
   ctx._inputValueExprByEventSlot = savedInputValueExprByEventSlot;
   if (events.length > 0) {
     const groups = /* @__PURE__ */ new Map();
@@ -50157,31 +49958,40 @@ function compileJsxToBlockWithSlots(jsxRoot, ctx) {
       else groups.set(e.eventType, [e]);
     }
     for (const [eventType, eventSlots] of groups) {
-      const canUseFastDelegate = eventSlots.every((event) => !event.needsCurrentTarget);
-      if (ctx._inKeyedListRow) {
+      const simpleClick = eventType === "click" && eventSlots.every((event) => !event.needsCurrentTarget);
+      if (ctx._inKeyedListRow || !ctx.embedded) {
+        if (ctx._inKeyedListRow) {
+          const types = simpleClick ? ctx._rowFastEventTypes : ctx._rowEventTypes;
+          types.add(eventType);
+        } else {
+          emitEventInstall(libExports.identifier("root"), eventType, simpleClick, stmts, ctx);
+        }
         for (const event of eventSlots) {
-          const k = canUseFastDelegate && eventType === "click" ? "__gc" : (event.needsCurrentTarget ? "__onct_" : "__on_") + eventType;
+          const key = simpleClick ? "__gc" : (event.needsCurrentTarget ? "__onct_" : "__on_") + eventType;
+          const computed = !libExports.isValidIdentifier(key);
           const handler = event.handler ? libExports.cloneNode(event.handler) : libExports.identifier("h" + event.slotIndex);
           stmts.push(
             libExports.expressionStatement(
               libExports.assignmentExpression(
                 "=",
-                libExports.memberExpression(libExports.identifier("evt" + event.slotIndex), libExports.identifier(k)),
+                libExports.memberExpression(
+                  libExports.identifier("evt" + event.slotIndex),
+                  computed ? libExports.stringLiteral(key) : libExports.identifier(key),
+                  computed
+                ),
                 handler
               )
             )
           );
         }
-        if (canUseFastDelegate && eventType === "click") ctx._rowFastEventTypes.add(eventType);
-        else ctx._rowEventTypes.add(eventType);
       } else {
+        const helperName = simpleClick ? "delegateClick" : "delegateEvent";
         const pairs = eventSlots.map((event) => {
           const handler = event.handler ? libExports.cloneNode(event.handler) : libExports.identifier("h" + event.slotIndex);
           const pair = [libExports.identifier("evt" + event.slotIndex), handler];
           if (!event.needsCurrentTarget) pair.push(libExports.booleanLiteral(false));
           return libExports.arrayExpression(pair);
         });
-        const helperName = canUseFastDelegate ? eventType === "click" ? "delegateClick" : "delegateEvent" : "delegateEvent";
         ctx.importsNeeded.add(helperName);
         const args = helperName === "delegateClick" ? [libExports.identifier("root"), libExports.arrayExpression(pairs)] : [
           libExports.identifier("root"),
@@ -50194,6 +50004,7 @@ function compileJsxToBlockWithSlots(jsxRoot, ctx) {
       }
     }
   }
+  ctx._pendingEvents = savedPending;
   ctx._documentClickDelegateInstalled = savedDocumentClickDelegateInstalled;
   stmts.push(libExports.returnStatement(libExports.identifier("root")));
   return { block: libExports.blockStatement(stmts), slots: spec.slots };

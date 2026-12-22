@@ -8,10 +8,11 @@ Vite plugin that powers [Gea](https://www.npmjs.com/package/@geajs/core)'s compi
 ## Installation
 
 ```bash
-npm install -D @geajs/vite-plugin
+npm install @geajs/core@^1.5.4
+npm install -D @geajs/vite-plugin@^1.5.4 vite@^8
 ```
 
-Requires `vite` ^7.3.1 as a peer dependency.
+Upgrade the plugin and core together. The plugin generates imports from `@geajs/core/compiler-runtime` that require core 1.5.4 or later in the 1.x series. Projects that supply core through a Vite alias can omit the npm peer.
 
 ## Configuration
 

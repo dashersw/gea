@@ -1,6 +1,6 @@
 {
   "name": "@geajs/vite-plugin",
-  "version": "1.5.3",
+  "version": "1.5.4",
   "description": "Vite plugin for Gea framework - JSX/TSX transform, reactivity, HMR",
   "type": "module",
   "main": "./dist/index.mjs",
@@ -78,6 +78,12 @@
     "typescript": "^6.0.3"
   },
   "peerDependencies": {
+    "@geajs/core": "^1.5.4",
     "vite": "^8.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@geajs/core": {
+      "optional": true
+    }
   }
 }
