@@ -23,7 +23,7 @@ import { GEA_OBSERVE_DIRECT, GEA_SET_PROPS } from '../../../gea/src/runtime/inte
 import { CompiledStore } from '../../../gea/src/runtime/compiled-store'
 import { assignLeanRows, CompiledLeanStore } from '../../../gea/src/runtime/compiled-lean-store'
 import { subscribe, readPath } from '../../../gea/src/runtime/subscribe'
-import { withTracking } from '../../../gea/src/runtime/with-tracking'
+import { untrack, withTracking } from '../../../gea/src/runtime/with-tracking'
 import { patch } from '../../../gea/src/runtime/patch'
 import { reactiveText, reactiveTextValue } from '../../../gea/src/runtime/reactive-text'
 import { reactiveAttr } from '../../../gea/src/runtime/reactive-attr'
@@ -80,6 +80,7 @@ export const geaRuntimeForEval: Record<string, unknown> = {
   assignLeanRows,
   subscribe,
   readPath,
+  untrack,
   withTracking,
   patch,
   reactiveText,

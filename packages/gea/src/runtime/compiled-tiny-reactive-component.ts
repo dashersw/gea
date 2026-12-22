@@ -1,4 +1,4 @@
-import { classWriter, defineReadOnly } from './component-props'
+import { classWriter, createComponentProps } from './component-props'
 import { GEA_CREATE_TEMPLATE, GEA_DOM_COMPONENT, GEA_ELEMENT } from './symbols'
 import { GEA_DISPOSER, GEA_OBSERVE_DIRECT, GEA_SET_PROPS } from './internal-symbols'
 import { createDisposer, type Disposer } from './disposer'
@@ -42,10 +42,7 @@ export class CompiledTinyReactiveComponent<P extends Record<string, any> = Recor
   }
 
   [GEA_SET_PROPS](thunks: PropThunks<P>): void {
-    const out: Partial<P> = {}
-    const define = classWriter(this) ?? defineReadOnly
-    for (const key in thunks) define(out, key, thunks[key])
-    this.props = out as P
+    this.props = createComponentProps<P>(thunks, classWriter(this))
   }
 
   render(parent: Node, _index?: number): void {

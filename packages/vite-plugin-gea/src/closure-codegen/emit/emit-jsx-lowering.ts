@@ -1,4 +1,4 @@
-import type { ClassMethod, Statement } from '@babel/types'
+import type { BlockStatement, ClassMethod, Statement } from '@babel/types'
 
 import { t } from '../../utils/babel-interop.ts'
 
@@ -153,13 +153,21 @@ export function containsJsx(node: any): boolean {
   return false
 }
 
-/** Replace JSX nodes inside an expression with block-IIFE returns. */
+// A lazy JSX factory can run inside another component's tracked binding.
+// Its own bindings establish their own scopes. Keep surrounding expressions
+// (including conditions and primitive children) in the caller's scope.
+export function emitNodeFactoryCall(block: BlockStatement, ctx: EmitContext) {
+  const factory = t.arrowFunctionExpression([], block)
+  if (ctx.embedded) return t.callExpression(factory, [])
+  ctx.importsNeeded.add('untrack')
+  return t.callExpression(t.identifier('untrack'), [factory])
+}
+
+/** Replace JSX nodes inside an expression with calls to their DOM factories. */
 export function lowerJsxInExpression(expr: any, ctx: EmitContext): any {
   if (!expr) return expr
   if (t.isJSXElement(expr) || t.isJSXFragment(expr)) {
-    const block = compileJsxToBlock(expr, ctx)
-    // `(() => { <block with return root> })()`
-    return t.callExpression(t.arrowFunctionExpression([], block), [])
+    return emitNodeFactoryCall(compileJsxToBlock(expr, ctx), ctx)
   }
   if (t.isConditionalExpression(expr)) {
     return {

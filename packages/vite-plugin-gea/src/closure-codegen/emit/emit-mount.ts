@@ -1,11 +1,11 @@
-import type { Expression, Statement } from '@babel/types'
+import type { BlockStatement, Expression, Statement } from '@babel/types'
 
 import { t } from '../../utils/babel-interop.ts'
 
 import type { EmitContext } from './emit-context.ts'
 import { compileJsxToBlock } from './emit-core.ts'
 import { substituteBindings } from './emit-substitution.ts'
-import { containsJsx, lowerJsxInExpression } from './emit-jsx-lowering.ts'
+import { containsJsx, emitNodeFactoryCall, lowerJsxInExpression } from './emit-jsx-lowering.ts'
 import { buildMapBranchFn } from './emit-map-branch.ts'
 import type { Slot } from '../generator.ts'
 
@@ -313,14 +313,11 @@ function hasChildrenAttr(attrs: any[]): boolean {
   return false
 }
 
-/**
- * Build a `() => children` thunk for a component's JSX children. Returns null
- * if the children can't be represented.
- *
- * For Node-returning children (JSX elements/fragments), the thunk is wrapped
- * in a lazy memo so the child DOM is created exactly once — otherwise the
- * child's `{props.children}` slot would re-clone and break identity.
- */
+function nodeChildrenThunk(block: BlockStatement, ctx: EmitContext) {
+  return t.arrowFunctionExpression([], ctx.embedded ? block : emitNodeFactoryCall(block, ctx))
+}
+
+/** Build a lazy children prop. The receiving component caches DOM nodes. */
 function buildChildrenThunk(children: any[], ctx: EmitContext): Expression | null {
   if (children.length === 0) return null
   if (children.length === 1) {
@@ -350,7 +347,7 @@ function buildChildrenThunk(children: any[], ctx: EmitContext): Expression | nul
           // It returns an arrow `(d) => <span>...</span>`; we need `() => ...` instead.
           const branchFn = buildMapBranchFn(substituted, ctx) as any
           // branchFn.body is a BlockStatement returning the span; lift it into a no-arg thunk.
-          return t.arrowFunctionExpression([], branchFn.body)
+          return nodeChildrenThunk(branchFn.body, ctx)
         }
       }
       // Otherwise lower any JSX inside the expression (arrow bodies, ternary, etc.).
@@ -358,14 +355,14 @@ function buildChildrenThunk(children: any[], ctx: EmitContext): Expression | nul
     }
     if (t.isJSXElement(c) || t.isJSXFragment(c)) {
       const block = compileJsxToBlock(c, ctx)
-      return t.arrowFunctionExpression([], block)
+      return nodeChildrenThunk(block, ctx)
     }
     return null
   }
   // Multiple children — wrap in a JSX fragment and recursively compile.
   const frag = t.jsxFragment(t.jsxOpeningFragment(), t.jsxClosingFragment(), children)
   const block = compileJsxToBlock(frag, ctx)
-  return t.arrowFunctionExpression([], block)
+  return nodeChildrenThunk(block, ctx)
 }
 
 /**

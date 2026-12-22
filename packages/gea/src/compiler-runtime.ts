@@ -1,6 +1,7 @@
 export { countStoreRows, filterStoreRows, findStoreRow } from './runtime/find-store-row'
 export { parseTemplateRoot } from './runtime/template-root'
 export { writeProp, writeProps, propWriter, localWriter } from './runtime/component-props'
+export { untrack } from './runtime/with-tracking'
 export { createDisposer, NOOP_DISPOSER } from './runtime/disposer'
 export { scheduleAfterRenderAsync } from './runtime/after-render-async'
 export { CompiledComponent } from './runtime/compiled-component'
