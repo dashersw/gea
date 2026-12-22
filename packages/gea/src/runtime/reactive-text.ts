@@ -31,7 +31,7 @@ export function reactiveText(
       const frag = document.createDocumentFragment()
       const nodes: Node[] = []
       for (const item of v) {
-        if (item == null) continue
+        if (item == null || typeof item === 'boolean') continue
         if (typeof (item as Node).nodeType === 'number') {
           frag.appendChild(item as Node)
           nodes.push(item as Node)

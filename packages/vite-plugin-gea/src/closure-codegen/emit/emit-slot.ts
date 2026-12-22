@@ -13,6 +13,7 @@ import { emitEventInstall } from './emit-event-install.ts'
 import { eventHandlerNeedsCurrentTarget } from './emit-event-current-target.ts'
 import { normalizeEventAttrName, type Slot } from '../generator.ts'
 import { classifyAttrKind } from '../generator/generator-attrs.ts'
+import { textValueExpression } from '../utils/text-value.ts'
 
 export function emitSlot(slot: Slot, stmts: Statement[], ctx: EmitContext): void {
   // Substitute destructured identifiers with their source expressions so tracking works
@@ -437,14 +438,7 @@ function emitTextWrite(textId: Expression, expr: Expression, slotIndex: number, 
   return t.blockStatement([
     t.variableDeclaration('const', [t.variableDeclarator(value, expr)]),
     t.expressionStatement(
-      t.assignmentExpression(
-        '=',
-        t.memberExpression(textId, t.identifier('nodeValue')),
-        t.templateLiteral(
-          [t.templateElement({ raw: '', cooked: '' }), t.templateElement({ raw: '', cooked: '' }, true)],
-          [t.logicalExpression('??', t.cloneNode(value), t.stringLiteral(''))],
-        ),
-      ),
+      t.assignmentExpression('=', t.memberExpression(textId, t.identifier('nodeValue')), textValueExpression(value)),
     ),
   ])
 }

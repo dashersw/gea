@@ -446,11 +446,14 @@ describe('generator: recursive lowering via EmitContext', () => {
     // (faster getter; no live-NodeList allocation). Currently: directText
     // text slot on `<li>{item.name}</li>` walks `root.firstChild`.
     assert.match(methodCode, /const __n = root\.firstChild/)
-    // Scalar-only text write: compiler now emits `__n.nodeValue = ${item.X ?? ''}`
+    // Scalar-only text write: compiler now emits `__n.nodeValue = ${__v ?? ''}` (booleans: '')
     // directly — the `__v && __v.nodeType` branch is gone (item-rooted text
     // slots are assumed scalar; Node-typed slots should use `mount()`). Saves
     // ~100ns per write on create AND update paths.
-    assert.match(methodCode, /__n\.nodeValue = `\$\{item\.name \?\? ""\}`/)
+    assert.match(
+      methodCode,
+      /__v = item\.name;\s*__n\.nodeValue = typeof __v === "boolean" \? "" : `\$\{__v \?\? ""\}`/,
+    )
     // patchRow hoisted as `__kp_L0` — lazy-cached walk:
     assert.match(
       methodCode,

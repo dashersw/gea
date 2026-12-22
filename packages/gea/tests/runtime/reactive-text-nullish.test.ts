@@ -1,5 +1,5 @@
 /**
- * Coercion edge cases for reactiveText getter mode (|| / null clearing).
+ * Coercion edge cases for reactiveText getter mode (|| / null clearing, booleans).
  */
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
@@ -19,5 +19,27 @@ describe('reactiveText – nullish / || semantics', () => {
     s.v = null
     await flush()
     assert.equal(node.nodeValue, '', 'null must not leave prior text in place')
+  })
+
+  it('getter () => v && "text" is empty for booleans and keeps 0', async () => {
+    const s = new Store({ v: false as unknown }) as { v: unknown }
+    const node = document.createTextNode('0')
+    const d = createDisposer()
+    reactiveText(node, d, s, () => s.v)
+    assert.equal(node.nodeValue, '')
+    s.v = 0
+    await flush()
+    assert.equal(node.nodeValue, '0')
+    s.v = true
+    await flush()
+    assert.equal(node.nodeValue, '')
+  })
+
+  it('skips booleans in an array value', () => {
+    const s = new Store({ v: false }) as { v: boolean }
+    const host = document.createElement('div')
+    const marker = host.appendChild(document.createComment(''))
+    reactiveText(marker, createDisposer(), s, () => [s.v && 'x', true, 0, 'a'])
+    assert.equal(host.textContent, '0a')
   })
 })

@@ -3,6 +3,7 @@ import type { Expression, IfStatement, Statement } from '@babel/types'
 import { t } from '../../utils/babel-interop.ts'
 
 import { emitWalkExpr } from '../utils/dom-walk.ts'
+import { textValueExpression } from '../utils/text-value.ts'
 import type { WalkKind } from './keyed-list-walks.ts'
 
 type PatchKind = 'text' | 'attr' | 'value'
@@ -27,7 +28,7 @@ export interface PatchWriteInput {
 }
 
 export function buildPatchWrite(input: PatchWriteInput): PatchWriteResult {
-  // Text writes already normalize null and undefined to the empty string.
+  // Text writes already normalize null, undefined and booleans to the empty string.
   const body = input.getterBody
   const value =
     input.kind === 'text' &&
@@ -101,14 +102,7 @@ function buildPatchStatement(
   itemPath: string[],
 ): Statement {
   const n = t.identifier('__n')
-  if (kind === 'text') {
-    return t.blockStatement([
-      t.variableDeclaration('const', [t.variableDeclarator(n, lazyCacheExpr)]),
-      t.expressionStatement(
-        t.assignmentExpression('=', t.memberExpression(n, t.identifier('nodeValue')), textValueExpression(itemAccess)),
-      ),
-    ])
-  }
+  if (kind === 'text') return buildTextWrite(lazyCacheExpr, itemAccess)
   if (kind === 'value') {
     return t.blockStatement([
       t.variableDeclaration('const', [t.variableDeclarator(n, lazyCacheExpr)]),
@@ -139,19 +133,7 @@ function withDirtyPropGuard(stmt: Statement, itemPath: string[]): IfStatement {
 
 function buildInitStatement(kind: PatchKind, args: any[], initNodeExpr: Expression, itemPath: string[]): Statement {
   const itemParam = t.identifier('item')
-  if (kind === 'text') {
-    const n = t.identifier('__n')
-    return t.blockStatement([
-      t.variableDeclaration('const', [t.variableDeclarator(n, initNodeExpr)]),
-      t.expressionStatement(
-        t.assignmentExpression(
-          '=',
-          t.memberExpression(n, t.identifier('nodeValue')),
-          textValueExpression(buildItemAccess(itemParam, itemPath)),
-        ),
-      ),
-    ])
-  }
+  if (kind === 'text') return buildTextWrite(initNodeExpr, buildItemAccess(itemParam, itemPath))
   if (kind === 'value') {
     return t.blockStatement([
       t.expressionStatement(
@@ -173,11 +155,15 @@ function buildInitStatement(kind: PatchKind, args: any[], initNodeExpr: Expressi
   ])
 }
 
-function textValueExpression(value: Expression): Expression {
-  return t.templateLiteral(
-    [t.templateElement({ raw: '', cooked: '' }, false), t.templateElement({ raw: '', cooked: '' }, true)],
-    [t.logicalExpression('??', value, t.stringLiteral(''))],
-  )
+function buildTextWrite(nodeExpr: Expression, itemAccess: Expression): Statement {
+  const n = t.identifier('__n')
+  const v = t.identifier('__v')
+  return t.blockStatement([
+    t.variableDeclaration('const', [t.variableDeclarator(n, nodeExpr), t.variableDeclarator(v, itemAccess)]),
+    t.expressionStatement(
+      t.assignmentExpression('=', t.memberExpression(n, t.identifier('nodeValue')), textValueExpression(v)),
+    ),
+  ])
 }
 
 function buildItemAccess(base: any, itemPath: string[]): Expression {

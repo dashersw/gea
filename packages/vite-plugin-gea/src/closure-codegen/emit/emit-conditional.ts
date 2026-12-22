@@ -8,6 +8,7 @@ import { substituteBindings } from './emit-substitution.ts'
 import { buildMapBranchFn } from './emit-map-branch.ts'
 import type { Slot } from '../generator.ts'
 import { eagerTrackSkippedReads } from '../utils/path-helpers.ts'
+import { textValueExpression } from '../utils/text-value.ts'
 import { isJsxOrNullish } from '../generator/generator-jsx-helpers.ts'
 
 export function emitConditionalSlot(slot: Slot, stmts: Statement[], ctx: EmitContext): void {
@@ -144,10 +145,16 @@ function buildBranchFn(branchExpr: any, ctx: EmitContext): Expression {
   //  3. Anything else: empty comment placeholder.
   const substituted = substituteBindings(branchExpr, ctx.bindings)
   if (t.isIdentifier(substituted) || t.isMemberExpression(substituted)) {
+    const value = t.identifier('__v')
     return t.arrowFunctionExpression(
       [t.identifier(ctx.names.disposer)],
-      t.callExpression(t.memberExpression(t.identifier('document'), t.identifier('createTextNode')), [
-        t.callExpression(t.identifier('String'), [substituted as Expression]),
+      t.blockStatement([
+        t.variableDeclaration('const', [t.variableDeclarator(value, substituted as Expression)]),
+        t.returnStatement(
+          t.callExpression(t.memberExpression(t.identifier('document'), t.identifier('createTextNode')), [
+            textValueExpression(value),
+          ]),
+        ),
       ]),
     )
   }

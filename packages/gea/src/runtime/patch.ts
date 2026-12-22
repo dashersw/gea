@@ -11,11 +11,13 @@ export type PatchKind = 'text' | 'attr' | 'bool'
 export function patch(node: Node, kind: PatchKind, prev: unknown, next: unknown, extra?: string): unknown {
   if (next === prev) return prev
   if (kind === 'text') {
+    // Booleans render nothing, so `{cond && 'text'}` is empty when `cond` is false.
+    const text = next == null || typeof next === 'boolean' ? '' : String(next)
     // Use nodeValue on Text/Comment nodes, textContent on Elements/Fragments.
     if (node.nodeType === 3 /* TEXT */ || node.nodeType === 8 /* COMMENT */) {
-      node.nodeValue = next == null ? '' : String(next)
+      node.nodeValue = text
     } else {
-      node.textContent = next == null ? '' : String(next)
+      node.textContent = text
     }
     return next
   }
