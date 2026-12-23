@@ -52,7 +52,7 @@ Triggers an action or event.
 
 | Prop | Type | Default | Description |
 |------|------|---------|-------------|
-| `variant` | `'default' \| 'secondary' \| 'destructive' \| 'outline' \| 'ghost' \| 'link'` | `'default'` | Visual style |
+| `variant` | `'default' \| 'destructive' \| 'outline' \| 'secondary' \| 'ghost' \| 'link'` | `'default'` | Visual style |
 | `size` | `'default' \| 'sm' \| 'lg' \| 'icon'` | `'default'` | Button size |
 | `disabled` | `boolean` | `false` | Disable the button |
 | `type` | `'button' \| 'submit' \| 'reset'` | `'button'` | HTML button type |
@@ -64,7 +64,7 @@ Triggers an action or event.
 <Button>Default</Button>
 <Button variant="destructive" size="lg">Delete</Button>
 <Button variant="outline" disabled>Disabled</Button>
-<Button variant="icon" click={handleClick}>+</Button>
+<Button size="icon" click={handleClick}>+</Button>
 ```
 
 ### Badge

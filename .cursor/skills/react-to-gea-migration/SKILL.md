@@ -11,9 +11,9 @@ Read `reference.md` in this skill directory for the complete conversion referenc
 
 ## Prerequisites
 
-Before starting, read the **gea-framework** skill (`skills/gea-framework/SKILL.md`) to understand Gea's core concepts: Stores, Components, JSX rules, and the Router.
+Before starting, read the **gea-framework** skill (`.cursor/skills/gea-framework/SKILL.md`) to understand Gea's core concepts: Stores, Components, JSX rules, and the Router.
 
-Also read the **gea-ui-components** skill (`skills/gea-ui-components/SKILL.md`) — the Jira clone uses `@geajs/ui` for Dialog, Button, Select, Avatar, Toaster, and Link. Most React apps have custom or third-party versions of these; switching to `@geajs/ui` eliminates significant migration work.
+Also read the **gea-ui-components** skill (`.cursor/skills/gea-ui-components/SKILL.md`) — the Jira clone uses `@geajs/ui` for Dialog, Button, Select, Avatar, Toaster, and Link. Most React apps have custom or third-party versions of these; switching to `@geajs/ui` eliminates significant migration work.
 
 ## Migration Strategy
 

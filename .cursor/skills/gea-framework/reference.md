@@ -171,7 +171,7 @@ These array methods on store properties are intercepted to produce fine-grained 
 | `pop()`                                | `remove`                                      |
 | `shift()`                              | `remove`                                      |
 | `unshift(...items)`                    | `reorder`                                     |
-| `splice(start, deleteCount, ...items)` | `remove` when deleting, otherwise `reorder` or `append` |
+| `splice(start, deleteCount, ...items)` | `remove` when deleting, otherwise `reorder` |
 | `sort(compareFn?)`                     | `reorder`                                     |
 | `reverse()`                            | `reorder`                                     |
 
@@ -611,12 +611,13 @@ export default class DrawingCanvas extends Component {
 
 The Gea compiler throws clear, descriptive errors at build time for JSX patterns it cannot compile. These errors appear in the Vite dev server console and include the tag name or expression that caused the issue.
 
-| Pattern | Error message | Suggested fix |
+| Pattern | Error | Fix |
 | --- | --- | --- |
-| `<MyComp />` (without import) | `Component <MyComp> is used in JSX but not found in imports.` | Add an `import MyComp from './my-comp'` statement. |
-| `{() => <div />}` (function as child) | `Bare function expressions as JSX children are not supported. Use a named render prop attribute instead.` | Pass the function as a named prop: `renderItem={() => <div />}`. |
-| `export function Foo() { return <div /> }` | `Named function/const exports that return JSX are not supported. Use export default.` | Change to `export default function Foo()`. |
-| `<>{items.map(x => <Item key={x.id} />)}</>` | `Fragments (<>...</>) are not supported as the root of a .map() item.` | Wrap in a single root element: `<div>...</div>`. |
+| `@dec template() { ... }` | Decorators on `template()` are not supported | Decorate another method instead |
+| `<ns:Tag />` | Namespaced JSX tags are not supported | Use the tag without the namespace |
+| `<Obj.Comp />` | Member-expression JSX tags are not supported | Import or bind the component to a plain identifier (`<Comp />`) |
+| `let x = 0; x++` directly before `return` in `template()` or a function component | Reassigning top-level locals inside `template()` or a function component is not supported | Store mutable state on a class field (`this.x`) or in a `Store` |
+| `function Foo([a])` | Non-identifier/object props parameter in function component | Name the parameter (`props`) or destructure an object (`{ label }`) |
 
 Spreading onto a component tag (`<Comp {...props} />`) is not supported yet, and it raises no error: the compiler drops the spread, so the component receives none of those props ([#198](https://github.com/dashersw/gea/issues/198)). Pass the props individually.
 
@@ -1056,13 +1057,12 @@ Pure function that tests a URL path against a route pattern and extracts named p
 | `pattern` | `string` | Route pattern with optional `:param` and `*` segments. |
 | `path`    | `string` | Actual URL pathname to match against.    |
 
-**Returns:** `RouteMatch | null`
+**Returns:** `MatchResult | null`
 
 ```ts
-interface RouteMatch {
-  path: string                    // the matched URL path
-  pattern: string                 // the pattern that matched
-  params: Record<string, string>  // extracted named parameters
+interface MatchResult {
+  pattern: string
+  params: Record<string, string>
 }
 ```
 
