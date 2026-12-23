@@ -48,4 +48,23 @@ describe('detectHydrationMismatch', () => {
     const result = detectHydrationMismatch(element, '<div><p>hello</p></div>')
     assert.equal(result, null, 'whitespace differences should be ignored')
   })
+
+  it('ignores attribute order and extra spaces between class tokens', () => {
+    const element = document.getElementById('app')!
+    element.innerHTML = '<a class="link active" href="/" id="0">Home</a>'
+    const client = '<a id="0" href="/" class="link  active ">Home</a>'
+    assert.equal(detectHydrationMismatch(element, client), null)
+  })
+
+  it('still reports changed attributes, classes and text when attributes are reordered', () => {
+    const element = document.getElementById('app')!
+    element.innerHTML = '<a class="link active" href="/">Home</a>'
+    for (const client of [
+      '<a href="/login" class="link active">Home</a>',
+      '<a href="/" class="link">Home</a>',
+      '<a href="/" class="link active">Login</a>',
+    ]) {
+      assert.deepEqual(detectHydrationMismatch(element, client), { server: element.innerHTML, client })
+    }
+  })
 })

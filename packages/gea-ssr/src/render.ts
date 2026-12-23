@@ -63,21 +63,17 @@ export function renderToString(
   const restoreDom = installDom()
   try {
     const container = document.getElementById('__gea_ssr_root')!
-    const instance: any = new (ComponentClass as any)()
-    if (props && Object.keys(props).length > 0) {
-      const thunks: Record<string, () => unknown> = {}
-      for (const k of Object.keys(props)) {
-        const v = props[k]
-        thunks[k] = () => v
-      }
-      const setProps = instance[GEA_SET_PROPS]
-      if (typeof setProps === 'function') setProps.call(instance, thunks)
-    }
-    instance.render(container)
+    const instance = new ComponentClass()
     try {
+      if (props && GEA_SET_PROPS in instance && typeof instance[GEA_SET_PROPS] === 'function') {
+        const thunks: Record<string, () => unknown> = {}
+        for (const [key, value] of Object.entries(props)) thunks[key] = () => value
+        if (Object.keys(thunks).length) instance[GEA_SET_PROPS](thunks)
+      }
+      instance.render(container)
       return container.innerHTML
     } finally {
-      if (typeof instance.dispose === 'function') instance.dispose()
+      instance.dispose?.()
     }
   } catch (error) {
     if (options?.onRenderError) {

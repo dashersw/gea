@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test'
+import { trackHydrationErrors } from './ssr-console'
 
 test.describe('Router Simple (SSR)', () => {
   test.beforeEach(async ({ page }) => {
@@ -33,11 +34,8 @@ test.describe('Router Simple (SSR)', () => {
     expect(html).toContain('class="app"')
   })
 
-  test('no console errors after hydration', async ({ page }) => {
-    const errors: string[] = []
-    page.on('console', (msg) => {
-      if (msg.type() === 'error' && !msg.text().includes('MIME type')) errors.push(msg.text())
-    })
+  test('hydrates without errors or mismatch warnings', async ({ page }) => {
+    const errors = trackHydrationErrors(page)
     await page.goto('/')
     await page.waitForSelector('.app', { timeout: 10000 })
     await page.waitForTimeout(1000)

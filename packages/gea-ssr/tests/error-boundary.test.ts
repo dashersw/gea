@@ -19,13 +19,13 @@ class FailingComponent extends Component {
 
 describe('SSR error boundary', () => {
   it('renders normally when no error', () => {
-    const html = renderToString(WorkingComponent as any)
+    const html = renderToString(WorkingComponent)
     assert.equal(html, '<p>works</p>')
   })
 
   it('returns fallback HTML when component throws and onRenderError is set', () => {
     const html = renderToString(
-      FailingComponent as any,
+      FailingComponent,
       {},
       {
         onRenderError: (err) => `<div class="ssr-error">Error: ${err.message}</div>`,
@@ -34,7 +34,30 @@ describe('SSR error boundary', () => {
     assert.equal(html, '<div class="ssr-error">Error: render failed</div>')
   })
 
+  it('disposes a partially mounted component before rendering the fallback', () => {
+    let disposed = 0
+    class PartialApp extends FailingComponent {
+      dispose() {
+        disposed++
+        super.dispose()
+      }
+    }
+
+    const html = renderToString(
+      PartialApp,
+      {},
+      {
+        onRenderError() {
+          assert.equal(disposed, 1)
+          return '<p>fallback</p>'
+        },
+      },
+    )
+    assert.equal(html, '<p>fallback</p>')
+    assert.equal(disposed, 1)
+  })
+
   it('re-throws when no onRenderError handler', () => {
-    assert.throws(() => renderToString(FailingComponent as any), /render failed/)
+    assert.throws(() => renderToString(FailingComponent), /render failed/)
   })
 })

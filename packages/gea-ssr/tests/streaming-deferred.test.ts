@@ -62,6 +62,18 @@ describe('streaming with deferreds', () => {
     assert.ok(!fullHtml.includes('<script>'), 'no deferred scripts')
   })
 
+  it('keeps script delimiters in deferred IDs and content inside their string literals', async () => {
+    const stream = createSSRStream({
+      shellBefore: '<div id="app">',
+      shellAfter: '</div>',
+      render: async () => ({ appHtml: '', stateJson: '{}' }),
+      deferreds: [{ id: 'a</script>b', promise: Promise.resolve('<pre><!--</ScRiPt>--></pre>') }],
+    })
+    const replacement = (await readStream(stream)).at(-1)!
+    assert.equal(replacement.match(/<\/script>/gi)?.length, 1)
+    assert.ok(!replacement.includes('<!--'))
+  })
+
   it('handles rejected deferred promises', async () => {
     const stream = createSSRStream({
       shellBefore: '<html><body><div id="app">',

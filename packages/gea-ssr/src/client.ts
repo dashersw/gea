@@ -1,11 +1,5 @@
-import {
-  GEA_ATTACH_BINDINGS,
-  GEA_INSTANTIATE_CHILD_COMPONENTS,
-  GEA_MOUNT_COMPILED_CHILD_COMPONENTS,
-  GEA_RENDERED,
-  GEA_SETUP_EVENT_DIRECTIVES,
-} from '@geajs/core'
 import { resetUidCounter } from '@geajs/core/ssr'
+import { detectHydrationMismatch } from './mismatch'
 import type { GeaComponentConstructor, StoreRegistry } from './types'
 import { STORE_IMPL_OWN_KEYS } from './types'
 
@@ -26,8 +20,8 @@ export function restoreStoreState(registry: StoreRegistry, options?: RestoreOpti
       try {
         // Don't overwrite client-initialized values with null from SSR,
         // unless preserveNull is set (for authoritative server nulls).
-        if (value === null && storeInstance[key] != null && !options?.preserveNull) continue
-        storeInstance[key] = value
+        if (value === null && !options?.preserveNull && Reflect.get(storeInstance, key) != null) continue
+        Reflect.set(storeInstance, key, value)
       } catch {
         // Skip read-only properties
       }
@@ -53,51 +47,39 @@ export function hydrate(
   // Reset UID counter to match SSR-generated IDs so component IDs align with DOM
   resetUidCounter(0)
 
-  // v2 hydration: closure-compiled templates don't expose the v1
-  // GEA_ATTACH_BINDINGS / GEA_INSTANTIATE_CHILD_COMPONENTS hooks, so
-  // "adopt existing DOM" isn't possible without a full DOM-walking
-  // reconciliation layer. Simplest correct behavior: wipe the SSR-rendered
-  // markup and re-render from scratch. The Store state has already been
-  // rehydrated above, so the client re-render produces identical DOM on
-  // the happy path and the rAF/FP cost is minimal (one clone+cloneNode).
-  while (element.firstChild) element.removeChild(element.firstChild)
-  const app = new App()
-  if (typeof app.render === 'function') app.render(element)
-  // Snapshot current DOM for dev-mode mismatch detection (below).
-  const savedInnerHTML = typeof import.meta !== 'undefined' && import.meta.env?.DEV ? element.innerHTML : ''
-  void savedInnerHTML
-  void (app as any)[GEA_ATTACH_BINDINGS]
-  void (app as any)[GEA_MOUNT_COMPILED_CHILD_COMPONENTS]
-  void (app as any)[GEA_INSTANTIATE_CHILD_COMPONENTS]
-  void (app as any)[GEA_SETUP_EVENT_DIRECTIVES]
-  void GEA_RENDERED
+  // The state script is part of the transport, not the component's HTML.
+  let serverHtml = ''
+  if (import.meta.env?.DEV) {
+    const last = element.lastElementChild
+    if (last?.localName === 'script' && last.textContent?.startsWith('window.__GEA_STATE__=')) last.remove()
+    serverHtml = element.innerHTML
+  }
 
-  // Dev-mode hydration mismatch detection — runs AFTER hydration is fully complete
-  // Uses setTimeout to ensure all lifecycle hooks have finished before re-rendering
-  // Uses dynamic import() to avoid pulling server code into client bundle
-  if (typeof import.meta !== 'undefined' && import.meta.env?.DEV) {
-    setTimeout(async () => {
-      try {
-        const [{ renderToString }, { detectHydrationMismatch }] = await Promise.all([
-          import('./render'),
-          import('./mismatch'),
-        ])
-        resetUidCounter(0) // Safe: hydration is complete
-        const clientHtml = renderToString(App)
-        const mismatch = detectHydrationMismatch({ innerHTML: savedInnerHTML }, clientHtml)
-        if (mismatch) {
-          console.warn(
-            '[gea-ssr] Hydration mismatch detected.\n' +
-              'Server HTML: ' +
-              mismatch.server.substring(0, 200) +
-              '\n' +
-              'Client HTML: ' +
-              mismatch.client.substring(0, 200),
-          )
-        }
-      } catch {
-        // Silently skip mismatch detection if imports fail
-      }
-    }, 0)
+  // Compiled templates mount fresh bindings. Move already resolved content
+  // into the new slots once. Later chunks replace the live slots directly.
+  const root = element as HTMLElement & { __geaDeferred?: [string, ChildNode[]][] }
+  const deferred = root.__geaDeferred
+  if (deferred) delete root.__geaDeferred
+  element.replaceChildren()
+  new App().render(element)
+  if (deferred) {
+    for (const [id, nodes] of deferred) {
+      const slot = element.ownerDocument.getElementById(id)
+      if (slot && element.contains(slot)) slot.replaceWith(...nodes)
+    }
+  }
+
+  if (import.meta.env?.DEV && serverHtml) {
+    const mismatch = detectHydrationMismatch({ innerHTML: serverHtml }, element.innerHTML)
+    if (mismatch) {
+      console.warn(
+        '[gea-ssr] Hydration mismatch detected.\n' +
+          'Server HTML: ' +
+          mismatch.server.slice(0, 200) +
+          '\n' +
+          'Client HTML: ' +
+          mismatch.client.slice(0, 200),
+      )
+    }
   }
 }

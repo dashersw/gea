@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test'
+import { trackHydrationErrors } from '../../../../tests/e2e/ssr-console'
 
 test.describe('Advanced SSR Features', () => {
   // --- Head Management ---
@@ -80,14 +81,11 @@ test.describe('Advanced SSR Features', () => {
       expect(greeting).toBe('Hello from SSR')
     })
 
-    test('no console errors after hydration on /', async ({ page }) => {
-      const errors: string[] = []
-      page.on('console', (msg) => {
-        if (msg.type() === 'error' && !msg.text().includes('MIME type')) errors.push(msg.text())
-      })
+    test('matching content with serialized state hydrates without errors or mismatch warnings', async ({ page }) => {
+      const errors = trackHydrationErrors(page)
       await page.goto('/')
-      await page.waitForSelector('.home-page', { timeout: 15000 })
-      await page.waitForTimeout(1000)
+      await expect(page.locator('.home-page')).toBeVisible()
+      await expect(page.locator('#app > script')).toHaveCount(0)
       expect(errors).toEqual([])
     })
   })
@@ -107,6 +105,17 @@ test.describe('Advanced SSR Features', () => {
       const response = await page.request.get('/error-render')
       const html = await response.text()
       expect(html).toContain('class="render-error"')
+    })
+
+    test('render fallback survives hydration and stays local to the failed request', async ({ page }) => {
+      const errors: string[] = []
+      page.on('pageerror', (error) => errors.push(error.message))
+      await page.goto('/error-render')
+      await expect(page.locator('.render-error .error-message')).toHaveText('Render explosion')
+      await expect(page.locator('#app > script')).toHaveCount(0)
+      expect(errors).toEqual([])
+      const home = await page.request.get('/')
+      expect(await home.text()).toContain('Hello from SSR')
     })
 
     test('data error returns 500 with onError response', async ({ page }) => {
@@ -178,6 +187,34 @@ test.describe('Advanced SSR Features', () => {
   // --- Deferred Streaming ---
 
   test.describe('Deferred Streaming', () => {
+    test('displays streamed nodes before the client loads and keeps them through hydration', async ({ page }) => {
+      const warnings: string[] = []
+      page.on('console', (msg) => {
+        if (msg.type() === 'warning' && msg.text().includes('Hydration mismatch')) warnings.push(msg.text())
+      })
+      let startClient!: () => void
+      const clientReady = new Promise<void>((resolve) => (startClient = resolve))
+      await page.route('**/src/main.ts', async (route) => {
+        await clientReady
+        await route.continue()
+      })
+      await page.goto('/deferred', { waitUntil: 'commit' })
+      try {
+        const fast = page.locator('.resolved-fast')
+        await expect(fast).toBeVisible()
+        await expect(page.locator('#app > script')).toHaveCount(1)
+        const node = await fast.evaluateHandle((el) => el)
+        startClient()
+        await page.waitForLoadState('load')
+        await expect(page.locator('#app > script')).toHaveCount(0)
+        expect(await node.evaluate((el) => el.isConnected)).toBe(true)
+        await expect(page.locator('.resolved-slow')).toBeVisible()
+        expect(warnings).toEqual([])
+      } finally {
+        startClient()
+      }
+    })
+
     test('deferred page contains page structure', async ({ page }) => {
       const response = await page.request.get('/deferred')
       const html = await response.text()
@@ -234,11 +271,12 @@ test.describe('Advanced SSR Features', () => {
       })
       await page.goto('/mismatch')
       await page.waitForSelector('.mismatch-page', { timeout: 15000 })
-      await page.waitForTimeout(3000)
-      expect(warnings.length).toBeGreaterThan(0)
+      expect(warnings).toHaveLength(1)
       expect(warnings[0]).toContain('Hydration mismatch detected')
       // Server renders "Rendered on server", client renders "Rendered on client"
       expect(warnings[0]).toContain('Rendered on server')
+      expect(warnings[0]).toContain('Rendered on client')
+      await expect(page.locator('.mismatch-value')).toHaveText('Rendered on client')
     })
 
     test('mismatch page server HTML contains "Rendered on server"', async ({ page }) => {

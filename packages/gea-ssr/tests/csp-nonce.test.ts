@@ -36,6 +36,7 @@ describe('CSP nonce support', () => {
     })
     const html = await readStream(stream)
     assert.ok(html.includes('<script nonce="def456">(function()'))
+    assert.doesNotMatch(html, /<script(?! nonce="def456")/)
   })
 
   it('omits nonce attribute when nonce option is not provided', async () => {

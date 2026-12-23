@@ -62,7 +62,7 @@ function readPortFile(): PortFilePayload | null {
   }
 }
 
-function resolveActiveExamples(): ExampleDef[] {
+function resolveActiveExamples(): typeof examples {
   if (targetList.length) {
     const active = examples.filter((e) => targetList.includes(e.name))
     if (active.length !== targetList.length) throw new Error(`E2E_PROJECT "${targetFromEnv}" has unmatched example(s)`)
@@ -216,7 +216,9 @@ export default defineConfig({
     return {
       name: e.name,
       use: { ...devices['Desktop Chrome'], baseURL: `http://127.0.0.1:${port}` },
-      testMatch: `${e.name}.spec.ts`,
+      // The standalone SSR suites use their own test directory. Keep their
+      // shared server state (e.g. afterResponse) isolated between tests.
+      ...(e.testDir ? { testDir: e.testDir, fullyParallel: false } : { testMatch: `${e.name}.spec.ts` }),
     }
   }),
   webServer: activeExamples.map((e, i) => {

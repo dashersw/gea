@@ -20,14 +20,21 @@ function escapeAttr(value: string): string {
   return value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 }
 
+// Keep HTML parser control sequences inside the JS string, even in a nonce-bearing script.
+function inlineString(value: string): string {
+  return JSON.stringify(value).replace(/<(?=\/?script|!--)/gi, '\\u003c')
+}
+
 function buildReplacementScript(id: string, html: string, nonceAttr: string): string {
-  const escapedId = JSON.stringify(id)
-  const escapedHtml = JSON.stringify(html)
+  // Only an unhydrated stream root holds a queue. Retain the actual nodes so
+  // edits made before the client mounts survive, including multi-node chunks.
   return (
     `<script${nonceAttr}>(function(){` +
-    `var e=document.getElementById(${escapedId});` +
-    `if(e){var t=document.createElement("template");` +
-    `t.innerHTML=${escapedHtml};` +
+    `var e=document.getElementById(${inlineString(id)});` +
+    `if(e){var t=document.createElement("template"),r=e.parentNode;` +
+    `t.innerHTML=${inlineString(html)};` +
+    `while(r&&!r.__geaDeferred)r=r.parentNode;` +
+    `if(r)r.__geaDeferred.push([e.id,Array.from(t.content.childNodes)]);` +
     `e.replaceWith(t.content)}` +
     `})()</script>`
   )
@@ -54,8 +61,12 @@ export function createSSRStream(options: SSRStreamOptions): ReadableStream<Uint8
       try {
         const { appHtml, stateJson } = await render()
 
-        // Chunk 2: rendered app HTML
-        controller.enqueue(encoder.encode(appHtml))
+        // The script still sits inside the mount point here, before shellAfter.
+        // No root ID assumptions or document-wide registry are needed.
+        const init = deferreds?.length
+          ? `<script${nonceAttr}>document.currentScript.parentNode.__geaDeferred=[];document.currentScript.remove()</script>`
+          : ''
+        controller.enqueue(encoder.encode(appHtml + init))
 
         // Chunk 3: serialized state + closing tags
         if (stateJson !== '{}') {

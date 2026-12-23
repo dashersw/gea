@@ -1,22 +1,14 @@
 import { describe, it, beforeEach, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { JSDOM } from 'jsdom'
-import {
-  GEA_ATTACH_BINDINGS,
-  GEA_ELEMENT,
-  GEA_INSTANTIATE_CHILD_COMPONENTS,
-  GEA_MOUNT_COMPILED_CHILD_COMPONENTS,
-  GEA_RENDERED,
-  GEA_SETUP_EVENT_DIRECTIVES,
-} from '@geajs/core'
 import { restoreStoreState, hydrate } from '../src/client.ts'
-import type { GeaComponentInstance } from '../src/types.ts'
+import { createSSRStream } from '../src/stream.ts'
 
 let dom: JSDOM
 let previous: Record<string, unknown>
 
-function setupDOM(html: string) {
-  dom = new JSDOM(html)
+function setupDOM(html: string, runScripts?: 'dangerously') {
+  dom = new JSDOM(html, { runScripts })
   previous = {
     window: globalThis.window,
     document: globalThis.document,
@@ -122,6 +114,13 @@ describe('restoreStoreState', () => {
 })
 
 describe('hydrate', () => {
+  class App {
+    props = {}
+    render(el: Element) {
+      el.innerHTML = '<div>app content</div>'
+    }
+  }
+
   afterEach(() => {
     teardownDOM()
   })
@@ -129,76 +128,79 @@ describe('hydrate', () => {
   it('throws when target element is null', () => {
     setupDOM('<!doctype html><html><body></body></html>')
 
-    class App implements GeaComponentInstance {
-      props: Record<string, unknown>
-      constructor(props?: Record<string, unknown>) {
-        this.props = props || {}
-      }
-      template() {
-        return '<div>app</div>'
-      }
-    }
-
     assert.throws(() => hydrate(App, null), { message: /target element not found/ })
   })
 
   it('renders into empty container as fallback', () => {
     setupDOM('<!doctype html><html><body><div id="app"></div></body></html>')
 
-    class App implements GeaComponentInstance {
-      props: Record<string, unknown>
-      constructor(props?: Record<string, unknown>) {
-        this.props = props || {}
-      }
-      template() {
-        return '<div>app content</div>'
-      }
-      render(el: Element) {
-        el.innerHTML = this.template()
-      }
-    }
-
     const el = document.getElementById('app')!
     hydrate(App, el)
     assert.equal(el.innerHTML, '<div>app content</div>')
   })
 
-  it('adopts existing SSR content and activates interactivity', () => {
-    setupDOM('<!doctype html><html><body><div id="app"><div id="0">SSR content</div></div></body></html>')
+  it('preserves early content and user edits while mounting interactive siblings', async () => {
+    const appHtml =
+      '<main><button>Click</button><div id="a:b">Early</div><div id="empty">Empty</div><div id="fail">Failed</div></main>'
+    const stream = createSSRStream({
+      shellBefore: '<!doctype html><body><section id="custom">',
+      shellAfter: '</section></body>',
+      render: async () => ({ appHtml, stateJson: '{}' }),
+      deferreds: [
+        { id: 'a:b', promise: Promise.resolve('first<input value="initial"><b>second</b>') },
+        { id: 'empty', promise: Promise.resolve('') },
+        { id: 'fail', promise: Promise.reject(new Error('failed')) },
+      ],
+    })
+    setupDOM(await new Response(stream).text(), 'dangerously')
+    const root = document.getElementById('custom')!
+    const input = root.querySelector('input')!
+    assert.ok(input)
+    input.value = 'edited before hydration'
+    assert.equal(root.querySelector('#empty'), null)
 
-    let reRendered = false
-
-    class App implements GeaComponentInstance {
-      props: Record<string, unknown>;
-      [GEA_ELEMENT]?: Element | null;
-      [GEA_RENDERED]?: boolean
-      constructor(props?: Record<string, unknown>) {
-        this.props = props || {}
-      }
-      template() {
-        return '<div>app</div>'
-      }
-      [GEA_ATTACH_BINDINGS]() {}
-      [GEA_MOUNT_COMPILED_CHILD_COMPONENTS]() {}
-      [GEA_INSTANTIATE_CHILD_COMPONENTS]() {}
-      [GEA_SETUP_EVENT_DIRECTIVES]() {}
-      onAfterRender() {}
-      onAfterRenderHooks() {}
-      __geaRequestRender() {
-        reRendered = true
+    let clicks = 0
+    class InteractiveApp extends App {
+      render(el: Element) {
+        el.innerHTML = appHtml
+        el.querySelector('button')!.onclick = () => clicks++
       }
     }
-
-    const el = document.getElementById('app')!
-    hydrate(App, el)
-
-    // Hydration should NOT trigger a full re-render — it adopts existing DOM
-    assert.equal(reRendered, false, 'hydrate must NOT trigger full re-render')
+    hydrate(InteractiveApp, root)
+    assert.equal(root.querySelector('input'), input)
+    assert.equal(input.value, 'edited before hydration')
+    assert.equal(root.querySelector('#empty'), null)
+    assert.equal(root.textContent, 'ClickfirstsecondFailed')
+    root.querySelector('button')!.click()
+    assert.equal(clicks, 1)
   })
 
-  // NOTE: v1-era `__geaRequestRender`-based hydration preservation test removed.
-  // The v2 hydration path adopts existing DOM through a different mechanism
-  // (see `adopts existing SSR content and activates interactivity`).
+  it('applies chunks arriving after mount directly to the live placeholder', async () => {
+    const appHtml = '<div id="late">Loading</div>'
+    const stream = createSSRStream({
+      shellBefore: '<!doctype html><body><section id="app">',
+      shellAfter: '</section></body>',
+      render: async () => ({ appHtml, stateJson: '{}' }),
+      deferreds: [{ id: 'late', promise: Promise.resolve('<em>Finished</em>') }],
+    })
+    // Hold back the replacement script until the client has mounted.
+    const [shell, late] = (await new Response(stream).text()).split('</body>')
+    setupDOM(shell, 'dangerously')
+    const root = document.getElementById('app')!
+    class LateApp extends App {
+      render(el: Element) {
+        el.innerHTML = appHtml
+      }
+    }
+    hydrate(LateApp, root)
+    assert.equal(root.textContent, 'Loading')
+    const script = document.createElement('script')
+    script.textContent = JSDOM.fragment(late).querySelector('script')!.textContent
+    document.body.append(script)
+    assert.equal(root.innerHTML, '<em>Finished</em>')
+    hydrate(LateApp, root)
+    assert.equal(root.textContent, 'Loading', 'a new mount must not replay old content')
+  })
 
   it('restores store state before App construction', () => {
     setupDOM('<!doctype html><html><body><div id="app"><div id="0">content</div></div></body></html>')
@@ -209,27 +211,14 @@ describe('hydrate', () => {
     const countStore = { count: 0 }
     let countAtConstruction = -1
 
-    class App implements GeaComponentInstance {
-      props: Record<string, unknown>;
-      [GEA_ELEMENT]?: Element | null;
-      [GEA_RENDERED]?: boolean
-      constructor(props?: Record<string, unknown>) {
-        this.props = props || {}
+    class CounterApp extends App {
+      constructor() {
+        super()
         countAtConstruction = countStore.count
       }
-      template() {
-        return '<div>app</div>'
-      }
-      [GEA_ATTACH_BINDINGS]() {}
-      [GEA_MOUNT_COMPILED_CHILD_COMPONENTS]() {}
-      [GEA_INSTANTIATE_CHILD_COMPONENTS]() {}
-      [GEA_SETUP_EVENT_DIRECTIVES]() {}
-      onAfterRender() {}
-      onAfterRenderHooks() {}
-      __geaRequestRender() {}
     }
 
-    hydrate(App, document.getElementById('app'), {
+    hydrate(CounterApp, document.getElementById('app'), {
       storeRegistry: { CountStore: countStore },
     })
 

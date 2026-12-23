@@ -2,7 +2,7 @@ import { Component } from '@geajs/core'
 
 export default class MismatchPage extends Component {
   template() {
-    const env = typeof window !== 'undefined' ? 'client' : 'server'
+    const env = import.meta.env.SSR ? 'server' : 'client'
     return (
       <div class="mismatch-page">
         <h1>Mismatch Demo</h1>

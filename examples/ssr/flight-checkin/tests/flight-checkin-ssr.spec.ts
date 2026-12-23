@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test'
+import { trackHydrationErrors } from '../../../../tests/e2e/ssr-console'
 
 test.describe('Flight Check-in (SSR)', () => {
   test.beforeEach(async ({ page }) => {
@@ -17,11 +18,8 @@ test.describe('Flight Check-in (SSR)', () => {
     expect(html).toContain('Carry-on bag')
   })
 
-  test('no console errors after hydration', async ({ page }) => {
-    const errors: string[] = []
-    page.on('console', (msg) => {
-      if (msg.type() === 'error' && !msg.text().includes('MIME type')) errors.push(msg.text())
-    })
+  test('hydrates without errors or mismatch warnings', async ({ page }) => {
+    const errors = trackHydrationErrors(page)
     await page.goto('/')
     await page.waitForSelector('#app >> .flight-checkin', { timeout: 15000 })
     await page.waitForLoadState('networkidle')

@@ -109,5 +109,5 @@ geaSSR({ serverEntry: './src/server.ts' })
 ## Next Steps
 
 - [Handle Request](handle-request.md) — routing, data loading, head management, error handling
-- [Hydration](hydration.md) — client-side store restoration and DOM adoption
+- [Hydration](hydration.md) — client-side store restoration and mounting
 - [Node Integration](node-integration.md) — production deployment with Express or Node http

@@ -1,18 +1,31 @@
 import { Component } from '@geajs/core'
+import { RouterView, router } from '@geajs/core/router'
+import DeferredPage from './pages/DeferredPage'
+import ErrorRenderPage from './pages/ErrorRenderPage'
+import HeadPage from './pages/HeadPage'
 import HomePage from './pages/HomePage'
+import MismatchPage from './pages/MismatchPage'
+import store from './store'
+
+export const routes = {
+  '/': HomePage,
+  '/head': HeadPage,
+  '/deferred': DeferredPage,
+  '/error-render': ErrorRenderPage,
+  '/error-data': HomePage,
+  '/mismatch': MismatchPage,
+}
 
 export default class App extends Component {
   template() {
-    // During SSR, handleRequest passes __ssrRouteComponent as the resolved route component.
-    // Render it directly — no client-side routing needed for these tests.
-    const RouteComponent = this.props?.__ssrRouteComponent || HomePage
-    const routeProps = this.props?.__ssrRouteProps || {}
-
-    if (typeof RouteComponent === 'function' && RouteComponent.prototype) {
-      const view = new RouteComponent(routeProps)
-      return view.template(routeProps)
+    if (store.renderError) {
+      return (
+        <div class="render-error">
+          <h1>Render Error</h1>
+          <p class="error-message">{store.renderError}</p>
+        </div>
+      )
     }
-
-    return new HomePage().template()
+    return <RouterView router={router} routes={routes} />
   }
 }

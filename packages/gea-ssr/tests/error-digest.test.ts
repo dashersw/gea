@@ -16,8 +16,8 @@ class TestApp implements GeaComponentInstance {
   constructor(props?: Record<string, unknown>) {
     this.props = props || {}
   }
-  template() {
-    return '<h1>Test</h1>'
+  render(el: Element) {
+    el.innerHTML = '<h1>Test</h1>'
   }
 }
 

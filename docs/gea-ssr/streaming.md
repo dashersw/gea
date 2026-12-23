@@ -1,6 +1,6 @@
 # Streaming
 
-`@geajs/ssr` streams HTML in chunks. The browser displays the shell immediately while the app renders. Deferred content replaces placeholders as it resolves — no client-side JavaScript needed for the swap.
+`@geajs/ssr` sends the page shell and app markup first. An inline script replaces each placeholder as its content arrives, even while the client bundle is still loading.
 
 ## Default Streaming (via handleRequest)
 
@@ -50,7 +50,9 @@ template() {
 }
 ```
 
-When a promise resolves, a `<script>` tag is streamed that replaces the placeholder element with the resolved HTML using `document.getElementById` + `replaceWith`. If the promise rejects or times out, the placeholder stays — graceful degradation.
+Give each placeholder a unique ID and render it on both server and client. Early replacements appear immediately. During hydration Gea moves those same nodes into the newly mounted slots, preserving edits made before the app loaded. Later chunks replace the live slots directly. A rejected or timed-out promise leaves its fallback in place.
+
+Deferred values contain HTML. Escape any untrusted text with `escapeHtml` from `@geajs/ssr` before inserting it into a chunk.
 
 ### DeferredChunk
 
@@ -71,12 +73,12 @@ If your Content Security Policy requires script nonces, pass `nonce` to `createS
 
 ## Low-Level API: `createSSRStream`
 
-For custom streaming setups outside of `handleRequest`.
+The following example shows how the SSR package builds the response internally. Applications use `context.deferreds` through `handleRequest`.
 
 ```ts
-import { createSSRStream } from '@geajs/ssr/stream'
-import { renderToString } from '@geajs/ssr/render'
-import { parseShell } from '@geajs/ssr/shell'
+import { createSSRStream } from './stream'
+import { renderToString } from './render'
+import { parseShell } from './shell'
 
 const shell = parseShell(indexHtml, 'app')
 const appHtml = renderToString(App)
@@ -117,19 +119,19 @@ Returns `ReadableStream<Uint8Array>`.
 ## Helper: `renderToString`
 
 ```ts
-import { renderToString } from '@geajs/ssr/render'
+import { renderToString } from './render'
 
-const html = renderToString(App, props?, {
-  onRenderError?: (error: Error) => string,
+const html = renderToString(App, props, {
+  onRenderError: () => '<p>Unable to render this page.</p>',
 })
 ```
 
-Resets the UID counter, instantiates the component, calls `template()`, returns the trimmed HTML string. If the component throws and `onRenderError` is provided, the error handler's return value is used instead.
+The server resets the ID counter, instantiates the component, installs its props and calls `render(container)` in a temporary DOM. It serializes the result and disposes the instance. If rendering fails, `onRenderError` can provide fallback HTML.
 
 ## Helper: `parseShell`
 
 ```ts
-import { parseShell } from '@geajs/ssr/shell'
+import { parseShell } from './shell'
 
 const { before, after, headEnd } = parseShell(indexHtml, 'app')
 ```
