@@ -26,7 +26,7 @@ export function parameterNames(...sources: t.Node[]) {
     for (let i = 1; used.has(name); i++) name = base + i
     return name
   }
-  return { disposer: free('d'), item: free('item'), index: free('idx') }
+  return { disposer: free('d'), item: free('item'), index: free('idx'), value: free('__v') }
 }
 
 export interface EmitContext {

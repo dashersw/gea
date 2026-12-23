@@ -42,4 +42,22 @@ describe('reactiveText – nullish / || semantics', () => {
     reactiveText(marker, createDisposer(), s, () => [s.v && 'x', true, 0, 'a'])
     assert.equal(host.textContent, '0a')
   })
+
+  it('renders [[false]] as empty text', () => {
+    const host = document.createElement('div')
+    const marker = host.appendChild(document.createComment(''))
+    reactiveText(marker, createDisposer(), new Store(), () => [[false]])
+    assert.equal(host.textContent, '')
+  })
+
+  it('skips booleans and nullish values in nested arrays', async () => {
+    const s = new Store({ v: false }) as { v: boolean }
+    const host = document.createElement('div')
+    const marker = host.appendChild(document.createComment(''))
+    reactiveText(marker, createDisposer(), s, () => [[s.v && 'x', true, null, 0, [false, 'a']], 'b'])
+    assert.equal(host.textContent, '0ab')
+    s.v = true
+    await flush()
+    assert.equal(host.textContent, 'x0ab')
+  })
 })

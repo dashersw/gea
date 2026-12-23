@@ -145,14 +145,14 @@ function buildBranchFn(branchExpr: any, ctx: EmitContext): Expression {
   //  3. Anything else: empty comment placeholder.
   const substituted = substituteBindings(branchExpr, ctx.bindings)
   if (t.isIdentifier(substituted) || t.isMemberExpression(substituted)) {
-    const value = t.identifier('__v')
+    const value = t.identifier(ctx.names.value)
     return t.arrowFunctionExpression(
       [t.identifier(ctx.names.disposer)],
       t.blockStatement([
         t.variableDeclaration('const', [t.variableDeclarator(value, substituted as Expression)]),
         t.returnStatement(
           t.callExpression(t.memberExpression(t.identifier('document'), t.identifier('createTextNode')), [
-            textValueExpression(value),
+            textValueExpression(value, true),
           ]),
         ),
       ]),

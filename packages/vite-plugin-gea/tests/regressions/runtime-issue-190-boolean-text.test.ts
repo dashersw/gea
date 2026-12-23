@@ -170,3 +170,69 @@ test('issue #190: boolean props of a static function component render nothing', 
     restoreDom()
   }
 })
+
+const branchNameCases: Array<[name: string, declarations: string, jsx: string]> = [
+  ['a module constant', `const __v = 'ok'`, `<i id="out">{this.show ? <b>x</b> : __v}</i>`],
+  ['a member', `const __v = { label: 'ok' }`, `<i id="out">{this.show ? <b>x</b> : __v.label}</i>`],
+  [
+    'both __v and __v1',
+    `const __v = { ok: 'ok' }\nconst __v1 = 'ok'`,
+    `<i id="out">{this.show ? <b>x</b> : __v[__v1]}</i>`,
+  ],
+]
+
+for (const [index, [name, declarations, jsx]] of branchNameCases.entries()) {
+  test(`issue #190: a bare branch value can use ${name} named like the generated temporary`, async () => {
+    const restoreDom = installDom()
+
+    try {
+      const { view, text } = await render(
+        'Issue190BranchName' + index,
+        `
+          import { Component } from '@geajs/core'
+          ${declarations}
+          export default class App extends Component {
+            show = false
+            template() {
+              return <div>${jsx}</div>
+            }
+          }
+        `,
+      )
+
+      assert.equal(text('out'), 'ok')
+
+      view.dispose()
+    } finally {
+      restoreDom()
+    }
+  })
+}
+
+test('issue #190: a symbol in a bare branch renders its description', async () => {
+  const restoreDom = installDom()
+
+  try {
+    const { view, text } = await render(
+      'Issue190BranchSymbol',
+      `
+        import { Component } from '@geajs/core'
+
+        export default class App extends Component {
+          show = false
+          value = Symbol('label')
+
+          template() {
+            return <div><i id="symbol">{this.show ? <b>x</b> : this.value}</i></div>
+          }
+        }
+      `,
+    )
+
+    assert.equal(text('symbol'), 'Symbol(label)')
+
+    view.dispose()
+  } finally {
+    restoreDom()
+  }
+})
