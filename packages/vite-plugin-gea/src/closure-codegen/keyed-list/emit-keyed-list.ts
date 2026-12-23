@@ -47,7 +47,9 @@ export function emitKeyedListSlot(slot: Slot, stmts: Statement[], ctx: EmitConte
   restoreBindings(ctx, savedBindings)
 
   const listRoot = resolveListRoot(slot.expr, sourcePathOrGetter, ctx)
-  const listId = 'L' + ctx.listCounter++
+  const listIndex = ctx.listCounter++
+  const listId = 'L' + listIndex
+  const hasItemSync = ctx.hasItemSync?.()
 
   const needsItemProxy = !(
     patchRowExpr &&
@@ -180,6 +182,12 @@ export function emitKeyedListSlot(slot: Slot, stmts: Statement[], ctx: EmitConte
         fieldMask,
         componentCompact,
         renderedIndex,
+        onSync: hasItemSync
+          ? t.callExpression(t.memberExpression(t.thisExpression(), t.identifier('onItemSync')), [
+              t.stringLiteral(listId),
+              t.numericLiteral(listIndex),
+            ])
+          : undefined,
         ctx,
       }),
     )
@@ -187,33 +195,18 @@ export function emitKeyedListSlot(slot: Slot, stmts: Statement[], ctx: EmitConte
     return
   }
 
-  if (canUseSimpleKeyedList) {
-    ctx.importsNeeded.add('keyedListSimple')
-    const cfg = buildSimpleKeyedListConfig({
-      names: ctx.names,
-      anchorId,
-      listRoot,
-      pendingName: rqName,
-      path: sourcePathOrGetter.value,
-      keyFn,
-      createEntryArrow,
-      patchEntryArrow,
-      relMatches,
-      itemParam,
-    })
-    stmts.push(t.expressionStatement(t.callExpression(t.identifier('keyedListSimple'), [cfg])))
-    ctx._rowEventHandlers = prevRowHandlers
-    return
+  const helper = canUseSimpleKeyedList ? 'keyedListSimple' : 'keyedList'
+  ctx.importsNeeded.add(helper)
+  if (!canUseSimpleKeyedList) {
+    ctx.templateDecls.push(
+      t.variableDeclaration('const', [
+        t.variableDeclarator(t.identifier(rqName), t.newExpression(t.identifier('Map'), [])),
+      ]),
+    )
   }
 
-  ctx.importsNeeded.add('keyedList')
-  ctx.templateDecls.push(
-    t.variableDeclaration('const', [
-      t.variableDeclarator(t.identifier(rqName), t.newExpression(t.identifier('Map'), [])),
-    ]),
-  )
-
-  const cfg = buildKeyedListConfig({
+  const buildConfig = canUseSimpleKeyedList ? buildSimpleKeyedListConfig : buildKeyedListConfig
+  const cfg = buildConfig({
     names: ctx.names,
     anchorId,
     listRoot,
@@ -225,7 +218,14 @@ export function emitKeyedListSlot(slot: Slot, stmts: Statement[], ctx: EmitConte
     relMatches,
     itemParam,
   })
-  stmts.push(t.expressionStatement(t.callExpression(t.identifier('keyedList'), [cfg])))
+  const args = [cfg]
+  if (hasItemSync) {
+    ctx.importsNeeded.add('withListSync')
+    const syncArgs: Expression[] = [t.thisExpression(), t.numericLiteral(listIndex)]
+    if (sourcePathOrGetter.kind === 'getter') syncArgs.push(t.identifier(ctx.names.disposer))
+    args.push(t.callExpression(t.identifier('withListSync'), syncArgs))
+  }
+  stmts.push(t.expressionStatement(t.callExpression(t.identifier(helper), args)))
   ctx._rowEventHandlers = prevRowHandlers
 }
 

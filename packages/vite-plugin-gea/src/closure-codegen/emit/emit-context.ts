@@ -39,6 +39,8 @@ export interface EmitContext {
   tplCounter: number
   /** Monotonic list counter (for stable listId strings). */
   listCounter: number
+  /** Resolved lazily, only for classes that actually render a list. */
+  hasItemSync?: () => boolean
   /** Monotonic counter for relational-class optimizations (per-compilation
    *  unique `__rowEls_<id>` suffixes). */
   relClassCounter: number

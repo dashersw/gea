@@ -20,6 +20,7 @@ export interface InlinePropKeyedListOptions {
   compact?: { key: t.Identifier; patch: t.Identifier; create: t.Identifier; view: t.Identifier }
   componentCompact?: boolean
   renderedIndex?: boolean
+  onSync?: Expression
   ctx: EmitContext
 }
 
@@ -449,7 +450,7 @@ export function buildInlinePropKeyedListBlock(options: InlinePropKeyedListOption
   // Without the template's locations: they are positions in the template
   // string, and the source map would point them at the user's file.
   const block = t.cloneNode(sourceBlock, true, true)
-  if (options.renderedIndex) updateRenderedIndices(block)
+  if (options.renderedIndex || options.onSync) appendUpdateWork(block, options)
   const anchorExpr = options.anchorless ? t.nullLiteral() : options.anchorId
   replacePlaceholders(block, {
     __ANCHOR__: anchorExpr,
@@ -495,7 +496,7 @@ const REFRESH_POSITIONS = parse(`
     }
   }`).program.body[0]
 
-function updateRenderedIndices(block: Statement) {
+function appendUpdateWork(block: Statement, options: InlinePropKeyedListOptions) {
   t.traverseFast(block, (node) => {
     if (!t.isArrowFunctionExpression(node) || !t.isBlockStatement(node.body)) return
     const [stmt] = node.body.body
@@ -504,7 +505,8 @@ function updateRenderedIndices(block: Statement) {
       t.isCallExpression(stmt.expression) &&
       t.isIdentifier(stmt.expression.callee, { name: '__kl_reconcile' })
     ) {
-      node.body.body.push(t.cloneNode(REFRESH_POSITIONS, true, true))
+      if (options.renderedIndex) node.body.body.push(t.cloneNode(REFRESH_POSITIONS, true, true))
+      if (options.onSync) node.body.body.push(t.expressionStatement(options.onSync))
     }
   })
 }

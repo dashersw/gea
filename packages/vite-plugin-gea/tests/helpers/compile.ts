@@ -45,6 +45,7 @@ import { conditional } from '../../../gea/src/runtime/conditional'
 import { conditionalTruthy } from '../../../gea/src/runtime/conditional-truthy'
 import { keyedList, GEA_DOM_ITEM, GEA_DOM_KEY } from '../../../gea/src/runtime/keyed-list'
 import { keyedListSimple } from '../../../gea/src/runtime/keyed-list-simple'
+import { withListSync } from '../../../gea/src/runtime/keyed-list/with-list-sync'
 import { keyedListProp } from '../../../gea/src/runtime/keyed-list-prop'
 import { _rescue } from '../../../gea/src/runtime/keyed-list/rescue'
 import { createItemObservable, createItemProxy, readItem } from '../../../gea/src/runtime/keyed-list/item-obs'
@@ -115,6 +116,7 @@ export const geaRuntimeForEval: Record<string, unknown> = {
   conditionalTruthy,
   keyedList,
   keyedListSimple,
+  withListSync,
   keyedListProp,
   GEA_DOM_ITEM,
   GEA_DOM_KEY,
