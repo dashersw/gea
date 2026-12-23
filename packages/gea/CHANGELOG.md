@@ -5,6 +5,8 @@
 ### Patch Changes
 
 - Batch internal list updates at the end of delegated user events. Keep programmatic clicks and public observers asynchronous. Reuse the event path for row handlers. Skip redundant checks when reading nested store values and avoid wrapping unrelated rows during compiled list operations. Upgrade `@geajs/core` and `@geajs/vite-plugin` together to 1.5.4.
+- Update a binding to a store getter only when a field the getter reads has changed, and run a binding that reads a field and getters of it once per batch. Handlers registered with `observe()` still run on every change.
+- Dispose a child that throws while mounting together with its parent: `mount()` and route hosts register the child before rendering it, so what its `created()` acquired is released.
 
 ## 1.5.3
 

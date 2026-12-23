@@ -44614,6 +44614,56 @@ function propWrites(decl) {
   return all ? null : [...keys];
 }
 
+function itemSyncDetector(owner, ast, file = "", resolve) {
+  let result;
+  return () => result ?? (result = hasHook(owner, { file, ast }, resolve, /* @__PURE__ */ new Set()));
+}
+function hasHook(owner, module, resolve, seen) {
+  for (const member of owner.body.body) {
+    if (!libExports.isClassMethod(member) && !libExports.isClassProperty(member) || member.static) continue;
+    const key = member.key;
+    if (!libExports.isStringLiteral(key, { value: "onItemSync" }) && (member.computed || !libExports.isIdentifier(key, { name: "onItemSync" })))
+      continue;
+    return libExports.isClassMethod(member) ? member.kind === "method" : libExports.isFunction(member.value);
+  }
+  if (!libExports.isIdentifier(owner.superClass)) return false;
+  const name = owner.superClass.name;
+  if (name === "Component" || name === "ReactiveComponent") return false;
+  return lookup(module, name, false, resolve, seen);
+}
+function lookup(module, name, exported, resolve, seen) {
+  const key = module.file + "#" + exported + ":" + name;
+  if (seen.has(key)) return false;
+  seen.add(key);
+  function imported(source, target) {
+    if (!resolve || !module.file || !source.startsWith(".")) return false;
+    const base = resolve(module.file, source);
+    return !!base && lookup(base, target, true, resolve, seen);
+  }
+  for (const node of module.ast.program.body) {
+    if (libExports.isExportDefaultDeclaration(node) && exported && name === "default") {
+      if (libExports.isClassDeclaration(node.declaration)) return hasHook(node.declaration, module, resolve, seen);
+      if (libExports.isIdentifier(node.declaration)) return lookup(module, node.declaration.name, false, resolve, seen);
+    }
+    if (libExports.isExportNamedDeclaration(node) && exported) {
+      for (const spec2 of node.specifiers) {
+        if (!libExports.isExportSpecifier(spec2) || !libExports.isIdentifier(spec2.exported, { name })) continue;
+        if (node.source) return imported(node.source.value, spec2.local.name);
+        return lookup(module, spec2.local.name, false, resolve, seen);
+      }
+    }
+    if (exported && !libExports.isExportNamedDeclaration(node)) continue;
+    const decl = libExports.isExportDeclaration(node) && "declaration" in node ? node.declaration : node;
+    if (libExports.isClassDeclaration(decl) && decl.id?.name === name) return hasHook(decl, module, resolve, seen);
+    if (!libExports.isImportDeclaration(node)) continue;
+    const spec = node.specifiers.find((s) => s.local.name === name);
+    if (libExports.isImportDefaultSpecifier(spec)) return imported(node.source.value, "default");
+    if (libExports.isImportSpecifier(spec) && libExports.isIdentifier(spec.imported))
+      return imported(node.source.value, spec.imported.name);
+  }
+  return false;
+}
+
 function compilerError(message, node, hint) {
   const err = new Error(hint ? `${message}
 ${hint}` : message);
@@ -44633,10 +44683,10 @@ function parameterNames(...sources) {
   }
   function free(base) {
     let name = base;
-    for (let i = 1; used.has(name); i++) name = base + i;
+    for (let i = 1; used.has(name); i++) name = base + (/\d$/.test(base) ? "_" : "") + i;
     return name;
   }
-  return { disposer: free("d"), item: free("item"), index: free("idx") };
+  return { disposer: free("d"), item: free("item"), index: free("idx"), free, used };
 }
 function createEmitContext(reactiveRoot, names = parameterNames()) {
   return {
@@ -44841,12 +44891,17 @@ function emitTemplateDecl(html, tplName, shared = false) {
   );
   return [cache, libExports.functionDeclaration(libExports.identifier(createName), [], libExports.blockStatement(statements))];
 }
-function emitTemplateCloneExpression(tplName, html, shared = false) {
-  if (html && parseTinyTextElementHtml(html)) return libExports.callExpression(libExports.identifier(tplName + "_create"), []);
-  const create = shared && html ? libExports.callExpression(libExports.identifier("parseTemplateRoot"), [libExports.stringLiteral(html)]) : libExports.callExpression(libExports.identifier(tplName + "_create"), []);
-  const rootId = libExports.identifier(tplName + "_root");
-  const lazyRoot = libExports.logicalExpression("||", rootId, libExports.assignmentExpression("=", libExports.cloneNode(rootId), create));
-  return libExports.callExpression(libExports.memberExpression(lazyRoot, libExports.identifier("cloneNode")), [libExports.booleanLiteral(true)]);
+function buildTemplateClone(tplName, html, shared = false) {
+  if (html && parseTinyTextElementHtml(html))
+    return { expression: libExports.callExpression(libExports.identifier(tplName + "_create"), []) };
+  const parse = shared && html ? libExports.callExpression(libExports.identifier("parseTemplateRoot"), [libExports.stringLiteral(html)]) : libExports.callExpression(libExports.identifier(tplName + "_create"), []);
+  const cache = libExports.identifier(tplName + "_root");
+  const lazyRoot = libExports.logicalExpression("||", cache, libExports.assignmentExpression("=", libExports.cloneNode(cache), parse));
+  const target = libExports.memberExpression(lazyRoot, libExports.identifier("cloneNode"));
+  return {
+    expression: libExports.callExpression(target, [libExports.booleanLiteral(true)]),
+    template: shared && html ? { cache, parse, target } : void 0
+  };
 }
 
 function emitWalkExpr(root, walk, walkKinds) {
@@ -45108,6 +45163,7 @@ function injectRelationalClassIntoCreateItem(block, matches, itemParam) {
     );
   }
   block.body.splice(insertAt, 0, ...perRow);
+  return perRow.filter((stmt) => libExports.isIfStatement(stmt));
 }
 function emitRelationalClassSetup(m, stmts, ctx, options = {}) {
   const helperName = m.storePath.length === 1 ? "relationalClassProp" : "relationalClass";
@@ -45829,11 +45885,16 @@ function containsJsx(node) {
   }
   return false;
 }
+function emitNodeFactoryCall(block, ctx) {
+  const factory = libExports.arrowFunctionExpression([], block);
+  if (ctx.embedded) return libExports.callExpression(factory, []);
+  ctx.importsNeeded.add("untrack");
+  return libExports.callExpression(libExports.identifier("untrack"), [factory]);
+}
 function lowerJsxInExpression(expr, ctx) {
   if (!expr) return expr;
   if (libExports.isJSXElement(expr) || libExports.isJSXFragment(expr)) {
-    const block = compileJsxToBlock(expr, ctx);
-    return libExports.callExpression(libExports.arrowFunctionExpression([], block), []);
+    return emitNodeFactoryCall(compileJsxToBlock(expr, ctx), ctx);
   }
   if (libExports.isConditionalExpression(expr)) {
     return {
@@ -46079,7 +46140,6 @@ function extractSharedHandlersFromBlock(block, itemName, idxParam, outerStmts, c
           )
         );
       } else {
-        ctx.importsNeeded.add("eventRow");
         prefix.push(declare(nId, libExports.callExpression(libExports.identifier("eventRow"), [libExports.cloneNode(eParam)])));
       }
       prefix.push(libExports.ifStatement(libExports.unaryExpression("!", libExports.cloneNode(nId)), libExports.returnStatement()));
@@ -46101,8 +46161,20 @@ function extractSharedHandlersFromBlock(block, itemName, idxParam, outerStmts, c
       const original = handlerFn.body;
       const statements = libExports.isBlockStatement(original) ? original.body : [libExports.expressionStatement(original)];
       const body = libExports.blockStatement([...prefix, ...declarations, ...statements]);
-      handlers?.push({ node: nId, index, usesIndex, item, original, block: body, prefix, statements });
       const sharedArrow = libExports.arrowFunctionExpression([eParam], body, handlerFn.async);
+      handlers?.push({
+        id: sharedId,
+        fn: sharedArrow,
+        slot: Number(d.id.name.slice(1)),
+        node: nId,
+        index,
+        usesIndex,
+        item,
+        original,
+        block: body,
+        prefix,
+        statements
+      });
       outerStmts.push(libExports.variableDeclaration("const", [libExports.variableDeclarator(sharedId, sharedArrow)]));
       d.__sharedHandlerId = sharedId.name;
       d.init = libExports.cloneNode(sharedId);
@@ -46199,6 +46271,647 @@ function dropSharedHandlerAliases(block, dropDecls) {
 }
 function isMetadataKey$1(key) {
   return key === "loc" || key === "start" || key === "end" || key === "range" || key === "type" || key === "leadingComments" || key === "trailingComments" || key === "innerComments" || key === "extra";
+}
+
+const EVENT_NAMES = /* @__PURE__ */ new Set([
+  "click",
+  "dblclick",
+  "mousedown",
+  "mouseup",
+  "mouseover",
+  "mouseout",
+  "mousemove",
+  "mouseenter",
+  "mouseleave",
+  "contextmenu",
+  "keydown",
+  "keyup",
+  "keypress",
+  "focus",
+  "blur",
+  "input",
+  "change",
+  "submit",
+  "scroll",
+  "touchstart",
+  "touchmove",
+  "touchend",
+  "tap",
+  "longTap",
+  "swipeRight",
+  "swipeUp",
+  "swipeLeft",
+  "swipeDown",
+  "drag",
+  "dragstart",
+  "dragend",
+  "dragover",
+  "dragleave",
+  "drop",
+  "pointerdown",
+  "pointerup",
+  "pointermove",
+  "pointerenter",
+  "pointerleave",
+  "pointerover",
+  "pointerout",
+  "pointercancel",
+  "resize",
+  "reset",
+  "wheel",
+  "animationstart",
+  "animationend",
+  "animationiteration",
+  "transitionstart",
+  "transitionend",
+  "transitionrun",
+  "transitioncancel"
+]);
+function toGeaEventType(attrName) {
+  if (attrName.startsWith("on") && attrName.length > 2) return attrName.slice(2).toLowerCase();
+  return attrName;
+}
+
+function escapeAttr(s) {
+  return s.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
+}
+function escapeUnquotedAttr(s) {
+  return s.replace(/&/g, "&amp;");
+}
+function canOmitAttrQuotes(value) {
+  return value !== "" && !/[\s"'=<>`]/.test(value);
+}
+function normalizeAttrName(name) {
+  if (name === "className") return "class";
+  if (name === "htmlFor") return "for";
+  return name;
+}
+function classifyAttrKind(name) {
+  if (EVENT_NAMES.has(name)) return "event";
+  if (name.startsWith("on") && name.length > 2) return "event";
+  if (name === "class" || name === "className") return "class";
+  if (name === "style") return "style";
+  if (name === "value") return "value";
+  if (name === "visible") return "bool";
+  if (name === "ref") return "ref";
+  if (name === "dangerouslySetInnerHTML") return "html";
+  if (BOOL_ATTRS.has(name)) return "bool";
+  return "attr";
+}
+const BOOL_ATTRS = /* @__PURE__ */ new Set([
+  "disabled",
+  "checked",
+  "readonly",
+  "readOnly",
+  "hidden",
+  "required",
+  "autofocus",
+  "multiple",
+  "selected",
+  "open",
+  "indeterminate",
+  "contenteditable",
+  "contentEditable"
+]);
+const VOID_TAGS = /* @__PURE__ */ new Set([
+  "area",
+  "base",
+  "br",
+  "col",
+  "embed",
+  "hr",
+  "img",
+  "input",
+  "link",
+  "meta",
+  "param",
+  "source",
+  "track",
+  "wbr"
+]);
+function normalizeEventAttrName(name) {
+  return toGeaEventType(name);
+}
+
+const OPTIONAL_TABLE_END_TAGS = /* @__PURE__ */ new Set(["colgroup", "thead", "tbody", "tfoot", "tr", "td", "th"]);
+const TERMINAL_CLOSE_UNSAFE_TAGS = /* @__PURE__ */ new Set([
+  "script",
+  "style",
+  "textarea",
+  "title",
+  "template",
+  "select",
+  "option",
+  "optgroup"
+]);
+function walkJsxToTemplate(root, options = {}) {
+  const slots = [];
+  let nextSlot = 0;
+  function emitNode(node, walk, walkKinds, terminal, nextSiblingTag) {
+    if (libExports.isJSXText(node)) {
+      const v = node.value;
+      if (v.trim() === "" && /\n/.test(v)) return "";
+      return normalizeMultilineJsxText(v);
+    }
+    if (libExports.isJSXExpressionContainer(node)) {
+      const inner = node.expression;
+      if (libExports.isJSXEmptyExpression(inner)) return "";
+      if (libExports.isConditionalExpression(inner) && (isJsxOrNullish(inner.consequent) || isJsxOrNullish(inner.alternate))) {
+        const slot2 = {
+          index: nextSlot++,
+          walk: walk.slice(),
+          walkKinds: walkKinds.slice(),
+          kind: "conditional",
+          expr: inner.test,
+          payload: {
+            mkTrue: inner.consequent,
+            mkFalse: inner.alternate
+          }
+        };
+        slots.push(slot2);
+        return `<!--${slot2.index}-->`;
+      }
+      if (libExports.isLogicalExpression(inner) && inner.operator === "&&" && (isJsxOrNullish(inner.right) || isMapWithJsxBody(inner.right))) {
+        const slot2 = {
+          index: nextSlot++,
+          walk: walk.slice(),
+          walkKinds: walkKinds.slice(),
+          kind: "conditional",
+          expr: inner.left,
+          payload: {
+            mkTrue: inner.right,
+            mkFalse: null
+          }
+        };
+        slots.push(slot2);
+        return `<!--${slot2.index}-->`;
+      }
+      if (libExports.isCallExpression(inner) && libExports.isMemberExpression(inner.callee) && libExports.isIdentifier(inner.callee.property, { name: "map" })) {
+        const slot2 = {
+          index: nextSlot++,
+          walk: walk.slice(),
+          walkKinds: walkKinds.slice(),
+          kind: "keyed-list",
+          expr: inner.callee.object,
+          // the source array expression
+          payload: { mapCallback: inner.arguments[0] }
+        };
+        slots.push(slot2);
+        return `<!--${slot2.index}-->`;
+      }
+      const slot = {
+        index: nextSlot++,
+        walk: walk.slice(),
+        walkKinds: walkKinds.slice(),
+        kind: "text",
+        expr: inner
+      };
+      slots.push(slot);
+      return `<!--${slot.index}-->`;
+    }
+    if (libExports.isJSXElement(node)) {
+      return emitElement(node, walk, walkKinds, terminal, nextSiblingTag);
+    }
+    if (libExports.isJSXFragment(node)) {
+      const children = node.children;
+      const kept = children.filter(
+        (c) => !(libExports.isJSXText(c) && c.value.trim() === "") && !(libExports.isJSXExpressionContainer(c) && libExports.isJSXEmptyExpression(c.expression))
+      );
+      let out = "";
+      let childIdx = 0;
+      let elemIdx = 0;
+      for (let i = 0; i < kept.length; i++) {
+        const c = kept[i];
+        const k = computeChildKind(c, elemIdx, childIdx);
+        out += emitNode(
+          c,
+          walk.concat(childIdx),
+          walkKinds.concat(k),
+          terminal && i === kept.length - 1,
+          getStaticTagName(kept[i + 1])
+        );
+        if ("elem" in k) elemIdx++;
+        childIdx++;
+      }
+      return out;
+    }
+    return "";
+  }
+  function computeChildKind(c, elemIdx, childIdx) {
+    if (libExports.isJSXElement(c)) {
+      const n = c.openingElement?.name;
+      if (libExports.isJSXIdentifier(n)) {
+        const first = n.name.charAt(0);
+        if (first >= "a" && first <= "z") return { elem: elemIdx };
+      }
+    }
+    return { child: childIdx };
+  }
+  function isWhitespaceOnlyJsxText(n) {
+    return libExports.isJSXText(n) && n.value.trim() === "" && /\n/.test(n.value);
+  }
+  function emitElement(el, walk, walkKinds, terminal, nextSiblingTag) {
+    const opening = el.openingElement;
+    const name = opening.name;
+    if (libExports.isJSXNamespacedName(name)) {
+      throw compilerError(
+        `Namespaced JSX tags like <${name.namespace.name}:${name.name.name}> are not supported.`,
+        name,
+        `Use the tag without the namespace: <${name.name.name}>.`
+      );
+    }
+    if (libExports.isJSXMemberExpression(name)) {
+      const tag = jsxMemberTagName(name);
+      throw compilerError(
+        `Member-expression JSX tags like <${tag}> are not supported.`,
+        name,
+        `Import the component and use it by name: import { ${name.property.name} } from '\u2026', then <${name.property.name} />.`
+      );
+    }
+    const tagName = name.name;
+    if (tagName[0] === tagName[0].toUpperCase()) {
+      const slot = {
+        index: nextSlot++,
+        walk: walk.slice(),
+        walkKinds: walkKinds.slice(),
+        kind: options.directFnComponents?.has(tagName) ? "direct-fn" : "mount",
+        payload: { tag: tagName, attrs: opening.attributes, selfClose: opening.selfClosing, children: el.children },
+        expr: null
+      };
+      slots.push(slot);
+      return `<!--${slot.index}-->`;
+    }
+    let html2 = "<" + tagName;
+    let lastSpread = -1;
+    for (let i = 0; i < opening.attributes.length; i++) {
+      if (libExports.isJSXSpreadAttribute(opening.attributes[i])) lastSpread = i;
+    }
+    if (lastSpread >= 0) {
+      slots.push({
+        index: nextSlot++,
+        walk: walk.slice(),
+        walkKinds: walkKinds.slice(),
+        kind: "spread",
+        ...spreadSlotSources(opening.attributes, lastSpread, tagName)
+      });
+    }
+    for (let attrIndex = 0; attrIndex < opening.attributes.length; attrIndex++) {
+      const attr = opening.attributes[attrIndex];
+      if (attrIndex < lastSpread && foldsIntoSpread(attr, tagName)) continue;
+      if (libExports.isJSXAttribute(attr)) {
+        const rawAttrName = libExports.isJSXIdentifier(attr.name) ? attr.name.name : "";
+        const attrName = normalizeAttrName(rawAttrName);
+        if (!attr.value) {
+          html2 += " " + attrName;
+        } else if (libExports.isStringLiteral(attr.value)) {
+          html2 += formatStaticAttr(attrName, attr.value.value);
+        } else if (libExports.isJSXExpressionContainer(attr.value)) {
+          const kind = classifyAttrKind(rawAttrName);
+          const slotIndex = nextSlot++;
+          if (kind === "event" && options.emitEventDataAttr) {
+            const evType = normalizeEventAttrName(rawAttrName);
+            html2 += formatStaticAttr("data-gea-" + evType, String(slotIndex));
+          }
+          slots.push({
+            index: slotIndex,
+            walk: walk.slice(),
+            walkKinds: walkKinds.slice(),
+            kind,
+            payload: { attrName },
+            expr: attr.value.expression
+          });
+        }
+      }
+    }
+    if (opening.selfClosing) {
+      if (VOID_TAGS.has(tagName)) {
+        html2 += ">";
+        return html2;
+      }
+      html2 += ">";
+      if (!canOmitEndTag(tagName, terminal, nextSiblingTag)) html2 += "</" + tagName + ">";
+      return html2;
+    }
+    html2 += ">";
+    const children = el.children;
+    const kept = [];
+    for (const c of children) {
+      if (isWhitespaceOnlyJsxText(c)) continue;
+      if (libExports.isJSXExpressionContainer(c) && libExports.isJSXEmptyExpression(c.expression)) continue;
+      kept.push(c);
+    }
+    if (kept.length === 1 && isPlainTextSlotExpression(kept[0])) {
+      const inner = kept[0].expression;
+      const slot = {
+        index: nextSlot++,
+        walk: walk.concat(0),
+        // For directText, the single text child is a CharacterData node
+        // (non-element), so the final step is `{child: 0}` — the emitter
+        // translates this to `.firstChild` on the parent element for fast
+        // access. Matches v3's `f.firstChild.data = String(i)` pattern.
+        walkKinds: walkKinds.concat([{ child: 0 }]),
+        kind: "text",
+        expr: inner,
+        directText: true
+      };
+      slots.push(slot);
+      html2 += "0";
+      if (!canOmitEndTag(tagName, terminal, nextSiblingTag)) html2 += "</" + tagName + ">";
+      return html2;
+    }
+    if (kept.length > 0 && kept.every(isDirectFnChild)) {
+      const groupId = nextSlot;
+      for (let i = 0; i < kept.length; i++) {
+        const child = kept[i];
+        const childName = child.openingElement.name;
+        if (!libExports.isJSXIdentifier(childName)) continue;
+        const slot = {
+          index: nextSlot++,
+          walk: walk.slice(),
+          walkKinds: walkKinds.slice(),
+          kind: "direct-fn",
+          payload: {
+            tag: childName.name,
+            attrs: child.openingElement.attributes,
+            selfClose: child.openingElement.selfClosing,
+            children: child.children,
+            appendOnly: {
+              groupId,
+              position: i,
+              total: kept.length,
+              parentWalk: walk.slice(),
+              parentWalkKinds: walkKinds.slice()
+            }
+          },
+          expr: null
+        };
+        slots.push(slot);
+      }
+      if (!canOmitEndTag(tagName, terminal, nextSiblingTag)) html2 += "</" + tagName + ">";
+      return html2;
+    }
+    if (kept.length === 1 && isTerminalSimpleKeyedList(kept[0])) {
+      const inner = kept[0].expression;
+      const slot = {
+        index: nextSlot++,
+        walk: walk.slice(),
+        walkKinds: walkKinds.slice(),
+        kind: "keyed-list",
+        expr: inner.callee.object,
+        payload: {
+          mapCallback: inner.arguments[0],
+          anchorless: {
+            parentWalk: walk.slice(),
+            parentWalkKinds: walkKinds.slice()
+          }
+        }
+      };
+      slots.push(slot);
+      if (!canOmitEndTag(tagName, terminal, nextSiblingTag)) html2 += "</" + tagName + ">";
+      return html2;
+    }
+    let childIdx = 0;
+    let elemIdx = 0;
+    for (let i = 0; i < kept.length; i++) {
+      const c = kept[i];
+      const k = computeChildKind(c, elemIdx, childIdx);
+      html2 += emitNode(
+        c,
+        walk.concat(childIdx),
+        walkKinds.concat(k),
+        terminal && i === kept.length - 1,
+        getStaticTagName(kept[i + 1])
+      );
+      if ("elem" in k) elemIdx++;
+      childIdx++;
+    }
+    if (!canOmitEndTag(tagName, terminal, nextSiblingTag)) html2 += "</" + tagName + ">";
+    return html2;
+  }
+  function isPlainTextSlotExpression(node) {
+    if (!libExports.isJSXExpressionContainer(node)) return false;
+    const inner = node.expression;
+    if (libExports.isJSXEmptyExpression(inner)) return false;
+    if (libExports.isConditionalExpression(inner) && (isJsxOrNullish(inner.consequent) || isJsxOrNullish(inner.alternate)))
+      return false;
+    if (libExports.isLogicalExpression(inner) && inner.operator === "&&" && (isJsxOrNullish(inner.right) || isMapWithJsxBody(inner.right)))
+      return false;
+    if (libExports.isCallExpression(inner) && libExports.isMemberExpression(inner.callee) && libExports.isIdentifier(inner.callee.property, { name: "map" }))
+      return false;
+    return true;
+  }
+  function isDirectFnChild(node) {
+    if (!libExports.isJSXElement(node)) return false;
+    const name = node.openingElement.name;
+    return libExports.isJSXIdentifier(name) && options.directFnComponents?.has(name.name) === true;
+  }
+  function isTerminalSimpleKeyedList(node) {
+    if (!libExports.isJSXExpressionContainer(node)) return false;
+    const inner = node.expression;
+    if (!libExports.isCallExpression(inner) || !libExports.isMemberExpression(inner.callee) || !libExports.isIdentifier(inner.callee.property, { name: "map" })) {
+      return false;
+    }
+    return isSinglePropMember(inner.callee.object) || isBoundSinglePropMember(inner.callee.object);
+  }
+  function isSinglePropMember(expr) {
+    if (!libExports.isMemberExpression(expr) || expr.computed || !libExports.isIdentifier(expr.property)) return false;
+    if (libExports.isIdentifier(expr.object) || libExports.isThisExpression(expr.object)) return true;
+    return false;
+  }
+  function isBoundSinglePropMember(expr) {
+    if (!libExports.isIdentifier(expr)) return false;
+    const bound = options.bindings?.get(expr.name);
+    return isSinglePropMember(bound);
+  }
+  function getStaticTagName(node) {
+    if (!libExports.isJSXElement(node)) return null;
+    const name = node.openingElement.name;
+    if (!libExports.isJSXIdentifier(name)) return null;
+    return name.name;
+  }
+  function canOmitEndTag(tagName, terminal, nextSiblingTag) {
+    if (OPTIONAL_TABLE_END_TAGS.has(tagName)) {
+      return terminal || canImplicitlyCloseBefore(tagName, nextSiblingTag);
+    }
+    return terminal && !TERMINAL_CLOSE_UNSAFE_TAGS.has(tagName);
+  }
+  function canImplicitlyCloseBefore(tagName, nextSiblingTag) {
+    if (!nextSiblingTag) return false;
+    if (tagName === "td" || tagName === "th") return nextSiblingTag === "td" || nextSiblingTag === "th";
+    if (tagName === "tr") return nextSiblingTag === "tr";
+    if (tagName === "thead") return nextSiblingTag === "tbody" || nextSiblingTag === "tfoot";
+    if (tagName === "tbody") return nextSiblingTag === "tbody" || nextSiblingTag === "tfoot";
+    if (tagName === "colgroup") {
+      return nextSiblingTag === "thead" || nextSiblingTag === "tbody" || nextSiblingTag === "tfoot" || nextSiblingTag === "tr";
+    }
+    return false;
+  }
+  const html = emitNode(root, [], [], true, null);
+  return { html, slots };
+}
+const NOT_SPREAD_ATTRIBUTES = /* @__PURE__ */ new Set(["children", "key", "ref", "dangerouslySetInnerHTML"]);
+const SPREAD_ANIMATION_ELEMENTS = /* @__PURE__ */ new Set([
+  "animate",
+  "set",
+  "animatemotion",
+  "animatetransform"
+]);
+const SPREAD_ANIMATION_ATTRIBUTES = /* @__PURE__ */ new Set(["attributename", "to", "from", "by", "values"]);
+function foldsIntoSpread(attr, tagName) {
+  if (libExports.isJSXSpreadAttribute(attr)) return true;
+  if (!libExports.isJSXIdentifier(attr.name) || NOT_SPREAD_ATTRIBUTES.has(attr.name.name)) return false;
+  const name = attr.name.name.toLowerCase();
+  if (name === "srcdoc") return false;
+  if (SPREAD_ANIMATION_ELEMENTS.has(tagName.toLowerCase()) && SPREAD_ANIMATION_ATTRIBUTES.has(name)) return false;
+  return attr.value == null || libExports.isStringLiteral(attr.value) || libExports.isJSXExpressionContainer(attr.value);
+}
+function spreadSlotSources(attrs, lastSpread, tagName) {
+  const sources = [];
+  const explicit = [];
+  let group = null;
+  for (let i = 0; i <= lastSpread; i++) {
+    const attr = attrs[i];
+    if (libExports.isJSXSpreadAttribute(attr)) {
+      sources.push(attr.argument);
+      group = null;
+      continue;
+    }
+    if (!foldsIntoSpread(attr, tagName)) continue;
+    const name = attr.name.name;
+    const value = attr.value;
+    const expr = !value ? libExports.booleanLiteral(true) : libExports.isJSXExpressionContainer(value) ? libExports.isJSXEmptyExpression(value.expression) ? libExports.identifier("undefined") : value.expression : value;
+    if (!group) {
+      group = [];
+      explicit.push(sources.length);
+      sources.push(libExports.objectExpression(group));
+    }
+    const key = libExports.isValidIdentifier(name) ? libExports.identifier(name) : libExports.stringLiteral(name);
+    group.push(libExports.objectProperty(key, expr));
+  }
+  const skip = [];
+  for (let i = lastSpread + 1; i < attrs.length; i++) {
+    const attr = attrs[i];
+    if (!libExports.isJSXAttribute(attr) || !libExports.isJSXIdentifier(attr.name)) continue;
+    const name = spreadAttrName(attr.name.name);
+    if (name !== null && !skip.includes(name)) skip.push(name);
+  }
+  return { expr: libExports.arrayExpression(sources), payload: { skip, explicit } };
+}
+function spreadAttrName(name) {
+  if (NOT_SPREAD_ATTRIBUTES.has(name)) return null;
+  if (/^on./i.test(name)) return "on:" + name.slice(2).toLowerCase();
+  if (classifyAttrKind(name) === "event") return "on:" + normalizeEventAttrName(name);
+  return normalizeAttrName(name);
+}
+function jsxMemberTagName(name) {
+  const object = libExports.isJSXMemberExpression(name.object) ? jsxMemberTagName(name.object) : name.object.name;
+  return `${object}.${name.property.name}`;
+}
+function normalizeMultilineJsxText(value) {
+  if (!/[\n\r]/.test(value)) return value;
+  const lines = value.replace(/\t/g, " ").split(/\r\n|\n|\r/);
+  let out = "";
+  for (let i = 0; i < lines.length; i++) {
+    let line = lines[i];
+    if (i > 0) line = line.replace(/^\s+/, "");
+    if (i < lines.length - 1) line = line.replace(/\s+$/, "");
+    if (!line) continue;
+    if (out && !out.endsWith(" ")) out += " ";
+    out += line;
+  }
+  return out;
+}
+function formatStaticAttr(name, rawValue) {
+  const unquoted = escapeUnquotedAttr(rawValue);
+  if (canOmitAttrQuotes(unquoted)) return " " + name + "=" + unquoted;
+  return " " + name + '="' + escapeAttr(rawValue) + '"';
+}
+
+function planRowClicks(ctx, row, slots, template, handlers) {
+  if (ctx.names.used.has("rowClickHandler")) return;
+  const clicks = slots.filter((s) => s.kind === "event");
+  if (!clicks.length || handlers.length !== clicks.length) return;
+  const captures = /* @__PURE__ */ new Set();
+  for (const slot of clicks) {
+    if (!slot.walk.length || !handlers.some((h) => h.slot === slot.index)) return;
+    if (clicks.some((other) => other !== slot && other.walk.every((child, i) => child === slot.walk[i]))) return;
+    captures.add("evt" + slot.index);
+  }
+  const { html } = walkJsxToTemplate(row, {
+    emitEventDataAttr: true,
+    directFnComponents: ctx.directFnComponents,
+    bindings: ctx.bindings
+  });
+  template.parse.arguments[0] = libExports.stringLiteral(html);
+  ctx.importsNeeded.add("rowClickHandler");
+  return captures;
+}
+function delegateRowClicks(scope, block, captures, handlers, name) {
+  for (const stmt of block.body) {
+    const id = libExports.isVariableDeclaration(stmt) ? stmt.declarations[0].id : null;
+    libExports.traverseFast(stmt, (node) => {
+      if (node !== id && libExports.isIdentifier(node)) captures.delete(node.name);
+    });
+  }
+  block.body = block.body.filter((stmt) => {
+    if (!libExports.isVariableDeclaration(stmt) || stmt.declarations.length !== 1) return true;
+    const id = stmt.declarations[0].id;
+    return !libExports.isIdentifier(id) || !captures.has(id.name);
+  });
+  for (const handler of handlers) {
+    handler.fn.params.push(libExports.cloneNode(handler.node));
+    handler.block.body.splice(0, handler.prefix.length);
+  }
+  const table = libExports.objectExpression(handlers.map((h) => libExports.objectProperty(libExports.numericLiteral(h.slot), libExports.cloneNode(h.id))));
+  scope.push(
+    libExports.variableDeclaration("const", [
+      libExports.variableDeclarator(name, libExports.callExpression(libExports.identifier("rowClickHandler"), [table]))
+    ])
+  );
+  block.body.splice(
+    -1,
+    0,
+    libExports.expressionStatement(
+      libExports.assignmentExpression("=", libExports.memberExpression(libExports.identifier("root"), libExports.identifier("__gc")), name)
+    )
+  );
+}
+
+function canFillTemplate(slots, init) {
+  if (!init.length) return false;
+  let fields = 0;
+  for (const slot of slots) {
+    if (slot.kind === "event") continue;
+    if (slot.kind === "attr") {
+      const name = slot.payload.attrName;
+      if (name === "key") continue;
+      if (!/^(?:alt|src|title|role|lang|dir|(?:aria|data)-.+)$/.test(name)) return false;
+    } else if (!slot.directText) return false;
+    fields++;
+  }
+  return fields === init.length;
+}
+function prefillRowTemplate(ctx, scope, template, patch) {
+  const { cache, parse, target, block, item, init, conditions, declaration } = template;
+  const index = ctx.templateDecls.indexOf(declaration);
+  if (index < 0) return false;
+  const model = libExports.identifier(ctx.names.free("__model"));
+  const prep = [
+    libExports.variableDeclaration("const", [libExports.variableDeclarator(model, libExports.logicalExpression("||", cache, parse))]),
+    libExports.expressionStatement(libExports.assignmentExpression("=", libExports.cloneNode(cache), libExports.nullLiteral()))
+  ];
+  for (const [i, condition] of conditions.entries()) {
+    const match = libExports.identifier(ctx.names.free("__match" + i));
+    prep.push(libExports.variableDeclaration("const", [libExports.variableDeclarator(match, condition.test)]));
+    condition.test = libExports.cloneNode(match);
+  }
+  prep.push(
+    libExports.expressionStatement(libExports.callExpression(patch, [libExports.cloneNode(model), libExports.cloneNode(item), libExports.numericLiteral(-1)]))
+  );
+  scope.push(...ctx.templateDecls.splice(index, 1));
+  target.object = libExports.assignmentExpression("=", libExports.cloneNode(cache), libExports.cloneNode(model));
+  block.body = [...prep, ...block.body.filter((stmt) => !init.includes(stmt))];
+  return true;
 }
 
 function extractWalkFromExpr(expr) {
@@ -46322,10 +47035,11 @@ function applyPatchRowPlan(block, plan, itemName) {
   });
   keep2.splice(returnIdx, 0, ...inlineStmts);
   block.body = keep2;
-  return libExports.arrowFunctionExpression(
+  const patch = libExports.arrowFunctionExpression(
     [libExports.identifier("el"), libExports.identifier("item")],
     libExports.blockStatement([...plan.writes.keys()])
   );
+  return { patch, init: inlineStmts };
 }
 function pruneExtractedCreateItemStatements(keep, deadBindings) {
   const keep2 = [];
@@ -46666,16 +47380,40 @@ function createItemBodyReferencesItemInReactiveGetter(fn, itemName) {
 
 function extractPatchRowFromBlock(block, itemName, capturePatchTargets) {
   const plan = collectPatchRowPlan(block, itemName, capturePatchTargets);
-  return { patch: plan.writes.size ? applyPatchRowPlan(block, plan, itemName) : null, writes: plan.writes };
+  if (!plan.writes.size) return { patch: null, init: [], writes: plan.writes };
+  return { ...applyPatchRowPlan(block, plan, itemName), writes: plan.writes };
 }
 
+function analyzeRowElements(row) {
+  let native = true;
+  let plain = true;
+  let reserved = false;
+  libExports.traverseFast(row, (node) => {
+    if (!libExports.isJSXOpeningElement(node)) return;
+    const name = node.name;
+    if (!libExports.isJSXIdentifier(name) || !/^[a-z][a-z0-9]*$/.test(name.name) || name.name === "script") native = false;
+    if (libExports.isJSXIdentifier(name) && /^(input|select|option|textarea|template|style|title|svg|math|video|audio|source|iframe|embed|script)$/.test(
+      name.name
+    ))
+      plain = false;
+    for (const attr of node.attributes) {
+      if (libExports.isJSXAttribute(attr) && libExports.isJSXIdentifier(attr.name) && attr.name.name.toLowerCase() === "data-gea-click")
+        reserved = true;
+      if (libExports.isJSXSpreadAttribute(attr) || libExports.isJSXIdentifier(attr.name) && attr.name.name.toLowerCase() === "is")
+        native = false;
+    }
+  });
+  return { native, plain, reserved };
+}
 function buildKeyedListCreateItem(options) {
   const { cbBody, itemParam, idxParam, ctx, stmts, substitutedKeyExpr } = options;
   let createItem;
+  let directMount = false;
+  let templateInit;
+  let clicks;
   let writes;
   let patchRowExpr = null;
   let relMatches = [];
-  const prevRowHandlers = ctx._rowEventHandlers;
   const rowEventTypes = /* @__PURE__ */ new Set();
   const rowFastEventTypes = /* @__PURE__ */ new Set();
   if (cbBody && (libExports.isJSXElement(cbBody) || libExports.isJSXFragment(cbBody))) {
@@ -46686,26 +47424,35 @@ function buildKeyedListCreateItem(options) {
     ctx._inKeyedListRow = true;
     ctx._rowEventTypes = rowEventTypes;
     ctx._rowFastEventTypes = rowFastEventTypes;
-    ctx._rowEventHandlers = {};
-    const { block, slots } = compileJsxToBlockWithSlots(cbBody, ctx);
+    const { block, slots, template, clickInstalls } = compileJsxToBlockWithSlots(cbBody, ctx);
     ctx._inKeyedListRow = prevInRow;
     ctx._rowEventTypes = prevRowTypes;
     ctx._rowFastEventTypes = prevRowFastTypes;
+    let conditions = [];
     if (relMatches.length > 0) {
       markRelationalClassesUsingByKey(relMatches, substitutedKeyExpr, itemParam);
-      injectRelationalClassIntoCreateItem(block, relMatches, itemParam);
+      conditions = injectRelationalClassIntoCreateItem(block, relMatches, itemParam);
     }
     const itemName = libExports.isIdentifier(itemParam) ? itemParam.name : null;
     if (itemName) {
       const capturePatchTargets = slots.some(
         ({ kind }) => ["conditional", "mount", "direct-fn", "keyed-list", "html", "spread", "ref"].includes(kind)
       );
+      const elements = !ctx.embedded && !capturePatchTargets && isLowercaseJsxTagRoot(cbBody) ? analyzeRowElements(cbBody) : null;
+      directMount = !!elements?.native;
       const result = extractPatchRowFromBlock(block, itemName, capturePatchTargets);
+      if (template && elements?.native && elements.plain && canFillTemplate(slots, result.init)) {
+        templateInit = { ...template, block, item: itemParam, init: result.init, conditions };
+      }
       patchRowExpr = result.patch;
       writes = result.writes;
       if (patchRowExpr) ctx.importsNeeded.add("GEA_DIRTY_PROPS");
       const sharedHandlerMap = extractSharedHandlersFromBlock(block, itemName, idxParam, stmts, ctx, options.handlers);
-      rewriteRowEventHandlers(ctx, sharedHandlerMap);
+      if (template && libExports.isJSXElement(cbBody) && elements?.native && elements.plain && !elements.reserved && clickInstalls && !rowEventTypes.size && options.handlers) {
+        clicks = planRowClicks(ctx, cbBody, slots, template, options.handlers);
+        if (clicks) block.body = block.body.filter((stmt) => !clickInstalls.has(stmt));
+      }
+      if (!clicks && !ctx.embedded && sharedHandlerMap.size) ctx.importsNeeded.add("eventRow");
     }
     if (itemName && libExports.isJSXElement(cbBody) && isLowercaseJsxTagRoot(cbBody)) {
       inlineKeyedListRootStamps(block.body, itemName, ctx);
@@ -46723,12 +47470,14 @@ function buildKeyedListCreateItem(options) {
   }
   return {
     createItem,
+    directMount,
+    templateInit,
+    clicks,
     writes,
     patchRowExpr,
     relMatches,
     rowEventTypes,
-    rowFastEventTypes,
-    prevRowHandlers
+    rowFastEventTypes
   };
 }
 function detectRelationalClasses(cbBody, itemParam, ctx) {
@@ -46740,16 +47489,6 @@ function markRelationalClassesUsingByKey(relMatches, substitutedKeyExpr, itemPar
   for (const m of relMatches) {
     if (substitutedKeyExpr && libExports.isMemberExpression(substitutedKeyExpr) && !substitutedKeyExpr.computed && libExports.isIdentifier(substitutedKeyExpr.property, { name: m.itemKeyProp }) && libExports.isIdentifier(substitutedKeyExpr.object) && libExports.isIdentifier(itemParam) && substitutedKeyExpr.object.name === itemParam.name) {
       m.useByKey = true;
-    }
-  }
-}
-function rewriteRowEventHandlers(ctx, sharedHandlerMap) {
-  if (!ctx._rowEventHandlers) return;
-  for (const evType in ctx._rowEventHandlers) {
-    const table = ctx._rowEventHandlers[evType];
-    for (const [idx, name] of table) {
-      const shared = sharedHandlerMap.get(name);
-      if (shared) table.set(idx, shared);
     }
   }
 }
@@ -47085,7 +47824,11 @@ function keyExprWith(options, subject, idxSubject) {
   return m.size === 0 ? keyExpr : substituteBindings(keyExpr, m);
 }
 
-const INLINE_PROP_LIST_COMPACT_ANCHORLESS_SOURCE = `{
+function compactBlock(masked, directMount) {
+  const key = `compact:${masked}:${directMount}`;
+  const cached = entryTemplates.get(key);
+  if (cached) return cached;
+  const source = `{
   const __kl_container = __CONTAINER__;
   const __kl_root = __ROOT__;
   const __kl_patch = (node, item) => {
@@ -47097,16 +47840,13 @@ const INLINE_PROP_LIST_COMPACT_ANCHORLESS_SOURCE = `{
     const v = __kl_root[__PROP__];
     return Array.isArray(v) ? v : [];
   };
-  let __kl_prev;
-  let __kl_reconcile = (arr) => {
-    if (!Array.isArray(arr)) arr = [];
-    if (arr.length === 0) {
-      __kl_prev = arr;
-      return;
-    }
-    __kl_init(arr);
+  // Initial values and the first subscription delivery enter through
+  // the same path. An empty list needs no reconciliation state yet.
+  let __kl_reconcile = arr => {
+    if (Array.isArray(arr) && arr.length) __kl_init(arr);
   };
   const __kl_init = (firstArr) => {
+    let __kl_prev = __kl_raw(firstArr);
     // The DOM already owns the row order. Keep a single key-to-element
     // index and allocate an ordered buffer only during a full reorder.
     let __kl_byKey;
@@ -47127,15 +47867,15 @@ const INLINE_PROP_LIST_COMPACT_ANCHORLESS_SOURCE = `{
       entry.remove();
     };
     const __kl_make = (raw) => {
-      const frag = document.createDocumentFragment();
+      ${directMount ? "" : "const frag = document.createDocumentFragment();"}
       for (let i = __kl_byKey.size; i < raw.length; i++) {
         const item = raw[i];
         const entry = __CREATE_ROW__(item, i);
         __kl_byKey.set(item.__KEY_FIELD__, entry);
-        frag.appendChild(entry);
+        ${directMount ? "__kl_container" : "frag"}.appendChild(entry);
         __kl_clean(item);
       }
-      __kl_container.appendChild(frag);
+      ${directMount ? "" : "__kl_container.appendChild(frag);"}
     };
     const __kl_replaceAll = (raw) => {
       const newLen = raw.length;
@@ -47252,7 +47992,6 @@ const INLINE_PROP_LIST_COMPACT_ANCHORLESS_SOURCE = `{
 
     // A first mount has no previous nodes to reconcile. The entire
     // current value is authoritative, even after several queued changes.
-    __kl_prev = __kl_raw(firstArr);
     __kl_make(__kl_prev);
   };
 
@@ -47266,9 +48005,12 @@ const INLINE_PROP_LIST_COMPACT_ANCHORLESS_SOURCE = `{
   // key is the stable identity. A store with direct access supplies its own
   // lookup using the current backing array.
   __VIEW__.index ||= row => __kl_raw(__kl_resolve()).findIndex(item => item.__KEY_FIELD__ === row.__KEY_FIELD__);
-  __kl_prev = __VIEW__.read ? __VIEW__.read() : __kl_raw(__kl_resolve());
-  if (__kl_prev.length > 0) __kl_init(__kl_prev);
+  __kl_reconcile(__VIEW__.read?.() ?? __kl_resolve());
 }`;
+  const block = listBlock(source, masked);
+  entryTemplates.set(key, block);
+  return block;
+}
 function listBlock(template, masked) {
   const prepare = masked ? "if (change.row) change.row[GEA_DIRTY] |= __kl_bit(change.field);" : "if (change.row) { change.row[GEA_DIRTY] = true; (change.row[GEA_DIRTY_PROPS] ??= new Set()).add(change.field); }";
   const source = template.replace(
@@ -47294,8 +48036,6 @@ function listBlock(template, masked) {
     plugins: ["optionalChaining"]
   }).program.body[0];
 }
-const INLINE_PROP_LIST_COMPACT_ANCHORLESS_BLOCK = listBlock(INLINE_PROP_LIST_COMPACT_ANCHORLESS_SOURCE, false);
-const MASKED_COMPACT_BLOCK = listBlock(INLINE_PROP_LIST_COMPACT_ANCHORLESS_SOURCE, true);
 const PATCH_ENTRIES = `
     const same = raw === __kl_prev && __kl_entries.length === raw.length;
     __kl_prev = raw;`;
@@ -47329,21 +48069,26 @@ const PATCH_BY_FIELD = `
       }
     }`;
 const entryTemplates = /* @__PURE__ */ new Map();
-function entryBlock(kind, byField, anchorless) {
-  const key = `${kind}:${byField}:${anchorless}`;
+function entryBlock(kind, byField, options) {
+  const { directMount } = options;
+  const anchorless = !!options.anchorless;
+  const web = !options.ctx.embedded;
+  const wrapUpdate = !!(options.renderedIndex || options.onSync);
+  const key = `${web}:${kind}:${byField}:${anchorless}:${wrapUpdate}:${directMount}`;
   const cached = entryTemplates.get(key);
   if (cached) return cached;
   const direct = byField && kind !== "component";
   const rowKey = (item, index) => byField ? `${item}.__KEY_FIELD__` : `__kl_key(${item}, ${index})`;
+  const insert = (node) => anchorless ? `__kl_container.appendChild(${node});` : `__kl_container.insertBefore(${node}, __kl_anchor);`;
   const list = direct ? "arr" : "__kl_first";
   const render = `
-    const frag = __kl_container.ownerDocument.createDocumentFragment();
+    ${directMount ? "" : "const frag = __kl_container.ownerDocument.createDocumentFragment();"}
     for (let i = ${direct ? "__kl_entries.length" : "0"}; i < ${list}.length; i++) {
       const entry = __kl_make(${list}[i], i);
       __kl_entries.push(entry);
-      frag.appendChild(entry.element);
+      ${directMount ? insert("entry.element") : "frag.appendChild(entry.element);"}
     }
-    ${anchorless ? "__kl_container.appendChild(frag);" : "__kl_container.insertBefore(frag, __kl_anchor);"}`;
+    ${directMount ? "" : insert("frag")}`;
   const mount = `
     ${direct ? `const __kl_append = arr => { ${render} };` : ""}
     const __kl_first = __kl_resolve();
@@ -47456,12 +48201,14 @@ function entryBlock(kind, byField, anchorless) {
     }
     __kl_entries = nextEntries;
   };
-  if (__kl_root && typeof __kl_root.observe === "function") {
+  ${web ? `const off = subscribe(__kl_root, [__PROP__], ${wrapUpdate ? `(_value, changes) => {__kl_reconcile(_value, changes);}` : "__kl_reconcile"});
+  __DISPOSER__.add(off);` : `  if (__kl_root && typeof __kl_root.observe === "function") {
     const off = __kl_root.observe(__PROP__, (_value, changes) => {
       __kl_reconcile(_value, changes);
     });
     __DISPOSER__.add(off);
   }
+`}
 }`;
   const block = listBlock(source, kind === "masked");
   entryTemplates.set(key, block);
@@ -47473,13 +48220,14 @@ function buildInlinePropKeyedListBlock(options) {
   const keyField = directKeyField(options.keyFn);
   let sourceBlock;
   if (options.compact && options.anchorless) {
-    sourceBlock = options.fieldMask ? MASKED_COMPACT_BLOCK : INLINE_PROP_LIST_COMPACT_ANCHORLESS_BLOCK;
+    sourceBlock = compactBlock(!!options.fieldMask, options.directMount);
   } else {
     const kind = options.componentCompact ? "component" : options.fieldMask ? "masked" : "plain";
-    sourceBlock = entryBlock(kind, !!keyField, !!options.anchorless);
+    if (!options.ctx.embedded) options.ctx.importsNeeded.add("subscribe");
+    sourceBlock = entryBlock(kind, !!keyField, options);
   }
   const block = libExports.cloneNode(sourceBlock, true, true);
-  if (options.renderedIndex) updateRenderedIndices(block);
+  if (options.renderedIndex || options.onSync) appendUpdateWork(block, options);
   const anchorExpr = options.anchorless ? libExports.nullLiteral() : options.anchorId;
   replacePlaceholders(block, {
     __ANCHOR__: anchorExpr,
@@ -47512,12 +48260,13 @@ const REFRESH_POSITIONS = libExports$1.parse(`
       position._fire();
     }
   }`).program.body[0];
-function updateRenderedIndices(block) {
+function appendUpdateWork(block, options) {
   libExports.traverseFast(block, (node) => {
     if (!libExports.isArrowFunctionExpression(node) || !libExports.isBlockStatement(node.body)) return;
     const [stmt] = node.body.body;
     if (libExports.isExpressionStatement(stmt) && libExports.isCallExpression(stmt.expression) && libExports.isIdentifier(stmt.expression.callee, { name: "__kl_reconcile" })) {
-      node.body.body.push(libExports.cloneNode(REFRESH_POSITIONS, true, true));
+      if (options.renderedIndex) node.body.body.push(libExports.cloneNode(REFRESH_POSITIONS, true, true));
+      if (options.onSync) node.body.body.push(libExports.expressionStatement(options.onSync));
     }
   });
 }
@@ -47608,7 +48357,17 @@ function emitKeyedListSlot(slot, stmts, ctx) {
   const { itemParam, idxParam, keyFn, keyItemName, keyIdxName, substitutedKeyExpr } = row;
   const handlers = [];
   const savedBindings = installRowBindings(ctx, row);
-  const { createItem, writes, patchRowExpr, relMatches, rowEventTypes, rowFastEventTypes, prevRowHandlers } = buildKeyedListCreateItem({
+  const {
+    createItem,
+    writes,
+    patchRowExpr,
+    relMatches,
+    rowEventTypes,
+    rowFastEventTypes,
+    directMount,
+    templateInit,
+    clicks
+  } = buildKeyedListCreateItem({
     handlers,
     cbBody: cb?.body,
     itemParam,
@@ -47619,7 +48378,9 @@ function emitKeyedListSlot(slot, stmts, ctx) {
   });
   restoreBindings(ctx, savedBindings);
   const listRoot = resolveListRoot(slot.expr, sourcePathOrGetter, ctx);
-  const listId = "L" + ctx.listCounter++;
+  const listIndex = ctx.listCounter++;
+  const listId = "L" + listIndex;
+  const hasItemSync = ctx.hasItemSync?.();
   const needsItemProxy = !(patchRowExpr && libExports.isIdentifier(itemParam) && !createItemBodyReferencesItemInReactiveGetter(createItem, itemParam.name));
   const needsRowDisposer = !(patchRowExpr && libExports.isIdentifier(itemParam) && !createItemBodyReferencesRowDisposer(createItem));
   if (needsItemProxy) {
@@ -47643,7 +48404,16 @@ function emitKeyedListSlot(slot, stmts, ctx) {
     const init = bindListView(handlers, view, compactKey, slot.expr);
     stmts.push(libExports.variableDeclaration("const", [libExports.variableDeclarator(view, init)]));
   }
-  const fieldMask = singleProp && !needsItemProxy && !needsRowDisposer && !ctx.embedded ? specializeDirtyMask(patchRowExpr, writes, !!compactKey) : null;
+  const prefilled = !!templateInit && !needsItemProxy && !needsRowDisposer && hasOnlyByKeyRelationalClasses && prefillRowTemplate(ctx, stmts, templateInit, libExports.identifier(prName));
+  const fieldMask = singleProp && !needsItemProxy && !needsRowDisposer && !ctx.embedded ? specializeDirtyMask(patchRowExpr, writes, !!compactKey || prefilled) : null;
+  if (prefilled && !fieldMask && writes && libExports.isArrowFunctionExpression(patchRowExpr)) {
+    const all = libExports.identifier(ctx.names.free("__full"));
+    patchRowExpr.params.push(all);
+    for (const guard of writes.keys()) guard.test = libExports.logicalExpression("||", libExports.cloneNode(all), guard.test);
+  }
+  if (clicks && libExports.isArrowFunctionExpression(createItem) && libExports.isBlockStatement(createItem.body)) {
+    delegateRowClicks(stmts, createItem.body, clicks, handlers, libExports.identifier(ctx.names.free("__click_" + listId)));
+  }
   if (relMatches.length > 0) {
     for (const m of relMatches)
       emitRelationalClassSetup(m, stmts, ctx, {
@@ -47694,41 +48464,37 @@ function emitKeyedListSlot(slot, stmts, ctx) {
         keyFn,
         createEntryArrow,
         patchEntryArrow,
-        compact: compactKey ? { key: compactKey, patch: libExports.identifier(prName), create: libExports.identifier(ciName), view } : void 0,
+        compact: compactKey ? {
+          key: compactKey,
+          patch: libExports.identifier(prName),
+          create: libExports.identifier(ciName),
+          view
+        } : void 0,
         relMatches,
         fieldMask,
         componentCompact,
+        directMount,
         renderedIndex,
+        onSync: hasItemSync ? libExports.callExpression(libExports.memberExpression(libExports.thisExpression(), libExports.identifier("onItemSync")), [
+          libExports.stringLiteral(listId),
+          libExports.numericLiteral(listIndex)
+        ]) : void 0,
         ctx
       })
     );
-    ctx._rowEventHandlers = prevRowHandlers;
     return;
   }
-  if (canUseSimpleKeyedList) {
-    ctx.importsNeeded.add("keyedListSimple");
-    const cfg2 = buildSimpleKeyedListConfig({
-      names: ctx.names,
-      anchorId,
-      listRoot,
-      path: sourcePathOrGetter.value,
-      keyFn,
-      createEntryArrow,
-      patchEntryArrow,
-      relMatches,
-      itemParam
-    });
-    stmts.push(libExports.expressionStatement(libExports.callExpression(libExports.identifier("keyedListSimple"), [cfg2])));
-    ctx._rowEventHandlers = prevRowHandlers;
-    return;
+  const helper = canUseSimpleKeyedList ? "keyedListSimple" : "keyedList";
+  ctx.importsNeeded.add(helper);
+  if (!canUseSimpleKeyedList) {
+    ctx.templateDecls.push(
+      libExports.variableDeclaration("const", [
+        libExports.variableDeclarator(libExports.identifier(rqName), libExports.newExpression(libExports.identifier("Map"), []))
+      ])
+    );
   }
-  ctx.importsNeeded.add("keyedList");
-  ctx.templateDecls.push(
-    libExports.variableDeclaration("const", [
-      libExports.variableDeclarator(libExports.identifier(rqName), libExports.newExpression(libExports.identifier("Map"), []))
-    ])
-  );
-  const cfg = buildKeyedListConfig({
+  const buildConfig = canUseSimpleKeyedList ? buildSimpleKeyedListConfig : buildKeyedListConfig;
+  const cfg = buildConfig({
     names: ctx.names,
     anchorId,
     listRoot,
@@ -47740,8 +48506,14 @@ function emitKeyedListSlot(slot, stmts, ctx) {
     relMatches,
     itemParam
   });
-  stmts.push(libExports.expressionStatement(libExports.callExpression(libExports.identifier("keyedList"), [cfg])));
-  ctx._rowEventHandlers = prevRowHandlers;
+  const args = [cfg];
+  if (hasItemSync) {
+    ctx.importsNeeded.add("withListSync");
+    const syncArgs = [libExports.thisExpression(), libExports.numericLiteral(listIndex)];
+    if (sourcePathOrGetter.kind === "getter") syncArgs.push(libExports.identifier(ctx.names.disposer));
+    args.push(libExports.callExpression(libExports.identifier("withListSync"), syncArgs));
+  }
+  stmts.push(libExports.expressionStatement(libExports.callExpression(libExports.identifier(helper), args)));
 }
 function extractSingleProp(path) {
   if (!libExports.isArrayExpression(path) || path.elements.length !== 1) return null;
@@ -47754,7 +48526,7 @@ function resolveListRoot(sourceExpr, sourcePathOrGetter, ctx) {
   const info = tryExtractPathAndRoot(sourceExpr);
   return info && !libExports.isThisExpression(info.root) ? info.root : ctx.reactiveRoot;
 }
-function specializeDirtyMask(patch, writes, direct) {
+function specializeDirtyMask(patch, writes, explicitMask) {
   if (!writes || !libExports.isArrowFunctionExpression(patch) || !libExports.isBlockStatement(patch.body)) return null;
   const keys = [...new Set(writes.values())];
   if (!keys.length || keys.length > 30) return null;
@@ -47762,7 +48534,7 @@ function specializeDirtyMask(patch, writes, direct) {
   const dirty = libExports.memberExpression(libExports.identifier("item"), libExports.identifier("GEA_DIRTY"), true);
   const bits = libExports.binaryExpression(">>>", dirty, libExports.numericLiteral(1));
   let value = libExports.logicalExpression("||", bits, libExports.numericLiteral(-1));
-  if (direct) {
+  if (explicitMask) {
     const fieldMask = libExports.identifier("__fieldMask");
     patch.params.push(fieldMask);
     value = libExports.logicalExpression("??", fieldMask, value);
@@ -47842,6 +48614,13 @@ function emitDirectClassMount(tag, anchorId, propsObj, stmts, ctx, slotIndex) {
         libExports.thisExpression()
       )
     ),
+    // Registered before the child mounts: if `created()` or the template
+    // throws, the scope that was mounting it still disposes what it built.
+    libExports.expressionStatement(
+      libExports.callExpression(libExports.memberExpression(libExports.identifier(ctx.names.disposer), libExports.identifier("add")), [
+        libExports.arrowFunctionExpression([], libExports.callExpression(libExports.memberExpression(instId, libExports.identifier("dispose")), []))
+      ])
+    ),
     libExports.variableDeclaration("const", [
       libExports.variableDeclarator(setPropsId, libExports.memberExpression(instId, libExports.identifier("GEA_SET_PROPS"), true))
     ]),
@@ -47870,11 +48649,6 @@ function emitDirectClassMount(tag, anchorId, propsObj, stmts, ctx, slotIndex) {
             )
           )
         )
-      ])
-    ),
-    libExports.expressionStatement(
-      libExports.callExpression(libExports.memberExpression(libExports.identifier(ctx.names.disposer), libExports.identifier("add")), [
-        libExports.arrowFunctionExpression([], libExports.callExpression(libExports.memberExpression(instId, libExports.identifier("dispose")), []))
       ])
     )
   );
@@ -48054,6 +48828,9 @@ function hasChildrenAttr(attrs) {
   }
   return false;
 }
+function nodeChildrenThunk(block, ctx) {
+  return libExports.arrowFunctionExpression([], ctx.embedded ? block : emitNodeFactoryCall(block, ctx));
+}
 function buildChildrenThunk(children, ctx) {
   if (children.length === 0) return null;
   if (children.length === 1) {
@@ -48070,20 +48847,20 @@ function buildChildrenThunk(children, ctx) {
         const returned = libExports.isBlockStatement(body) ? body.body.find((s) => libExports.isReturnStatement(s))?.argument : body;
         if (returned && (libExports.isJSXElement(returned) || libExports.isJSXFragment(returned))) {
           const branchFn = buildMapBranchFn(substituted, ctx);
-          return libExports.arrowFunctionExpression([], branchFn.body);
+          return nodeChildrenThunk(branchFn.body, ctx);
         }
       }
       return libExports.arrowFunctionExpression([], lowerJsxInExpression(substituted, ctx));
     }
     if (libExports.isJSXElement(c) || libExports.isJSXFragment(c)) {
       const block2 = compileJsxToBlock(c, ctx);
-      return libExports.arrowFunctionExpression([], block2);
+      return nodeChildrenThunk(block2, ctx);
     }
     return null;
   }
   const frag = libExports.jsxFragment(libExports.jsxOpeningFragment(), libExports.jsxClosingFragment(), children);
   const block = compileJsxToBlock(frag, ctx);
-  return libExports.arrowFunctionExpression([], block);
+  return nodeChildrenThunk(block, ctx);
 }
 function memoizedThunk(block) {
   const inner = libExports.arrowFunctionExpression([], block);
@@ -48201,560 +48978,6 @@ function someChild(node, visit) {
 }
 function isMetadataKey(key) {
   return key === "loc" || key === "start" || key === "end" || key === "range" || key === "type" || key === "leadingComments" || key === "trailingComments" || key === "innerComments" || key === "extra";
-}
-
-const EVENT_NAMES = /* @__PURE__ */ new Set([
-  "click",
-  "dblclick",
-  "mousedown",
-  "mouseup",
-  "mouseover",
-  "mouseout",
-  "mousemove",
-  "mouseenter",
-  "mouseleave",
-  "contextmenu",
-  "keydown",
-  "keyup",
-  "keypress",
-  "focus",
-  "blur",
-  "input",
-  "change",
-  "submit",
-  "scroll",
-  "touchstart",
-  "touchmove",
-  "touchend",
-  "tap",
-  "longTap",
-  "swipeRight",
-  "swipeUp",
-  "swipeLeft",
-  "swipeDown",
-  "drag",
-  "dragstart",
-  "dragend",
-  "dragover",
-  "dragleave",
-  "drop",
-  "pointerdown",
-  "pointerup",
-  "pointermove",
-  "pointerenter",
-  "pointerleave",
-  "pointerover",
-  "pointerout",
-  "pointercancel",
-  "resize",
-  "reset",
-  "wheel",
-  "animationstart",
-  "animationend",
-  "animationiteration",
-  "transitionstart",
-  "transitionend",
-  "transitionrun",
-  "transitioncancel"
-]);
-function toGeaEventType(attrName) {
-  if (attrName.startsWith("on") && attrName.length > 2) return attrName.slice(2).toLowerCase();
-  return attrName;
-}
-
-function escapeAttr(s) {
-  return s.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
-}
-function escapeUnquotedAttr(s) {
-  return s.replace(/&/g, "&amp;");
-}
-function canOmitAttrQuotes(value) {
-  return value !== "" && !/[\s"'=<>`]/.test(value);
-}
-function normalizeAttrName(name) {
-  if (name === "className") return "class";
-  if (name === "htmlFor") return "for";
-  return name;
-}
-function classifyAttrKind(name) {
-  if (EVENT_NAMES.has(name)) return "event";
-  if (name.startsWith("on") && name.length > 2) return "event";
-  if (name === "class" || name === "className") return "class";
-  if (name === "style") return "style";
-  if (name === "value") return "value";
-  if (name === "visible") return "bool";
-  if (name === "ref") return "ref";
-  if (name === "dangerouslySetInnerHTML") return "html";
-  if (BOOL_ATTRS.has(name)) return "bool";
-  return "attr";
-}
-const BOOL_ATTRS = /* @__PURE__ */ new Set([
-  "disabled",
-  "checked",
-  "readonly",
-  "readOnly",
-  "hidden",
-  "required",
-  "autofocus",
-  "multiple",
-  "selected",
-  "open",
-  "indeterminate",
-  "contenteditable",
-  "contentEditable"
-]);
-const VOID_TAGS = /* @__PURE__ */ new Set([
-  "area",
-  "base",
-  "br",
-  "col",
-  "embed",
-  "hr",
-  "img",
-  "input",
-  "link",
-  "meta",
-  "param",
-  "source",
-  "track",
-  "wbr"
-]);
-function normalizeEventAttrName(name) {
-  return toGeaEventType(name);
-}
-
-const OPTIONAL_TABLE_END_TAGS = /* @__PURE__ */ new Set(["colgroup", "thead", "tbody", "tfoot", "tr", "td", "th"]);
-const TERMINAL_CLOSE_UNSAFE_TAGS = /* @__PURE__ */ new Set([
-  "script",
-  "style",
-  "textarea",
-  "title",
-  "template",
-  "select",
-  "option",
-  "optgroup"
-]);
-function walkJsxToTemplate(root, options = {}) {
-  const slots = [];
-  let nextSlot = 0;
-  function emitNode(node, walk, walkKinds, terminal, nextSiblingTag) {
-    if (libExports.isJSXText(node)) {
-      const v = node.value;
-      if (v.trim() === "" && /\n/.test(v)) return "";
-      return normalizeMultilineJsxText(v);
-    }
-    if (libExports.isJSXExpressionContainer(node)) {
-      const inner = node.expression;
-      if (libExports.isJSXEmptyExpression(inner)) return "";
-      if (libExports.isConditionalExpression(inner) && (isJsxOrNullish(inner.consequent) || isJsxOrNullish(inner.alternate))) {
-        const slot2 = {
-          index: nextSlot++,
-          walk: walk.slice(),
-          walkKinds: walkKinds.slice(),
-          kind: "conditional",
-          expr: inner.test,
-          payload: {
-            mkTrue: inner.consequent,
-            mkFalse: inner.alternate
-          }
-        };
-        slots.push(slot2);
-        return `<!--${slot2.index}-->`;
-      }
-      if (libExports.isLogicalExpression(inner) && inner.operator === "&&" && (isJsxOrNullish(inner.right) || isMapWithJsxBody(inner.right))) {
-        const slot2 = {
-          index: nextSlot++,
-          walk: walk.slice(),
-          walkKinds: walkKinds.slice(),
-          kind: "conditional",
-          expr: inner.left,
-          payload: {
-            mkTrue: inner.right,
-            mkFalse: null
-          }
-        };
-        slots.push(slot2);
-        return `<!--${slot2.index}-->`;
-      }
-      if (libExports.isCallExpression(inner) && libExports.isMemberExpression(inner.callee) && libExports.isIdentifier(inner.callee.property, { name: "map" })) {
-        const slot2 = {
-          index: nextSlot++,
-          walk: walk.slice(),
-          walkKinds: walkKinds.slice(),
-          kind: "keyed-list",
-          expr: inner.callee.object,
-          // the source array expression
-          payload: { mapCallback: inner.arguments[0] }
-        };
-        slots.push(slot2);
-        return `<!--${slot2.index}-->`;
-      }
-      const slot = {
-        index: nextSlot++,
-        walk: walk.slice(),
-        walkKinds: walkKinds.slice(),
-        kind: "text",
-        expr: inner
-      };
-      slots.push(slot);
-      return `<!--${slot.index}-->`;
-    }
-    if (libExports.isJSXElement(node)) {
-      return emitElement(node, walk, walkKinds, terminal, nextSiblingTag);
-    }
-    if (libExports.isJSXFragment(node)) {
-      const children = node.children;
-      const kept = children.filter(
-        (c) => !(libExports.isJSXText(c) && c.value.trim() === "") && !(libExports.isJSXExpressionContainer(c) && libExports.isJSXEmptyExpression(c.expression))
-      );
-      let out = "";
-      let childIdx = 0;
-      let elemIdx = 0;
-      for (let i = 0; i < kept.length; i++) {
-        const c = kept[i];
-        const k = computeChildKind(c, elemIdx, childIdx);
-        out += emitNode(
-          c,
-          walk.concat(childIdx),
-          walkKinds.concat(k),
-          terminal && i === kept.length - 1,
-          getStaticTagName(kept[i + 1])
-        );
-        if ("elem" in k) elemIdx++;
-        childIdx++;
-      }
-      return out;
-    }
-    return "";
-  }
-  function computeChildKind(c, elemIdx, childIdx) {
-    if (libExports.isJSXElement(c)) {
-      const n = c.openingElement?.name;
-      if (libExports.isJSXIdentifier(n)) {
-        const first = n.name.charAt(0);
-        if (first >= "a" && first <= "z") return { elem: elemIdx };
-      }
-    }
-    return { child: childIdx };
-  }
-  function isWhitespaceOnlyJsxText(n) {
-    return libExports.isJSXText(n) && n.value.trim() === "" && /\n/.test(n.value);
-  }
-  function emitElement(el, walk, walkKinds, terminal, nextSiblingTag) {
-    const opening = el.openingElement;
-    const name = opening.name;
-    if (libExports.isJSXNamespacedName(name)) {
-      throw compilerError(
-        `Namespaced JSX tags like <${name.namespace.name}:${name.name.name}> are not supported.`,
-        name,
-        `Use the tag without the namespace: <${name.name.name}>.`
-      );
-    }
-    if (libExports.isJSXMemberExpression(name)) {
-      const tag = jsxMemberTagName(name);
-      throw compilerError(
-        `Member-expression JSX tags like <${tag}> are not supported.`,
-        name,
-        `Import the component and use it by name: import { ${name.property.name} } from '\u2026', then <${name.property.name} />.`
-      );
-    }
-    const tagName = name.name;
-    if (tagName[0] === tagName[0].toUpperCase()) {
-      const slot = {
-        index: nextSlot++,
-        walk: walk.slice(),
-        walkKinds: walkKinds.slice(),
-        kind: options.directFnComponents?.has(tagName) ? "direct-fn" : "mount",
-        payload: { tag: tagName, attrs: opening.attributes, selfClose: opening.selfClosing, children: el.children },
-        expr: null
-      };
-      slots.push(slot);
-      return `<!--${slot.index}-->`;
-    }
-    let html2 = "<" + tagName;
-    let lastSpread = -1;
-    for (let i = 0; i < opening.attributes.length; i++) {
-      if (libExports.isJSXSpreadAttribute(opening.attributes[i])) lastSpread = i;
-    }
-    if (lastSpread >= 0) {
-      slots.push({
-        index: nextSlot++,
-        walk: walk.slice(),
-        walkKinds: walkKinds.slice(),
-        kind: "spread",
-        ...spreadSlotSources(opening.attributes, lastSpread, tagName)
-      });
-    }
-    for (let attrIndex = 0; attrIndex < opening.attributes.length; attrIndex++) {
-      const attr = opening.attributes[attrIndex];
-      if (attrIndex < lastSpread && foldsIntoSpread(attr, tagName)) continue;
-      if (libExports.isJSXAttribute(attr)) {
-        const rawAttrName = libExports.isJSXIdentifier(attr.name) ? attr.name.name : "";
-        const attrName = normalizeAttrName(rawAttrName);
-        if (!attr.value) {
-          html2 += " " + attrName;
-        } else if (libExports.isStringLiteral(attr.value)) {
-          html2 += formatStaticAttr(attrName, attr.value.value);
-        } else if (libExports.isJSXExpressionContainer(attr.value)) {
-          const kind = classifyAttrKind(rawAttrName);
-          const slotIndex = nextSlot++;
-          if (kind === "event" && options.emitEventDataAttr) {
-            const evType = normalizeEventAttrName(rawAttrName);
-            html2 += " data-gea-" + evType + '="' + slotIndex + '"';
-          }
-          slots.push({
-            index: slotIndex,
-            walk: walk.slice(),
-            walkKinds: walkKinds.slice(),
-            kind,
-            payload: { attrName },
-            expr: attr.value.expression
-          });
-        }
-      }
-    }
-    if (opening.selfClosing) {
-      if (VOID_TAGS.has(tagName)) {
-        html2 += ">";
-        return html2;
-      }
-      html2 += ">";
-      if (!canOmitEndTag(tagName, terminal, nextSiblingTag)) html2 += "</" + tagName + ">";
-      return html2;
-    }
-    html2 += ">";
-    const children = el.children;
-    const kept = [];
-    for (const c of children) {
-      if (isWhitespaceOnlyJsxText(c)) continue;
-      if (libExports.isJSXExpressionContainer(c) && libExports.isJSXEmptyExpression(c.expression)) continue;
-      kept.push(c);
-    }
-    if (kept.length === 1 && isPlainTextSlotExpression(kept[0])) {
-      const inner = kept[0].expression;
-      const slot = {
-        index: nextSlot++,
-        walk: walk.concat(0),
-        // For directText, the single text child is a CharacterData node
-        // (non-element), so the final step is `{child: 0}` — the emitter
-        // translates this to `.firstChild` on the parent element for fast
-        // access. Matches v3's `f.firstChild.data = String(i)` pattern.
-        walkKinds: walkKinds.concat([{ child: 0 }]),
-        kind: "text",
-        expr: inner,
-        directText: true
-      };
-      slots.push(slot);
-      html2 += "0";
-      if (!canOmitEndTag(tagName, terminal, nextSiblingTag)) html2 += "</" + tagName + ">";
-      return html2;
-    }
-    if (kept.length > 0 && kept.every(isDirectFnChild)) {
-      const groupId = nextSlot;
-      for (let i = 0; i < kept.length; i++) {
-        const child = kept[i];
-        const childName = child.openingElement.name;
-        if (!libExports.isJSXIdentifier(childName)) continue;
-        const slot = {
-          index: nextSlot++,
-          walk: walk.slice(),
-          walkKinds: walkKinds.slice(),
-          kind: "direct-fn",
-          payload: {
-            tag: childName.name,
-            attrs: child.openingElement.attributes,
-            selfClose: child.openingElement.selfClosing,
-            children: child.children,
-            appendOnly: {
-              groupId,
-              position: i,
-              total: kept.length,
-              parentWalk: walk.slice(),
-              parentWalkKinds: walkKinds.slice()
-            }
-          },
-          expr: null
-        };
-        slots.push(slot);
-      }
-      if (!canOmitEndTag(tagName, terminal, nextSiblingTag)) html2 += "</" + tagName + ">";
-      return html2;
-    }
-    if (kept.length === 1 && isTerminalSimpleKeyedList(kept[0])) {
-      const inner = kept[0].expression;
-      const slot = {
-        index: nextSlot++,
-        walk: walk.slice(),
-        walkKinds: walkKinds.slice(),
-        kind: "keyed-list",
-        expr: inner.callee.object,
-        payload: {
-          mapCallback: inner.arguments[0],
-          anchorless: {
-            parentWalk: walk.slice(),
-            parentWalkKinds: walkKinds.slice()
-          }
-        }
-      };
-      slots.push(slot);
-      if (!canOmitEndTag(tagName, terminal, nextSiblingTag)) html2 += "</" + tagName + ">";
-      return html2;
-    }
-    let childIdx = 0;
-    let elemIdx = 0;
-    for (let i = 0; i < kept.length; i++) {
-      const c = kept[i];
-      const k = computeChildKind(c, elemIdx, childIdx);
-      html2 += emitNode(
-        c,
-        walk.concat(childIdx),
-        walkKinds.concat(k),
-        terminal && i === kept.length - 1,
-        getStaticTagName(kept[i + 1])
-      );
-      if ("elem" in k) elemIdx++;
-      childIdx++;
-    }
-    if (!canOmitEndTag(tagName, terminal, nextSiblingTag)) html2 += "</" + tagName + ">";
-    return html2;
-  }
-  function isPlainTextSlotExpression(node) {
-    if (!libExports.isJSXExpressionContainer(node)) return false;
-    const inner = node.expression;
-    if (libExports.isJSXEmptyExpression(inner)) return false;
-    if (libExports.isConditionalExpression(inner) && (isJsxOrNullish(inner.consequent) || isJsxOrNullish(inner.alternate)))
-      return false;
-    if (libExports.isLogicalExpression(inner) && inner.operator === "&&" && (isJsxOrNullish(inner.right) || isMapWithJsxBody(inner.right)))
-      return false;
-    if (libExports.isCallExpression(inner) && libExports.isMemberExpression(inner.callee) && libExports.isIdentifier(inner.callee.property, { name: "map" }))
-      return false;
-    return true;
-  }
-  function isDirectFnChild(node) {
-    if (!libExports.isJSXElement(node)) return false;
-    const name = node.openingElement.name;
-    return libExports.isJSXIdentifier(name) && options.directFnComponents?.has(name.name) === true;
-  }
-  function isTerminalSimpleKeyedList(node) {
-    if (!libExports.isJSXExpressionContainer(node)) return false;
-    const inner = node.expression;
-    if (!libExports.isCallExpression(inner) || !libExports.isMemberExpression(inner.callee) || !libExports.isIdentifier(inner.callee.property, { name: "map" })) {
-      return false;
-    }
-    return isSinglePropMember(inner.callee.object) || isBoundSinglePropMember(inner.callee.object);
-  }
-  function isSinglePropMember(expr) {
-    if (!libExports.isMemberExpression(expr) || expr.computed || !libExports.isIdentifier(expr.property)) return false;
-    if (libExports.isIdentifier(expr.object) || libExports.isThisExpression(expr.object)) return true;
-    return false;
-  }
-  function isBoundSinglePropMember(expr) {
-    if (!libExports.isIdentifier(expr)) return false;
-    const bound = options.bindings?.get(expr.name);
-    return isSinglePropMember(bound);
-  }
-  function getStaticTagName(node) {
-    if (!libExports.isJSXElement(node)) return null;
-    const name = node.openingElement.name;
-    if (!libExports.isJSXIdentifier(name)) return null;
-    return name.name;
-  }
-  function canOmitEndTag(tagName, terminal, nextSiblingTag) {
-    if (OPTIONAL_TABLE_END_TAGS.has(tagName)) {
-      return terminal || canImplicitlyCloseBefore(tagName, nextSiblingTag);
-    }
-    return terminal && !TERMINAL_CLOSE_UNSAFE_TAGS.has(tagName);
-  }
-  function canImplicitlyCloseBefore(tagName, nextSiblingTag) {
-    if (!nextSiblingTag) return false;
-    if (tagName === "td" || tagName === "th") return nextSiblingTag === "td" || nextSiblingTag === "th";
-    if (tagName === "tr") return nextSiblingTag === "tr";
-    if (tagName === "thead") return nextSiblingTag === "tbody" || nextSiblingTag === "tfoot";
-    if (tagName === "tbody") return nextSiblingTag === "tbody" || nextSiblingTag === "tfoot";
-    if (tagName === "colgroup") {
-      return nextSiblingTag === "thead" || nextSiblingTag === "tbody" || nextSiblingTag === "tfoot" || nextSiblingTag === "tr";
-    }
-    return false;
-  }
-  const html = emitNode(root, [], [], true, null);
-  return { html, slots };
-}
-const NOT_SPREAD_ATTRIBUTES = /* @__PURE__ */ new Set(["children", "key", "ref", "dangerouslySetInnerHTML"]);
-const SPREAD_ANIMATION_ELEMENTS = /* @__PURE__ */ new Set([
-  "animate",
-  "set",
-  "animatemotion",
-  "animatetransform"
-]);
-const SPREAD_ANIMATION_ATTRIBUTES = /* @__PURE__ */ new Set(["attributename", "to", "from", "by", "values"]);
-function foldsIntoSpread(attr, tagName) {
-  if (libExports.isJSXSpreadAttribute(attr)) return true;
-  if (!libExports.isJSXIdentifier(attr.name) || NOT_SPREAD_ATTRIBUTES.has(attr.name.name)) return false;
-  const name = attr.name.name.toLowerCase();
-  if (name === "srcdoc") return false;
-  if (SPREAD_ANIMATION_ELEMENTS.has(tagName.toLowerCase()) && SPREAD_ANIMATION_ATTRIBUTES.has(name)) return false;
-  return attr.value == null || libExports.isStringLiteral(attr.value) || libExports.isJSXExpressionContainer(attr.value);
-}
-function spreadSlotSources(attrs, lastSpread, tagName) {
-  const sources = [];
-  const explicit = [];
-  let group = null;
-  for (let i = 0; i <= lastSpread; i++) {
-    const attr = attrs[i];
-    if (libExports.isJSXSpreadAttribute(attr)) {
-      sources.push(attr.argument);
-      group = null;
-      continue;
-    }
-    if (!foldsIntoSpread(attr, tagName)) continue;
-    const name = attr.name.name;
-    const value = attr.value;
-    const expr = !value ? libExports.booleanLiteral(true) : libExports.isJSXExpressionContainer(value) ? libExports.isJSXEmptyExpression(value.expression) ? libExports.identifier("undefined") : value.expression : value;
-    if (!group) {
-      group = [];
-      explicit.push(sources.length);
-      sources.push(libExports.objectExpression(group));
-    }
-    const key = libExports.isValidIdentifier(name) ? libExports.identifier(name) : libExports.stringLiteral(name);
-    group.push(libExports.objectProperty(key, expr));
-  }
-  const skip = [];
-  for (let i = lastSpread + 1; i < attrs.length; i++) {
-    const attr = attrs[i];
-    if (!libExports.isJSXAttribute(attr) || !libExports.isJSXIdentifier(attr.name)) continue;
-    const name = spreadAttrName(attr.name.name);
-    if (name !== null && !skip.includes(name)) skip.push(name);
-  }
-  return { expr: libExports.arrayExpression(sources), payload: { skip, explicit } };
-}
-function spreadAttrName(name) {
-  if (NOT_SPREAD_ATTRIBUTES.has(name)) return null;
-  if (/^on./i.test(name)) return "on:" + name.slice(2).toLowerCase();
-  if (classifyAttrKind(name) === "event") return "on:" + normalizeEventAttrName(name);
-  return normalizeAttrName(name);
-}
-function jsxMemberTagName(name) {
-  const object = libExports.isJSXMemberExpression(name.object) ? jsxMemberTagName(name.object) : name.object.name;
-  return `${object}.${name.property.name}`;
-}
-function normalizeMultilineJsxText(value) {
-  if (!/[\n\r]/.test(value)) return value;
-  const lines = value.replace(/\t/g, " ").split(/\r\n|\n|\r/);
-  let out = "";
-  for (let i = 0; i < lines.length; i++) {
-    let line = lines[i];
-    if (i > 0) line = line.replace(/^\s+/, "");
-    if (i < lines.length - 1) line = line.replace(/\s+$/, "");
-    if (!line) continue;
-    if (out && !out.endsWith(" ")) out += " ";
-    out += line;
-  }
-  return out;
-}
-function formatStaticAttr(name, rawValue) {
-  const unquoted = escapeUnquotedAttr(rawValue);
-  if (canOmitAttrQuotes(unquoted)) return " " + name + "=" + unquoted;
-  return " " + name + '="' + escapeAttr(rawValue) + '"';
 }
 
 function emitSlot(slot, stmts, ctx) {
@@ -49931,13 +50154,10 @@ function compileJsxToBlockWithSlots(jsxRoot, ctx) {
   const tplName = "_tpl" + ctx.tplCounter++;
   const sharedParser = !ctx.embedded && canShareTemplateParser(spec.html);
   if (sharedParser) ctx.importsNeeded.add("parseTemplateRoot");
-  ctx.templateDecls.push(...emitTemplateDecl(spec.html, tplName, sharedParser));
-  const stmts = [];
-  stmts.push(
-    libExports.variableDeclaration("const", [
-      libExports.variableDeclarator(libExports.identifier("root"), emitTemplateCloneExpression(tplName, spec.html, sharedParser))
-    ])
-  );
+  const declarations = emitTemplateDecl(spec.html, tplName, sharedParser);
+  ctx.templateDecls.push(...declarations);
+  const { expression, template } = buildTemplateClone(tplName, spec.html, sharedParser);
+  const stmts = [libExports.variableDeclaration("const", [libExports.variableDeclarator(libExports.identifier("root"), expression)])];
   const walkCache = /* @__PURE__ */ new Map();
   for (const slot of spec.slots) emitWalkCapture(slot, stmts, false, walkCache);
   const savedPending = ctx._pendingEvents;
@@ -49947,6 +50167,7 @@ function compileJsxToBlockWithSlots(jsxRoot, ctx) {
   ctx._inputValueExprByEventSlot = findInputValueReconciliations(spec);
   ctx._documentClickDelegateInstalled = false;
   for (const slot of spec.slots) emitSlot(slot, stmts, ctx);
+  let clickInstalls;
   const events = ctx._pendingEvents;
   ctx._pendingEvents = [];
   ctx._inputValueExprByEventSlot = savedInputValueExprByEventSlot;
@@ -49970,19 +50191,22 @@ function compileJsxToBlockWithSlots(jsxRoot, ctx) {
           const key = simpleClick ? "__gc" : (event.needsCurrentTarget ? "__onct_" : "__on_") + eventType;
           const computed = !libExports.isValidIdentifier(key);
           const handler = event.handler ? libExports.cloneNode(event.handler) : libExports.identifier("h" + event.slotIndex);
-          stmts.push(
-            libExports.expressionStatement(
-              libExports.assignmentExpression(
-                "=",
-                libExports.memberExpression(
-                  libExports.identifier("evt" + event.slotIndex),
-                  computed ? libExports.stringLiteral(key) : libExports.identifier(key),
-                  computed
-                ),
-                handler
-              )
+          const install = libExports.expressionStatement(
+            libExports.assignmentExpression(
+              "=",
+              libExports.memberExpression(
+                libExports.identifier("evt" + event.slotIndex),
+                computed ? libExports.stringLiteral(key) : libExports.identifier(key),
+                computed
+              ),
+              handler
             )
           );
+          stmts.push(install);
+          if (ctx._inKeyedListRow && simpleClick) {
+            clickInstalls ?? (clickInstalls = /* @__PURE__ */ new Set());
+            clickInstalls.add(install);
+          }
         }
       } else {
         const helperName = simpleClick ? "delegateClick" : "delegateEvent";
@@ -50007,7 +50231,12 @@ function compileJsxToBlockWithSlots(jsxRoot, ctx) {
   ctx._pendingEvents = savedPending;
   ctx._documentClickDelegateInstalled = savedDocumentClickDelegateInstalled;
   stmts.push(libExports.returnStatement(libExports.identifier("root")));
-  return { block: libExports.blockStatement(stmts), slots: spec.slots };
+  return {
+    block: libExports.blockStatement(stmts),
+    slots: spec.slots,
+    clickInstalls,
+    template: template && { ...template, declaration: declarations[0] }
+  };
 }
 function findInputValueReconciliations(spec) {
   const valueExprByWalk = /* @__PURE__ */ new Map();
@@ -50991,11 +51220,13 @@ function transformFile(source, _filename, options = {}) {
       });
       ctx.currentIrComponent = className;
       ctx.currentIrRuntimeBase = runtimeBase;
+      ctx.hasItemSync = itemSyncDetector(classDecl, ast, _filename, options.resolveClassModule);
       for (const m of methodsWithJsx) {
         m.body.body = m.body.body.map((s) => lowerJsxInStatement(s, ctx));
       }
       if (!templateMethod) {
         rewritten.push(className);
+        ctx.hasItemSync = void 0;
         ctx.currentIrComponent = void 0;
         ctx.currentIrRuntimeBase = void 0;
         continue;
@@ -51109,6 +51340,7 @@ function transformFile(source, _filename, options = {}) {
         classDecl.body.body.push(buildAfterRenderAsyncRenderMethod());
       }
       rewritten.push(className);
+      ctx.hasItemSync = void 0;
       ctx.currentIrComponent = void 0;
       ctx.currentIrRuntimeBase = void 0;
       continue;
@@ -52290,7 +52522,11 @@ function compileForBrowser(files) {
       let transformed = false;
       const emitted = transformFile(source, virtualSourceFile, {
         directClassComponents: knownClassComponentImports,
-        directFactoryComponents: knownFactoryComponentImports
+        directFactoryComponents: knownFactoryComponentImports,
+        resolveClassModule: (_importer, source2) => {
+          const file = resolveVirtualFile(source2, files);
+          if (file) return { file: `/virtual/${file}`, ast: parseModule(files[file]) };
+        }
       });
       if (emitted.changed) {
         const reparsed = parseSource$1(emitted.code);

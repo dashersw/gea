@@ -1,5 +1,11 @@
 # @geajs/ui
 
+## 0.2.11
+
+### Patch Changes
+
+- Apply Zag spreads after a queued keyed-list reconciliation, so handlers bind once to the final DOM (for example the delete buttons of a tags input after tags were removed and added). Use with `@geajs/core` and `@geajs/vite-plugin` 1.5.4.
+
 ## 0.2.10
 
 ### Patch Changes
