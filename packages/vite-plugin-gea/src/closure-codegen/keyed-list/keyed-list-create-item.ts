@@ -1,3 +1,5 @@
+import { planRowClicks, type RowClicks } from './keyed-list-clicks.ts'
+import { canFillTemplate, type RowTemplate } from './keyed-list-template.ts'
 import type { SharedRowHandler } from './keyed-list-shared-handlers.ts'
 import type { Expression, IfStatement, Statement } from '@babel/types'
 
@@ -32,18 +34,51 @@ export interface KeyedListCreateItemResult {
   writes?: Map<IfStatement, string>
   patchRowExpr: Expression | null
   relMatches: RelationalClassMatch[]
+  directMount: boolean
+  templateInit?: RowTemplate
+  clicks?: RowClicks
   rowEventTypes: Set<string>
   rowFastEventTypes: Set<string>
-  prevRowHandlers: EmitContext['_rowEventHandlers']
+}
+
+// Custom elements can inspect their siblings as soon as they connect.
+// Components and structural slots can also run user code during mount.
+function analyzeRowElements(row: t.Node) {
+  let native = true
+  let plain = true
+  let reserved = false
+  t.traverseFast(row, (node) => {
+    if (!t.isJSXOpeningElement(node)) return
+    const name = node.name
+    if (!t.isJSXIdentifier(name) || !/^[a-z][a-z0-9]*$/.test(name.name) || name.name === 'script') native = false
+    // Keep stateful controls, raw text and foreign subtrees on their normal
+    // post-clone initialization path.
+    if (
+      t.isJSXIdentifier(name) &&
+      /^(input|select|option|textarea|template|style|title|svg|math|video|audio|source|iframe|embed|script)$/.test(
+        name.name,
+      )
+    )
+      plain = false
+    for (const attr of node.attributes) {
+      if (t.isJSXAttribute(attr) && t.isJSXIdentifier(attr.name) && attr.name.name.toLowerCase() === 'data-gea-click')
+        reserved = true
+      if (t.isJSXSpreadAttribute(attr) || (t.isJSXIdentifier(attr.name) && attr.name.name.toLowerCase() === 'is'))
+        native = false
+    }
+  })
+  return { native, plain, reserved }
 }
 
 export function buildKeyedListCreateItem(options: KeyedListCreateItemOptions): KeyedListCreateItemResult {
   const { cbBody, itemParam, idxParam, ctx, stmts, substitutedKeyExpr } = options
   let createItem: Expression
+  let directMount = false
+  let templateInit: RowTemplate | undefined
+  let clicks: RowClicks | undefined
   let writes: Map<IfStatement, string> | undefined
   let patchRowExpr: Expression | null = null
   let relMatches: RelationalClassMatch[] = []
-  const prevRowHandlers = ctx._rowEventHandlers
   const rowEventTypes = new Set<string>()
   const rowFastEventTypes = new Set<string>()
 
@@ -55,15 +90,15 @@ export function buildKeyedListCreateItem(options: KeyedListCreateItemOptions): K
     ctx._inKeyedListRow = true
     ctx._rowEventTypes = rowEventTypes
     ctx._rowFastEventTypes = rowFastEventTypes
-    ctx._rowEventHandlers = {}
-    const { block, slots } = compileJsxToBlockWithSlots(cbBody, ctx)
+    const { block, slots, template, clickInstalls } = compileJsxToBlockWithSlots(cbBody, ctx)
     ctx._inKeyedListRow = prevInRow
     ctx._rowEventTypes = prevRowTypes
     ctx._rowFastEventTypes = prevRowFastTypes
 
+    let conditions: t.IfStatement[] = []
     if (relMatches.length > 0) {
       markRelationalClassesUsingByKey(relMatches, substitutedKeyExpr, itemParam)
-      injectRelationalClassIntoCreateItem(block, relMatches, itemParam)
+      conditions = injectRelationalClassIntoCreateItem(block, relMatches, itemParam)
     }
 
     const itemName = t.isIdentifier(itemParam) ? itemParam.name : null
@@ -72,12 +107,31 @@ export function buildKeyedListCreateItem(options: KeyedListCreateItemOptions): K
       const capturePatchTargets = slots.some(({ kind }) =>
         ['conditional', 'mount', 'direct-fn', 'keyed-list', 'html', 'spread', 'ref'].includes(kind),
       )
+      const elements =
+        !ctx.embedded && !capturePatchTargets && isLowercaseJsxTagRoot(cbBody) ? analyzeRowElements(cbBody) : null
+      directMount = !!elements?.native
       const result = extractPatchRowFromBlock(block, itemName, capturePatchTargets)
+      if (template && elements?.native && elements.plain && canFillTemplate(slots, result.init)) {
+        templateInit = { ...template, block, item: itemParam, init: result.init, conditions }
+      }
       patchRowExpr = result.patch
       writes = result.writes
       if (patchRowExpr) ctx.importsNeeded.add('GEA_DIRTY_PROPS')
       const sharedHandlerMap = extractSharedHandlersFromBlock(block, itemName, idxParam, stmts, ctx, options.handlers)
-      rewriteRowEventHandlers(ctx, sharedHandlerMap)
+      if (
+        template &&
+        t.isJSXElement(cbBody) &&
+        elements?.native &&
+        elements.plain &&
+        !elements.reserved &&
+        clickInstalls &&
+        !rowEventTypes.size &&
+        options.handlers
+      ) {
+        clicks = planRowClicks(ctx, cbBody, slots, template, options.handlers)
+        if (clicks) block.body = block.body.filter((stmt) => !clickInstalls.has(stmt))
+      }
+      if (!clicks && !ctx.embedded && sharedHandlerMap.size) ctx.importsNeeded.add('eventRow')
     }
 
     if (itemName && t.isJSXElement(cbBody) && isLowercaseJsxTagRoot(cbBody)) {
@@ -98,12 +152,14 @@ export function buildKeyedListCreateItem(options: KeyedListCreateItemOptions): K
 
   return {
     createItem,
+    directMount,
+    templateInit,
+    clicks,
     writes,
     patchRowExpr,
     relMatches,
     rowEventTypes,
     rowFastEventTypes,
-    prevRowHandlers,
   }
 }
 
@@ -129,17 +185,6 @@ function markRelationalClassesUsingByKey(
       substitutedKeyExpr.object.name === itemParam.name
     ) {
       m.useByKey = true
-    }
-  }
-}
-
-function rewriteRowEventHandlers(ctx: EmitContext, sharedHandlerMap: Map<string, string>): void {
-  if (!ctx._rowEventHandlers) return
-  for (const evType in ctx._rowEventHandlers) {
-    const table = ctx._rowEventHandlers[evType]
-    for (const [idx, name] of table) {
-      const shared = sharedHandlerMap.get(name)
-      if (shared) table.set(idx, shared)
     }
   }
 }

@@ -750,7 +750,7 @@ async function compileBenchmarkComponent(bindings: Record<string, unknown>): Pro
   )
   assert.match(
     transformed,
-    /let __kl_reconcile = \(arr\) => \{\s*if \(!Array\.isArray\(arr\)\) arr = \[\];\s*if \(arr\.length === 0\)/,
+    /let __kl_reconcile = \(arr\) => \{\s*if \(Array\.isArray\(arr\) && arr\.length\) __kl_init\(arr\);\s*\}/,
     'empty benchmark lists should keep the compact kernel cold until rows exist',
   )
   assert.match(
@@ -765,7 +765,7 @@ async function compileBenchmarkComponent(bindings: Record<string, unknown>): Pro
   )
   assert.match(
     transformed,
-    /__kl_prev = __kl_raw\(firstArr\);\s*__kl_make\(__kl_prev\);/,
+    /const __kl_init = \(firstArr\) => \{\s*let __kl_prev = __kl_raw\(firstArr\);[\s\S]*?__kl_make\(__kl_prev\);\s*\};/,
     'benchmark-shaped row creation should avoid per-row array proxy reads',
   )
   assert.match(
@@ -801,19 +801,21 @@ async function compileBenchmarkComponent(bindings: Record<string, unknown>): Pro
   )
   assert.match(
     transformed,
-    /const __hm_\d+ = \(e\) => \{[\s\S]*store\.select\(item\.id\);[\s\S]*\};/,
-    'benchmark row select handlers should be hoisted into one shared dispatcher',
+    /const __hm_\d+ = \(e, n\) => \{[\s\S]*store\.select\(item\.id\);[\s\S]*\};/,
+    'the shared select handler should receive its row from the dispatcher',
   )
   assert.match(
     transformed,
-    /const __hm_\d+ = \(e\) => \{[\s\S]*store\.remove\(index\);[\s\S]*\};/,
-    'benchmark row remove handlers should be hoisted into one shared dispatcher',
+    /const __hm_\d+ = \(e, n\) => \{[\s\S]*store\.remove\(index\);[\s\S]*\};/,
+    'the shared remove handler should receive its row from the dispatcher',
   )
   assert.match(
     transformed,
-    /evt\d+\.__gc = __hm_\d+;\s*evt\d+\.__gc = __hm_\d+;/,
-    'benchmark rows should store shared handler references, not per-row closures',
+    /const __click_L\d+ = rowClickHandler\(\{\s*\d+: __hm_\d+,\s*\d+: __hm_\d+\s*\}\)/,
+    'one dispatcher should hold both actions for the entire view',
   )
+  assert.match(transformed, /\broot\d*\.__gc = __click_L\d+;/)
+  assert.doesNotMatch(transformed, /evt\d+\.__gc = __hm_\d+/)
   assert.match(
     transformed,
     /\bensureClickDelegate\(root\)/,
@@ -857,12 +859,19 @@ function rowCount(root: ParentNode): number {
   return ownRows(root).length
 }
 
-function uniqueRowClickHandlerCount(root: ParentNode): number {
+function assertSharedRowClicks(root: ParentNode): void {
+  const rows = ownRows(root) as Array<HTMLTableRowElement & { __gc?: unknown }>
+  const actions = new Set(rows.map((row) => row.__gc))
+  assert.equal(actions.size, 1)
+  assert.equal(typeof rows[0].__gc, 'function')
   const anchors = Array.from(root.querySelectorAll('.test-data tbody a')) as Array<
     HTMLAnchorElement & { __gc?: unknown }
   >
-  assert.equal(anchors.length, rowCount(root) * 2)
-  return new Set(anchors.map((anchor) => anchor.__gc)).size
+  assert.equal(anchors.length, rows.length * 2)
+  assert.ok(anchors.every((anchor) => anchor.__gc === undefined))
+  const markers = anchors.map((anchor) => anchor.getAttribute('data-gea-click'))
+  assert.ok(markers.every((marker, i) => marker != null && marker === markers[i % 2]))
+  assert.notEqual(markers[0], markers[1])
 }
 
 function rowId(root: ParentNode, oneBasedIndex: number): number {
@@ -1423,7 +1432,7 @@ const scenarios: Scenario[] = [
     run: async (h) => clickAndFlush(h.root, '#runlots'),
     verify: (h) => {
       assert.equal(rowCount(h.root), 10000)
-      assert.equal(uniqueRowClickHandlerCount(h.root), 2)
+      assertSharedRowClicks(h.root)
       assert.equal(rowId(h.root, 1), WARMUP_COUNT * 1000 + 1)
       assert.equal(rowId(h.root, 10000), WARMUP_COUNT * 1000 + 10000)
       assertRowUsesRawItem(h, 1)

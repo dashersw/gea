@@ -161,7 +161,7 @@ export function injectRelationalClassIntoCreateItem(
   block: BlockStatement,
   matches: RelationalClassMatch[],
   itemParam: any,
-): void {
+): t.IfStatement[] {
   // Locate insertion point: right after the first statement (the template
   // clone). We insert all per-row wiring in one block and let the disposer
   // `d.add(...)` append at the end of the original body runs via normal flow.
@@ -209,6 +209,7 @@ export function injectRelationalClassIntoCreateItem(
     // Disposer + fns[] + child-bridge-closure allocation per row.
   }
   block.body.splice(insertAt, 0, ...perRow)
+  return perRow.filter((stmt) => t.isIfStatement(stmt))
 }
 
 /** Emit the list-scope setup: `const __rowEls_N = {}` + `relationalClass(d, root, ['path'], __rowEls_N, 'cls', storeExpr)`. */

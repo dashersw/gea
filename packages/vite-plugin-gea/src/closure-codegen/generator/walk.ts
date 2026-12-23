@@ -270,18 +270,13 @@ export function walkJsxToTemplate(root: JSXElement | JSXFragment, options: WalkO
           // Static attribute — bake into template
           html += formatStaticAttr(attrName, attr.value.value)
         } else if (t.isJSXExpressionContainer(attr.value)) {
-          // Reactive attribute — record slot, emit nothing in template
-          // (helper sets after clone). For event slots in a keyed-list row
-          // template, ALSO bake `data-gea-<type>="<slotIdx>"` into the HTML
-          // so the list's container-scoped dispatcher can route clicks
-          // without a per-row expando write. cloneNode preserves attrs,
-          // costs ~10 bytes per row in the DOM but eliminates 2 walks + 2
-          // expando writes per row on creation.
+          // Shared row actions can identify a target on the event path
+          // from a cloned attribute instead of walking every new row.
           const kind = classifyAttrKind(rawAttrName)
           const slotIndex = nextSlot++
           if (kind === 'event' && options.emitEventDataAttr) {
             const evType = normalizeEventAttrName(rawAttrName)
-            html += ' data-gea-' + evType + '="' + slotIndex + '"'
+            html += formatStaticAttr('data-gea-' + evType, String(slotIndex))
           }
           slots.push({
             index: slotIndex,

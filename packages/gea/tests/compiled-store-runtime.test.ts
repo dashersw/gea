@@ -275,3 +275,45 @@ describe('compiled store batch delivery', () => {
     })
   }
 })
+
+for (const StoreBase of [CompiledStore, CompiledLeanStore]) {
+  describe(StoreBase.name + ' observer lifetime', () => {
+    class Basket extends StoreBase {
+      draft = ''
+      items = [1]
+      get count() {
+        return this.items.length
+      }
+    }
+    it('does not queue unobserved writes after the last derived handler leaves', async () => {
+      const basket = new Basket()
+      const seen: number[] = []
+      const stop = basket.observe('count', () => seen.push(1))
+      stop()
+      basket.draft = 'unobserved'
+      const next = basket.observe('count', () => seen.push(2))
+      stop()
+      await flush()
+      assert.deepEqual(seen, [])
+      basket.draft = 'observed'
+      await flush()
+      assert.deepEqual(seen, [2])
+      next()
+    })
+    it('does not revisit a re-registered getter in the same notification', async () => {
+      const basket = new Basket()
+      const seen: string[] = []
+      const stop = basket.observe('count', () => {
+        seen.push('first')
+        stop()
+        basket.observe('count', () => seen.push('next'))
+      })
+      basket.draft = 'one'
+      await flush()
+      assert.deepEqual(seen, ['first'])
+      basket.draft = 'two'
+      await flush()
+      assert.deepEqual(seen, ['first', 'next'])
+    })
+  })
+}

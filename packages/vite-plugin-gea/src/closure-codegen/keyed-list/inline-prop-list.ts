@@ -18,13 +18,18 @@ export interface InlinePropKeyedListOptions {
   relMatches: RelationalClassMatch[]
   fieldMask?: Expression | null
   compact?: { key: t.Identifier; patch: t.Identifier; create: t.Identifier; view: t.Identifier }
+  directMount: boolean
   componentCompact?: boolean
   renderedIndex?: boolean
   onSync?: Expression
   ctx: EmitContext
 }
 
-const INLINE_PROP_LIST_COMPACT_ANCHORLESS_SOURCE = `{
+function compactBlock(masked: boolean, directMount: boolean) {
+  const key = `compact:${masked}:${directMount}`
+  const cached = entryTemplates.get(key)
+  if (cached) return cached
+  const source = `{
   const __kl_container = __CONTAINER__;
   const __kl_root = __ROOT__;
   const __kl_patch = (node, item) => {
@@ -36,16 +41,13 @@ const INLINE_PROP_LIST_COMPACT_ANCHORLESS_SOURCE = `{
     const v = __kl_root[__PROP__];
     return Array.isArray(v) ? v : [];
   };
-  let __kl_prev;
-  let __kl_reconcile = (arr) => {
-    if (!Array.isArray(arr)) arr = [];
-    if (arr.length === 0) {
-      __kl_prev = arr;
-      return;
-    }
-    __kl_init(arr);
+  // Initial values and the first subscription delivery enter through
+  // the same path. An empty list needs no reconciliation state yet.
+  let __kl_reconcile = arr => {
+    if (Array.isArray(arr) && arr.length) __kl_init(arr);
   };
   const __kl_init = (firstArr) => {
+    let __kl_prev = __kl_raw(firstArr);
     // The DOM already owns the row order. Keep a single key-to-element
     // index and allocate an ordered buffer only during a full reorder.
     let __kl_byKey;
@@ -66,15 +68,15 @@ const INLINE_PROP_LIST_COMPACT_ANCHORLESS_SOURCE = `{
       entry.remove();
     };
     const __kl_make = (raw) => {
-      const frag = document.createDocumentFragment();
+      ${directMount ? '' : 'const frag = document.createDocumentFragment();'}
       for (let i = __kl_byKey.size; i < raw.length; i++) {
         const item = raw[i];
         const entry = __CREATE_ROW__(item, i);
         __kl_byKey.set(item.__KEY_FIELD__, entry);
-        frag.appendChild(entry);
+        ${directMount ? '__kl_container' : 'frag'}.appendChild(entry);
         __kl_clean(item);
       }
-      __kl_container.appendChild(frag);
+      ${directMount ? '' : '__kl_container.appendChild(frag);'}
     };
     const __kl_replaceAll = (raw) => {
       const newLen = raw.length;
@@ -191,7 +193,6 @@ const INLINE_PROP_LIST_COMPACT_ANCHORLESS_SOURCE = `{
 
     // A first mount has no previous nodes to reconcile. The entire
     // current value is authoritative, even after several queued changes.
-    __kl_prev = __kl_raw(firstArr);
     __kl_make(__kl_prev);
   };
 
@@ -205,9 +206,12 @@ const INLINE_PROP_LIST_COMPACT_ANCHORLESS_SOURCE = `{
   // key is the stable identity. A store with direct access supplies its own
   // lookup using the current backing array.
   __VIEW__.index ||= row => __kl_raw(__kl_resolve()).findIndex(item => item.__KEY_FIELD__ === row.__KEY_FIELD__);
-  __kl_prev = __VIEW__.read ? __VIEW__.read() : __kl_raw(__kl_resolve());
-  if (__kl_prev.length > 0) __kl_init(__kl_prev);
+  __kl_reconcile(__VIEW__.read?.() ?? __kl_resolve());
 }`
+  const block = listBlock(source, masked)
+  entryTemplates.set(key, block)
+  return block
+}
 
 function listBlock(template: string, masked: boolean) {
   // Each observer derives its own mask from the batch. Dynamic consumers
@@ -247,9 +251,6 @@ function listBlock(template: string, masked: boolean) {
     plugins: ['optionalChaining'],
   }).program.body[0] as Statement
 }
-
-const INLINE_PROP_LIST_COMPACT_ANCHORLESS_BLOCK = listBlock(INLINE_PROP_LIST_COMPACT_ANCHORLESS_SOURCE, false)
-const MASKED_COMPACT_BLOCK = listBlock(INLINE_PROP_LIST_COMPACT_ANCHORLESS_SOURCE, true)
 
 const PATCH_ENTRIES = `
     const same = raw === __kl_prev && __kl_entries.length === raw.length;
@@ -293,23 +294,28 @@ type EntryKind = 'component' | 'masked' | 'plain'
 // before substituting the application's identifiers and expressions.
 const entryTemplates = new Map<string, Statement>()
 
-function entryBlock(kind: EntryKind, byField: boolean, anchorless: boolean) {
-  const key = `${kind}:${byField}:${anchorless}`
+function entryBlock(kind: EntryKind, byField: boolean, options: InlinePropKeyedListOptions) {
+  const { directMount } = options
+  const anchorless = !!options.anchorless
+  const web = !options.ctx.embedded
+  const wrapUpdate = !!(options.renderedIndex || options.onSync)
+  const key = `${web}:${kind}:${byField}:${anchorless}:${wrapUpdate}:${directMount}`
   const cached = entryTemplates.get(key)
   if (cached) return cached
 
   const direct = byField && kind !== 'component'
   const rowKey = (item: string, index: string) => (byField ? `${item}.__KEY_FIELD__` : `__kl_key(${item}, ${index})`)
-  // Only views with the append shortcut need a reusable fragment builder.
+  const insert = (node: string) =>
+    anchorless ? `__kl_container.appendChild(${node});` : `__kl_container.insertBefore(${node}, __kl_anchor);`
   const list = direct ? 'arr' : '__kl_first'
   const render = `
-    const frag = __kl_container.ownerDocument.createDocumentFragment();
+    ${directMount ? '' : 'const frag = __kl_container.ownerDocument.createDocumentFragment();'}
     for (let i = ${direct ? '__kl_entries.length' : '0'}; i < ${list}.length; i++) {
       const entry = __kl_make(${list}[i], i);
       __kl_entries.push(entry);
-      frag.appendChild(entry.element);
+      ${directMount ? insert('entry.element') : 'frag.appendChild(entry.element);'}
     }
-    ${anchorless ? '__kl_container.appendChild(frag);' : '__kl_container.insertBefore(frag, __kl_anchor);'}`
+    ${directMount ? '' : insert('frag')}`
   const mount = `
     ${direct ? `const __kl_append = arr => { ${render} };` : ''}
     const __kl_first = __kl_resolve();
@@ -423,11 +429,17 @@ function entryBlock(kind: EntryKind, byField: boolean, anchorless: boolean) {
     }
     __kl_entries = nextEntries;
   };
-  if (__kl_root && typeof __kl_root.observe === "function") {
+  ${
+    web
+      ? `const off = subscribe(__kl_root, [__PROP__], ${wrapUpdate ? `(_value, changes) => {__kl_reconcile(_value, changes);}` : '__kl_reconcile'});
+  __DISPOSER__.add(off);`
+      : `  if (__kl_root && typeof __kl_root.observe === "function") {
     const off = __kl_root.observe(__PROP__, (_value, changes) => {
       __kl_reconcile(_value, changes);
     });
     __DISPOSER__.add(off);
+  }
+`
   }
 }`
   const block = listBlock(source, kind === 'masked')
@@ -442,10 +454,11 @@ export function buildInlinePropKeyedListBlock(options: InlinePropKeyedListOption
   const keyField = directKeyField(options.keyFn)
   let sourceBlock: Statement
   if (options.compact && options.anchorless) {
-    sourceBlock = options.fieldMask ? MASKED_COMPACT_BLOCK : INLINE_PROP_LIST_COMPACT_ANCHORLESS_BLOCK
+    sourceBlock = compactBlock(!!options.fieldMask, options.directMount)
   } else {
     const kind = options.componentCompact ? 'component' : options.fieldMask ? 'masked' : 'plain'
-    sourceBlock = entryBlock(kind, !!keyField, !!options.anchorless)
+    if (!options.ctx.embedded) options.ctx.importsNeeded.add('subscribe')
+    sourceBlock = entryBlock(kind, !!keyField, options)
   }
   // Without the template's locations: they are positions in the template
   // string, and the source map would point them at the user's file.

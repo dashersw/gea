@@ -23,10 +23,10 @@ export function parameterNames(...sources: t.Node[]) {
   }
   function free(base: string): string {
     let name = base
-    for (let i = 1; used.has(name); i++) name = base + i
+    for (let i = 1; used.has(name); i++) name = base + (/\d$/.test(base) ? '_' : '') + i
     return name
   }
-  return { disposer: free('d'), item: free('item'), index: free('idx') }
+  return { disposer: free('d'), item: free('item'), index: free('idx'), free, used: used as ReadonlySet<string> }
 }
 
 export interface EmitContext {
@@ -61,13 +61,6 @@ export interface EmitContext {
   _rowEventTypes?: Set<string>
   /** Keyed-list row event types whose handlers can use the fast dispatcher. */
   _rowFastEventTypes?: Set<string>
-  /** For each eventType, a Map<slotIdx, hN_identifier_name>. Populated by
-   *  compileJsxToBlock in the keyed-list row path and consumed by
-   *  emitKeyedListSlot to build the `delegateKeyedListEvent(container, type,
-   *  [handlers], d)` call at list scope. Slot index matches the
-   *  `data-gea-<type>="<slotIdx>"` attribute baked into the template HTML
-   *  by the generator. */
-  _rowEventHandlers?: Record<string, Map<number, string>>
   /** input event slot index -> same-element value expression. Used to fold
    *  value reconciliation into the existing delegated input handler. */
   _inputValueExprByEventSlot?: Map<number, any>

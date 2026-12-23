@@ -8,7 +8,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { createDisposer } from '../../src/runtime/disposer'
-import { eventRow } from '../../src/runtime/delegate-dispatch'
+import { eventRow, rowClickHandler } from '../../src/runtime/delegate-dispatch'
 import { GEA_DOM_ITEM } from '../../src/runtime/keyed-list-symbols'
 import { delegateClick } from '../../src/runtime/delegate-click'
 import { delegateEvent } from '../../src/runtime/delegate-event'
@@ -386,6 +386,76 @@ it('resolves a focus event independently of a bubbling click on the same target'
     click(inner)
     assert.equal(log[0] === inner, true, 'focus belongs to the target')
     assert.equal(log[1] === outer, true, 'the click still belongs to the outer row')
+  } finally {
+    root.remove()
+  }
+})
+
+it('dispatches the cloned action on the captured path after its target leaves the row', () => {
+  const { root, outer, inner } = tree()
+  try {
+    Object.assign(root, { [GEA_DOM_ITEM]: { key: 'a' } })
+    outer.setAttribute('data-gea-click', '7')
+    const hits: Node[] = []
+    const action = rowClickHandler({
+      7: (event, row) => {
+        assert.equal(event.target, inner)
+        hits.push(row)
+      },
+    })
+    delegateClick(root, [
+      [inner, () => inner.remove()],
+      [root, action],
+    ])
+    click(inner)
+    assert.deepEqual(hits, [root])
+    outer.setAttribute('data-gea-click', '42')
+    click(outer)
+    assert.equal(hits.length, 1)
+  } finally {
+    root.remove()
+  }
+})
+
+it('locates the correct row when a different document delegate invokes the shared action', () => {
+  const { root, outer, inner } = tree()
+  const hits: Node[] = []
+  try {
+    outer.setAttribute('data-gea-click', '2')
+    const action = rowClickHandler({ 2: (_, row) => hits.push(row) })
+    Object.assign(root, { __gc: action, [GEA_DOM_ITEM]: { key: 'owner' } })
+    root.addEventListener('click', (event) => {
+      event.stopPropagation()
+      action(event)
+    })
+    click(inner)
+    assert.deepEqual(hits, [root])
+  } finally {
+    root.remove()
+  }
+})
+
+it('matches only click handlers and row boundaries owned by the nodes on the path', () => {
+  const { root, outer, inner } = tree()
+  const hits: string[] = []
+  try {
+    const proto = Object.create(Object.getPrototypeOf(inner))
+    proto.__gc = () => hits.push('inherited')
+    proto[GEA_DOM_ITEM] = { key: 'inherited' }
+    Object.setPrototypeOf(inner, proto)
+    inner.setAttribute('data-gea-click', '1')
+    Object.defineProperty(outer, 'hasOwnProperty', { value: null })
+    const action = rowClickHandler({ 1: () => hits.push('own') })
+    delegateClick(root, [[outer, action]])
+    click(inner)
+    assert.deepEqual(hits, ['own'])
+
+    Object.assign(inner, { [GEA_DOM_ITEM]: { key: 'nested' } })
+    click(inner)
+    assert.deepEqual(hits, ['own'])
+    Object.assign(inner, { [GEA_DOM_ITEM]: undefined })
+    click(inner)
+    assert.deepEqual(hits, ['own', 'own'])
   } finally {
     root.remove()
   }

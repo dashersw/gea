@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import test, { type TestContext } from 'node:test'
+import { GEA_DIRTY } from '../../../gea/src/runtime/dirty-symbols'
+import { GEA_PROXY_RAW } from '../../../gea/src/runtime/symbols'
 import { flushMicrotasks, installDom } from '../../../../tests/helpers/jsdom-setup'
 import {
   buildEvalPrelude,
@@ -23,6 +25,9 @@ class Depot extends Store {
     for (let slot = 1; slot < packages.length; slot += 3) {
       packages[slot].mass *= 2
     }
+  }
+  weighOthers() {
+    for (let i = 0; i < this.parcels.length; i += 3) this.parcels[i].mass *= 2
   }
   increment() { for (const parcel of this.parcels) parcel.mass++ }
   incrementAlias() {
@@ -137,6 +142,153 @@ test('direct updates, indexed assignments, appends and removal avoid proxy const
   assert.deepEqual(rack.amounts(), ['31', '10'])
   assert.equal(created.length, 2)
   rack.app.dispose()
+})
+
+test('a surviving list view regains direct delivery when the last other consumer leaves', async (t) => {
+  const { depot, render } = await fixture(t)
+  depot.parcels = parcels()
+  const deliveries: string[] = []
+  const view = { patch: (_: unknown, batch: unknown[]) => deliveries.push(batch.length === 2 ? 'remove' : 'edit') }
+  const off = depot.observe('parcels', () => deliveries.push('ordinary'), GEA_PROXY_RAW, view)
+  const other = render()
+  depot.increment()
+  await flushMicrotasks()
+  assert.deepEqual(deliveries, ['ordinary'])
+  other.app.dispose()
+  depot.increment()
+  await flushMicrotasks()
+  assert.deepEqual(deliveries, ['ordinary', 'edit'])
+
+  const listener = () => deliveries.push('public')
+  const stop = depot.observe('parcels', listener)
+  const duplicate = depot.observe('parcels', listener)
+  const root = depot.observe('', () => deliveries.push('root'))
+  const scalar = depot.observe('selected', () => {})
+  stop()
+  duplicate()
+  stop()
+  depot.increment()
+  await flushMicrotasks()
+  assert.deepEqual(deliveries, ['ordinary', 'edit', 'ordinary', 'root'])
+  root()
+  depot.increment()
+  await flushMicrotasks()
+  assert.equal(deliveries.at(-1), 'ordinary')
+  scalar()
+  depot.dispatch(0)
+  await flushMicrotasks()
+  assert.equal(deliveries.at(-1), 'remove')
+  off()
+})
+
+test('a write after the last view unmounts does not produce records for future listeners', async (t) => {
+  const { depot, render } = await fixture(t)
+  depot.parcels = parcels()
+  const rack = render()
+  rack.app.dispose()
+  depot.increment()
+  const calls: string[] = []
+  const off = depot.observe('parcels', () => calls.push('later'))
+  await flushMicrotasks()
+  assert.deepEqual(calls, [])
+  const next = render()
+  assert.deepEqual(
+    next.amounts(),
+    parcels().map((p) => String(p.mass + 1)),
+  )
+  depot.increment()
+  await flushMicrotasks()
+  assert.deepEqual(calls, ['later'])
+  assert.deepEqual(
+    next.amounts(),
+    parcels().map((p) => String(p.mass + 2)),
+  )
+  off()
+  next.app.dispose()
+})
+
+test('repeated writes to the same rows and field need one patch with final values', async (t) => {
+  const { depot } = await fixture(t)
+  depot.parcels = parcels()
+  const deliveries: unknown[] = []
+  const view = {
+    patch(_: unknown, edits: unknown[]) {
+      const field = edits[0] as string
+      const values = []
+      for (let i = 1; i < edits.length; i += 3) values.push((edits[i] as Record<string, unknown>)[field])
+      deliveries.push(values)
+    },
+  }
+  const off = depot.observe('parcels', () => deliveries.push('ordinary'), GEA_PROXY_RAW, view)
+  depot.increment()
+  depot.incrementAlias()
+  depot.increment()
+  assert.deepEqual(deliveries, [])
+  await flushMicrotasks()
+  assert.deepEqual(deliveries, [[4, 5, 6, 7, 8]])
+  depot.weigh()
+  depot.weigh()
+  await flushMicrotasks()
+  assert.deepEqual(deliveries[1], [20, 32])
+  off()
+})
+
+test('a late public observer receives each previous and next value across repeated batches', async (t) => {
+  const { depot, render } = await fixture(t)
+  depot.parcels = parcels()
+  const rack = render()
+  const records: any[] = []
+  depot.weigh()
+  depot.weigh()
+  depot.weigh()
+  const off = depot.observe('parcels', (_: unknown, changes: any[]) => records.push(...changes))
+  assert.equal(records.length, 0)
+  await flushMicrotasks()
+  assert.deepEqual(
+    records.map((c) => [c.row.code, c.previousValue, c.newValue]),
+    [
+      ['b', 2, 4],
+      ['e', 5, 10],
+      ['b', 4, 8],
+      ['e', 10, 20],
+      ['b', 8, 16],
+      ['e', 20, 40],
+    ],
+  )
+  for (const c of records) {
+    assert.equal(c.target, depot)
+    assert.equal(c.type, 'update')
+    assert.equal(c.field, 'mass')
+    assert.deepEqual(c.pathParts, ['parcels'])
+  }
+  assert.deepEqual(rack.amounts(), ['1', '16', '3', '4', '40'])
+  off()
+  rack.app.dispose()
+})
+
+test('equal-sized edits to disjoint rows, mixed writes and removal keep every view current', async (t) => {
+  const { depot, render } = await fixture(t)
+  depot.parcels = parcels()
+  const first = render()
+  depot.weigh()
+  depot.weighOthers()
+  await flushMicrotasks()
+  assert.deepEqual(first.amounts(), ['2', '4', '3', '8', '10'])
+  depot.increment()
+  depot.increment()
+  depot.reverseReady()
+  depot.dispatch(2)
+  const second = render()
+  await flushMicrotasks()
+  assert.deepEqual(first.amounts(), ['4', '6', '10', '12'])
+  assert.deepEqual(second.amounts(), first.amounts())
+  assert.deepEqual(first.flags(), second.flags())
+  first.app.dispose()
+  depot.increment()
+  depot.increment()
+  await flushMicrotasks()
+  assert.deepEqual(second.amounts(), ['6', '8', '12', '14'])
+  second.app.dispose()
 })
 
 test('a late observer receives complete update and removal records in mutation order', async (t) => {
@@ -646,7 +798,7 @@ test('a replacement also refreshes rows that exceed the field mask width', async
   app.dispose()
 })
 
-async function indexedListFixture(t: TestContext, expression: string, derived?: string) {
+async function indexedListFixture(t: TestContext, expression: string, derived?: string, view = ui) {
   t.after(installDom())
   const [{ default: Component }] = await loadRuntimeModules('class-list')
   const bindings = mergeEvalBindings({})
@@ -659,7 +811,7 @@ async function indexedListFixture(t: TestContext, expression: string, derived?: 
     ...Object.keys(bindings),
     buildEvalPrelude() + code.replace('export default new Depot()', 'return new Depot()'),
   )(...Object.values(bindings))
-  const template = ui
+  const template = view
     .replace('depot.parcels.map', derived ? 'depot.visible.map' : 'depot.parcels.map')
     .replace('{pkg.mass}', expression)
   const Rack = await compileJsxComponent(template, '/Rack.tsx', 'Rack', { Component, depot })
@@ -796,4 +948,265 @@ test('edits to a retained row still render after assigning a reordered slice to 
   await flushMicrotasks()
   assert.equal(root.querySelectorAll('li')[3], second)
   assert.deepEqual(values(), ['5', '4', '3', '42', '1'])
+})
+
+test('connecting a custom element in a batch can inspect all its sibling rows', async (t) => {
+  const view = ui.replace('<span>{pkg.mass}</span>', '<parcel-check>{pkg.mass}</parcel-check>')
+  const { depot, render } = await fixture(t, view)
+  const sizes: number[] = []
+  window.customElements.define(
+    'parcel-check',
+    class extends window.HTMLElement {
+      connectedCallback() {
+        sizes.push(this.closest('ol')!.childElementCount)
+      }
+    },
+  )
+  const rack = render()
+  depot.add(...parcels().slice(0, 3))
+  await flushMicrotasks()
+  depot.add(...parcels().slice(3))
+  await flushMicrotasks()
+  assert.deepEqual(sizes, [3, 3, 3, 5, 5])
+  rack.app.dispose()
+})
+
+test('plain keyed rows insert directly on mount and append without disturbing adjacent content', async (t) => {
+  const view = ui.replace('</ol>', '<li>summary</li></ol>')
+  const { depot, render } = await fixture(t, view)
+  const rows = parcels()
+  depot.add(...rows.slice(0, 2))
+  const rack = render()
+  const list = rack.root.querySelector('ol')!
+  const summary = list.lastElementChild
+  const first = list.firstElementChild
+  const inserted: number[] = []
+  const insert = list.insertBefore.bind(list)
+  list.insertBefore = (node, anchor) => {
+    inserted.push(node.nodeType)
+    return insert(node, anchor)
+  }
+  depot.add(...rows.slice(2))
+  await flushMicrotasks()
+  assert.deepEqual(inserted, [1, 1, 1])
+  assert.equal(list.firstElementChild, first)
+  assert.equal(list.lastElementChild, summary)
+  assert.deepEqual(rack.labels(), ['a', 'b', 'c', 'd', 'e'])
+  rack.app.dispose()
+})
+
+test('plain rows clone fully populated text even with pending field bits and use independent patch targets', async (t) => {
+  const { depot, render } = await fixture(t)
+  const rack = render()
+  const prototype = window.Node.prototype
+  const original = prototype.cloneNode
+  const texts: string[][] = []
+  const models = new Set<Node>()
+  prototype.cloneNode = function (deep) {
+    if (this.nodeName === 'LI') {
+      models.add(this)
+      texts.push(Array.from((this as HTMLElement).children, (child) => child.textContent!))
+    }
+    return original.call(this, deep)
+  }
+  t.after(() => {
+    prototype.cloneNode = original
+  })
+  depot.add({ code: 'oak', mass: 2, ready: true })
+  await flushMicrotasks()
+  const second = { code: '<elm>', mass: 0, ready: false, [GEA_DIRTY]: 8 }
+  depot.add(second, { code: 'ash', mass: null, ready: undefined })
+  await flushMicrotasks()
+  assert.equal(models.size, 1)
+  assert.deepEqual(texts, [
+    ['oak', '2', 'true', 'send'],
+    ['<elm>', '0', 'false', 'send'],
+    ['ash', '', '', 'send'],
+  ])
+  assert.deepEqual(rack.labels(), ['oak', '<elm>', 'ash'])
+  assert.deepEqual(rack.amounts(), ['2', '0', ''])
+  assert.equal(rack.root.querySelector('elm'), null)
+  const firstText = rack.root.querySelector('span')!.firstChild
+  depot.first().mass = 18
+  await flushMicrotasks()
+  assert.deepEqual(rack.amounts(), ['18', '0', ''])
+  assert.equal(rack.root.querySelector('span')!.firstChild, firstText)
+  rack.app.dispose()
+})
+
+test('interleaved list views and text coercion cannot overwrite a partially filled row', async (t) => {
+  const { depot, render } = await fixture(t)
+  let nested: ReturnType<typeof render> | undefined
+  let active = false
+  depot.add(
+    {
+      code: 'oak',
+      mass: {
+        toString() {
+          if (!active && !nested) {
+            active = true
+            nested = render()
+            active = false
+          }
+          return active ? 'nested' : 'outer'
+        },
+      },
+      ready: false,
+    },
+    { code: 'elm', mass: 100, ready: true },
+  )
+  await flushMicrotasks()
+  const rack = render()
+  assert.ok(nested)
+  assert.deepEqual(rack.labels(), ['oak', 'elm'])
+  assert.deepEqual(rack.amounts(), ['outer', '100'])
+  assert.deepEqual(nested.amounts(), ['nested', '100'])
+  rack.app.dispose()
+  nested.app.dispose()
+})
+
+test('controls, mixed text, computed attrs and custom elements keep their normal row initialization', async () => {
+  for (const content of [
+    '<textarea>{pkg.mass}</textarea>',
+    '<span>Total {pkg.mass}</span>',
+    '<span title={format(pkg.code)}>{pkg.mass}</span>',
+    '<parcel-info>{pkg.mass}</parcel-info>',
+    '<span>{format(pkg.mass)}</span>',
+  ]) {
+    const view = ui.replace('<span>{pkg.mass}</span>', content)
+    const code = await transformGeaSourceToEvalBody(view, '/Rack.tsx')
+    assert.doesNotMatch(code, /const __model\s*=/, content)
+  }
+})
+
+test('a filtered list clones plain content attributes and resets every field on insertion', async (t) => {
+  const view = ui
+    .replace('depot.parcels.map', 'depot.parcels.filter(pkg => pkg.ready).map')
+    .replace(
+      '<span>{pkg.mass}</span>',
+      '<img src={pkg.icon} alt={pkg.code}/><span data-code={pkg.code}>{pkg.mass}</span>',
+    )
+  const output = await transformGeaSourceToEvalBody(view, '/Rack.tsx')
+  assert.match(output, /const __model\s*=/)
+  const rack = await indexedListFixture(t, '{pkg.mass}', undefined, view)
+  const { depot } = rack
+  depot.parcels = [
+    { code: 'a', mass: 2, ready: true, icon: 'a.png' },
+    { code: 'b', mass: 4, ready: false, icon: 'b.png' },
+  ]
+  await flushMicrotasks()
+  assert.deepEqual(rack.labels(), ['a'])
+  const first = rack.root.querySelector('img')
+  depot.ready()
+  await flushMicrotasks()
+  assert.deepEqual(rack.labels(), ['a', 'b'])
+  assert.equal(first, rack.root.querySelector('img'))
+  assert.deepEqual(
+    Array.from(rack.root.querySelectorAll('img'), (img) => [img.getAttribute('src'), img.getAttribute('alt')]),
+    [
+      ['a.png', 'a'],
+      ['b.png', 'b'],
+    ],
+  )
+  assert.deepEqual(
+    Array.from(rack.root.querySelectorAll('span'), (span) => span.getAttribute('data-code')),
+    ['a', 'b'],
+  )
+  depot.parcels = [{ ...depot.first(), icon: 'changed.png' }, depot.parcels[1]]
+  await flushMicrotasks()
+  assert.equal(first!.getAttribute('src'), 'changed.png')
+})
+
+test('row actions stay on the original buttons after a sibling is inserted', async (t) => {
+  const { depot, render } = await fixture(t)
+  depot.add(...parcels())
+  const rack = render()
+  const row = rack.root.querySelector('li')!
+  const extra = document.createElement('button')
+  row.prepend(extra)
+  extra.click()
+  assert.equal(depot.selected, '')
+  row.querySelector('button:nth-child(2)')!.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+  assert.equal(depot.selected, 'a')
+  row.querySelector('b')!.click()
+  await flushMicrotasks()
+  assert.deepEqual(rack.labels().filter(Boolean), ['b', 'c', 'd', 'e'])
+  rack.app.dispose()
+})
+
+test('delegated actions stay in the originating row when two views share a path', async (t) => {
+  const { depot, render } = await fixture(t)
+  depot.add(...parcels())
+  const outer = render()
+  const inner = render()
+  outer.root.querySelector('li')!.appendChild(inner.root)
+  inner.root.querySelectorAll<HTMLButtonElement>('li > button:first-child')[2].click()
+  assert.equal(depot.selected, 'c')
+  inner.app.dispose()
+  outer.app.dispose()
+})
+
+test('delegated row clicks preserve user bindings, nested targets, cancellation and parent handlers', async (t) => {
+  const view = ui
+    .replace('<ol>', '<ol click={() => depot.pick("parent")}>')
+    .replace(
+      '() => depot.pick(pkg.code)}>{pkg.code}',
+      '(__target) => {const __row = pkg.code; const __event=__target.type; __target.stopPropagation();__target.preventDefault();depot.pick(__row + __event)}}><i>{pkg.code}</i>',
+    )
+  const { depot, render } = await fixture(t, view)
+  depot.add(...parcels())
+  const rack = render()
+  const row = rack.root.querySelector('li')!
+  const target = row.querySelector('i')!
+  const click = new window.MouseEvent('click', { bubbles: true, cancelable: true })
+  assert.equal(target.dispatchEvent(click), false)
+  assert.equal(depot.selected, 'aclick')
+  row.querySelector('span')!.click()
+  assert.equal(depot.selected, 'parent')
+  rack.app.dispose()
+})
+
+test('nested click targets, currentTarget, mixed events and authored markers keep their original wiring', async (t) => {
+  const view = ui
+    .replace('<li key={pkg.code}>', '<li key={pkg.code} click={() => depot.pick("parent")}>')
+    .replace('() => depot.pick(pkg.code)', '(e) => {e.stopPropagation(); depot.pick(pkg.code+e.currentTarget.tagName)}')
+  const { depot, render } = await fixture(t, view)
+  depot.add(...parcels())
+  const rack = render()
+  const row = rack.root.querySelector('li')!
+  row.querySelector('button')!.click()
+  assert.equal(depot.selected, 'aBUTTON')
+  row.querySelector('span')!.click()
+  assert.equal(depot.selected, 'parent')
+  rack.app.dispose()
+  for (const alternate of [
+    ui.replace('<button click=', '<button data-gea-click="user" click='),
+    ui.replace('<li key=', '<li click={() => depot.pick(pkg.code)} key='),
+    ui.replace('<button click=', '<button mouseover={() => depot.pick(pkg.code)} click='),
+    ui.replace('() => depot.pick(pkg.code)', '(event) => depot.pick(event.currentTarget.id + pkg.code)'),
+  ]) {
+    const code = await transformGeaSourceToEvalBody(alternate, '/Rack.tsx')
+    assert.doesNotMatch(code, /\broot\d*\.__gc = __click_/)
+  }
+})
+
+test('a row template local cannot hide a store used by a click handler', async (t) => {
+  const view = ui
+    .replace('export default class', 'const __model = depot\nexport default class')
+    .replace('depot.pick(pkg.code)', '__model.pick("picked")')
+  const { depot, render } = await fixture(t, view)
+  depot.add(...parcels())
+  const rack = render()
+  t.after(() => rack.app.dispose())
+  rack.root.querySelector('button')!.click()
+  assert.equal(depot.selected, 'picked')
+})
+
+test('a row dispatcher does not shadow a store or import a conflicting helper', async () => {
+  for (const binding of ['__click_L0', 'rowClickHandler']) {
+    const view = ui.replaceAll('depot', binding)
+    const code = await transformGeaSourceToEvalBody(view, '/Rack.tsx')
+    assert.ok(code.includes(binding + '.pick('))
+    assert.ok(!code.includes('const ' + binding + ' ='))
+  }
 })

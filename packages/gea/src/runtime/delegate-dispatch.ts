@@ -33,12 +33,19 @@ const _NON_BUBBLING = new Set<string>(['blur', 'focus', 'mouseenter', 'mouseleav
 // has no representation for. See `delegate-click.ts`.
 const _GC = '__' + 'gc'
 const _INSTALLED = '__' + 'gd_'
+const hasOwn = Object.prototype.hasOwnProperty
 
 // Per-node handler stash and per-document flag, read through computed keys.
 type HandlerStash = Record<string, Handler | undefined>
 type Dispatch = (node: Node, e: Event) => boolean
 type Route = { dispatch?: Dispatch }
 type FlagStash = Record<string, Route | undefined>
+
+// Click handlers are stored directly on the element. Most of the event path
+// has no handler, so skip the prototype lookup on those nodes.
+function clickHandler(node: EventTarget): Handler | undefined {
+  if (hasOwn.call(node, _GC)) return (node as unknown as HandlerStash)[_GC]
+}
 
 function shadow(event: Event, key: string, value: unknown, writable = false) {
   const previous = Object.getOwnPropertyDescriptor(event, key)
@@ -61,9 +68,9 @@ function dispatchWithCurrentTarget(handler: Handler, event: Event, currentTarget
 }
 
 /** Run every handler `n` holds for this event type. Returns whether it held any. */
-function runNode(n: Node, e: Event, gc: string, on: string, ct: string, fast: string): boolean {
+function runNode(n: Node, e: Event, click: boolean, on: string, ct: string, fast: string): boolean {
   const stash = n as unknown as HandlerStash
-  const hg = gc ? stash[gc] : undefined
+  const hg = click ? clickHandler(n) : undefined
   const h = stash[on]
   const hf = stash[fast]
   const hct = stash[ct]
@@ -134,6 +141,25 @@ export function eventRow(event: Event): Node | null {
   return n
 }
 
+// Cloneable markers identify only the compiler-selected action, never a
+// global handler. Walk the captured path from this row towards the target
+// so a nested list or an element removed by an earlier handler is safe.
+export function rowClickHandler(actions: Record<number, (event: Event, row: Node) => void>): Handler {
+  const dispatch: Handler = (event) => {
+    const local = event === bubblingEvent
+    const path = local ? eventPath : event.composedPath()
+    // A different copy of the runtime may own the document listener.
+    const owner = local ? ownerIndex : path.findIndex((node) => clickHandler(node) === dispatch)
+    for (let i = owner; i > 0; ) {
+      const node = path[--i] as Element & RowNode
+      if (hasOwn.call(node, GEA_DOM_ITEM) && node[GEA_DOM_ITEM] !== undefined) break
+      const slot = node.getAttribute?.('data-gea-click')
+      if (slot != null) return actions[+slot]?.(event, path[owner] as Node)
+    }
+  }
+  return dispatch
+}
+
 let batching = false
 let firstFlush: Flush | undefined
 let pending: Flush[] | undefined
@@ -176,11 +202,11 @@ export function ensureDelegate(root: Element, type: string): void {
   const route = install(root, type, _NON_BUBBLING.has(type))
   // Older runtimes marked a fully installed delegate with the number 1.
   if (typeof route !== 'object' || route.dispatch) return
-  const gc = type === 'click' ? _GC : ''
+  const click = type === 'click'
   const on = '__on_' + type
   const ct = '__onct_' + type
   const fast = '__onf_' + type
-  route.dispatch = (node, e) => runNode(node, e, gc, on, ct, fast)
+  route.dispatch = (node, e) => runNode(node, e, click, on, ct, fast)
 }
 
 function install(root: Element, type: string, capture = false): Route {
@@ -222,7 +248,7 @@ function install(root: Element, type: string, capture = false): Route {
           if (route.dispatch) {
             if (route.dispatch(path[i], e) && e.cancelBubble) return
           } else {
-            const handler = (path[i] as unknown as HandlerStash)[_GC]
+            const handler = clickHandler(path[i])
             if (!handler) continue
             handler(e)
             if (e.cancelBubble) return

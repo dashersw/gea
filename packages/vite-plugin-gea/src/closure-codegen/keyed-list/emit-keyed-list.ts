@@ -18,6 +18,8 @@ import {
 } from './keyed-list-patch-row.ts'
 import { tryExtractPathAndRoot } from '../utils/path-helpers.ts'
 import { emitRelationalClassSetup } from './relational-class.ts'
+import { delegateRowClicks } from './keyed-list-clicks.ts'
+import { prefillRowTemplate } from './keyed-list-template.ts'
 import type { Slot } from '../generator.ts'
 
 export function emitKeyedListSlot(slot: Slot, stmts: Statement[], ctx: EmitContext): void {
@@ -34,16 +36,25 @@ export function emitKeyedListSlot(slot: Slot, stmts: Statement[], ctx: EmitConte
   const { itemParam, idxParam, keyFn, keyItemName, keyIdxName, substitutedKeyExpr } = row
   const handlers: SharedRowHandler[] = []
   const savedBindings = installRowBindings(ctx, row)
-  const { createItem, writes, patchRowExpr, relMatches, rowEventTypes, rowFastEventTypes, prevRowHandlers } =
-    buildKeyedListCreateItem({
-      handlers,
-      cbBody: cb?.body,
-      itemParam,
-      idxParam,
-      ctx,
-      stmts,
-      substitutedKeyExpr,
-    })
+  const {
+    createItem,
+    writes,
+    patchRowExpr,
+    relMatches,
+    rowEventTypes,
+    rowFastEventTypes,
+    directMount,
+    templateInit,
+    clicks,
+  } = buildKeyedListCreateItem({
+    handlers,
+    cbBody: cb?.body,
+    itemParam,
+    idxParam,
+    ctx,
+    stmts,
+    substitutedKeyExpr,
+  })
   restoreBindings(ctx, savedBindings)
 
   const listRoot = resolveListRoot(slot.expr, sourcePathOrGetter, ctx)
@@ -113,10 +124,27 @@ export function emitKeyedListSlot(slot: Slot, stmts: Statement[], ctx: EmitConte
     stmts.push(t.variableDeclaration('const', [t.variableDeclarator(view, init)]))
   }
 
+  const prefilled =
+    !!templateInit &&
+    !needsItemProxy &&
+    !needsRowDisposer &&
+    hasOnlyByKeyRelationalClasses &&
+    prefillRowTemplate(ctx, stmts, templateInit, t.identifier(prName))
   const fieldMask =
     singleProp && !needsItemProxy && !needsRowDisposer && !ctx.embedded
-      ? specializeDirtyMask(patchRowExpr, writes, !!compactKey)
+      ? specializeDirtyMask(patchRowExpr, writes, !!compactKey || prefilled)
       : null
+  if (prefilled && !fieldMask && writes && t.isArrowFunctionExpression(patchRowExpr)) {
+    // Lists sourced from getters or wider records use a Set of changed
+    // fields. Give their initializer the same full-write option as masks.
+    const all = t.identifier(ctx.names.free('__full'))
+    patchRowExpr.params.push(all)
+    for (const guard of writes.keys()) guard.test = t.logicalExpression('||', t.cloneNode(all), guard.test)
+  }
+
+  if (clicks && t.isArrowFunctionExpression(createItem) && t.isBlockStatement(createItem.body)) {
+    delegateRowClicks(stmts, createItem.body, clicks, handlers, t.identifier(ctx.names.free('__click_' + listId)))
+  }
 
   if (relMatches.length > 0) {
     for (const m of relMatches)
@@ -176,11 +204,17 @@ export function emitKeyedListSlot(slot: Slot, stmts: Statement[], ctx: EmitConte
         createEntryArrow,
         patchEntryArrow,
         compact: compactKey
-          ? { key: compactKey, patch: t.identifier(prName), create: t.identifier(ciName), view }
+          ? {
+              key: compactKey,
+              patch: t.identifier(prName),
+              create: t.identifier(ciName),
+              view,
+            }
           : undefined,
         relMatches,
         fieldMask,
         componentCompact,
+        directMount,
         renderedIndex,
         onSync: hasItemSync
           ? t.callExpression(t.memberExpression(t.thisExpression(), t.identifier('onItemSync')), [
@@ -191,7 +225,6 @@ export function emitKeyedListSlot(slot: Slot, stmts: Statement[], ctx: EmitConte
         ctx,
       }),
     )
-    ctx._rowEventHandlers = prevRowHandlers
     return
   }
 
@@ -226,7 +259,6 @@ export function emitKeyedListSlot(slot: Slot, stmts: Statement[], ctx: EmitConte
     args.push(t.callExpression(t.identifier('withListSync'), syncArgs))
   }
   stmts.push(t.expressionStatement(t.callExpression(t.identifier(helper), args)))
-  ctx._rowEventHandlers = prevRowHandlers
 }
 
 function extractSingleProp(path: Expression): string | null {
@@ -248,7 +280,7 @@ function resolveListRoot(sourceExpr: Expression, sourcePathOrGetter: any, ctx: E
 function specializeDirtyMask(
   patch: Expression | null,
   writes: Map<IfStatement, string> | undefined,
-  direct: boolean,
+  explicitMask: boolean,
 ): Expression | null {
   if (!writes || !t.isArrowFunctionExpression(patch) || !t.isBlockStatement(patch.body)) return null
   const keys = [...new Set(writes.values())]
@@ -256,10 +288,10 @@ function specializeDirtyMask(
   const mask = t.identifier('__mask')
   const dirty = t.memberExpression(t.identifier('item'), t.identifier('GEA_DIRTY'), true)
   const bits = t.binaryExpression('>>>', dirty, t.numericLiteral(1))
-  // A direct batch already knows which field changed. Other list paths
-  // reconstruct the mask from the pending dirty bits on the row.
+  // A direct batch can supply a known field. Template initialization must
+  // force a full write even when a new row has pending dirty bits.
   let value: Expression = t.logicalExpression('||', bits, t.numericLiteral(-1))
-  if (direct) {
+  if (explicitMask) {
     const fieldMask = t.identifier('__fieldMask')
     patch.params.push(fieldMask)
     value = t.logicalExpression('??', fieldMask, value)
