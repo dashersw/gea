@@ -1,6 +1,6 @@
 # Router Context
 
-The `router` singleton in `@geajs/core` is lazily instantiated and depends on browser APIs (`window`, `document`). During SSR, accessing `router.path` or `router.params` in a component would crash with `ReferenceError: window is not defined`.
+The `router` singleton in `@geajs/core` is lazily instantiated and reads the browser's location and history. On the server there is one process for every request, so a single router cannot describe them all.
 
 `@geajs/ssr` solves this with per-request router state using `AsyncLocalStorage`. Each request gets a lightweight router state object pre-populated from the server-side route resolution. Components reading `router.path`, `router.params`, `router.query`, etc. get correct per-request values without the real Router ever being instantiated.
 
@@ -64,12 +64,7 @@ Route guards are **skipped during SSR** (`createServerRouter` passes `skipGuards
 For custom SSR pipelines outside of `handleRequest`:
 
 ```ts
-import { Router } from '@geajs/core'
-import { resolveSSRRouter, runWithSSRRouter, createSSRRouterState } from '@geajs/ssr'
-import { createServerRouter } from '@geajs/ssr'
-
-// Register the resolver once at startup
-Router._ssrRouterResolver = resolveSSRRouter
+import { createServerRouter, createSSRRouterState, renderToString, runWithSSRRouter } from '@geajs/ssr'
 
 // Per request:
 const routeResult = createServerRouter(request.url, routes, true)
@@ -80,6 +75,8 @@ const html = runWithSSRRouter(state, () => {
   return renderToString(App)
 })
 ```
+
+Importing `@geajs/ssr` registers the resolver that makes `router` read this state. There is nothing to set up.
 
 ## Concurrency
 

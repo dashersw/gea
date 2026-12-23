@@ -87,4 +87,79 @@ describe('mount', () => {
     assert.ok(inst instanceof Component)
     assert.equal(parent.querySelector('span')?.textContent, 'hi mod')
   })
+
+  // The scope owns the child from construction, so a child that fails halfway
+  // through mounting still releases what `created()` acquired.
+  it('disposes a class child that throws while mounting', () => {
+    let open = 0
+    class Broken extends Component {
+      created() {
+        open++
+      }
+      [GEA_CREATE_TEMPLATE](_d: any): Node {
+        throw new Error('template failed')
+      }
+      dispose() {
+        open--
+        super.dispose()
+      }
+    }
+    const parent = document.createElement('div')
+    const disposer = createDisposer()
+    assert.throws(() => mount(Broken, parent, {}, disposer), /template failed/)
+    assert.equal(open, 1)
+    disposer.dispose()
+    assert.equal(open, 0)
+    assert.equal(parent.childNodes.length, 0)
+  })
+
+  it('disposes a class child whose created() throws', () => {
+    let disposed = 0
+    class Broken extends Component {
+      created() {
+        throw new Error('created failed')
+      }
+      dispose() {
+        disposed++
+        super.dispose()
+      }
+    }
+    const disposer = createDisposer()
+    assert.throws(() => mount(Broken, document.createElement('div'), {}, disposer), /created failed/)
+    disposer.dispose()
+    assert.equal(disposed, 1)
+  })
+
+  it('disposes a function-returned component that throws while mounting', () => {
+    let disposed = 0
+    class Broken extends Component {
+      [GEA_CREATE_TEMPLATE](_d: any): Node {
+        throw new Error('template failed')
+      }
+      dispose() {
+        disposed++
+        super.dispose()
+      }
+    }
+    const disposer = createDisposer()
+    assert.throws(() => mount(() => new Broken(), document.createElement('div'), {}, disposer), /template failed/)
+    disposer.dispose()
+    assert.equal(disposed, 1)
+  })
+
+  it('disposes a mounted child exactly once', () => {
+    let disposed = 0
+    class Counted extends Greeter {
+      dispose() {
+        disposed++
+        super.dispose()
+      }
+    }
+    const parent = document.createElement('div')
+    const disposer = createDisposer()
+    mount(Counted, parent, { who: () => 'x' }, disposer)
+    disposer.dispose()
+    assert.equal(disposed, 1)
+    assert.equal(parent.children.length, 0)
+  })
 })

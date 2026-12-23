@@ -1,5 +1,29 @@
-import { test, expect } from '@playwright/test'
+import { test, expect, type Page } from '@playwright/test'
 import { trackHydrationErrors } from '../../../../tests/e2e/ssr-console'
+
+/** `hydrate` clears the root, so the state script the server left in it is gone once the client has mounted. */
+async function hydrated(page: Page) {
+  await expect(page.locator('#app > script')).toHaveCount(0)
+}
+
+/** Holds the client entry back until `start()` is called, so chunks can be made to arrive first. */
+async function holdClient(page: Page): Promise<() => void> {
+  let start!: () => void
+  const ready = new Promise<void>((resolve) => (start = resolve))
+  await page.route('**/src/main.ts', async (route) => {
+    await ready
+    await route.continue()
+  })
+  return start
+}
+
+function mismatchWarnings(page: Page): string[] {
+  const warnings: string[] = []
+  page.on('console', (msg) => {
+    if (msg.type() === 'warning' && msg.text().includes('Hydration mismatch')) warnings.push(msg.text())
+  })
+  return warnings
+}
 
 test.describe('Advanced SSR Features', () => {
   // --- Head Management ---
@@ -208,7 +232,9 @@ test.describe('Advanced SSR Features', () => {
         await page.waitForLoadState('load')
         await expect(page.locator('#app > script')).toHaveCount(0)
         expect(await node.evaluate((el) => el.isConnected)).toBe(true)
-        await expect(page.locator('.resolved-slow')).toBeVisible()
+        // The chunk is the placeholder's content: the placeholder itself stays.
+        await expect(page.locator('#deferred-fast.deferred-slot > .resolved-fast')).toHaveText('Fast data loaded!')
+        await expect(page.locator('#deferred-slow.deferred-slot > .resolved-slow')).toBeVisible()
         expect(warnings).toEqual([])
       } finally {
         startClient()
@@ -221,20 +247,20 @@ test.describe('Advanced SSR Features', () => {
       expect(html).toContain('Deferred Streaming Demo')
     })
 
-    test('fast deferred resolves with replacement script', async ({ page }) => {
+    test('fast deferred resolves with a chunk script', async ({ page }) => {
       const response = await page.request.get('/deferred')
       const html = await response.text()
       expect(html).toContain('Fast data loaded!')
       expect(html).toContain('document.getElementById')
     })
 
-    test('slow deferred resolves with replacement script', async ({ page }) => {
+    test('slow deferred resolves with a chunk script', async ({ page }) => {
       const response = await page.request.get('/deferred')
       const html = await response.text()
       expect(html).toContain('Slow data loaded!')
     })
 
-    test('failed deferred has no replacement script', async ({ page }) => {
+    test('failed deferred has no chunk script', async ({ page }) => {
       const response = await page.request.get('/deferred')
       const html = await response.text()
       const failScriptPattern = /document\.getElementById\(["']deferred-fail["']\)/
@@ -259,6 +285,141 @@ test.describe('Advanced SSR Features', () => {
     })
   })
 
+  // --- Streaming Into a Conditional ---
+
+  test.describe('Streaming Into a Conditional', () => {
+    /** The app still owns the placeholder: hiding it takes the streamed content with it. */
+    async function expectPanelFollowsItsCondition(page: Page) {
+      const panel = page.locator('#deferred-panel')
+      await expect(panel.locator('.resolved-panel')).toHaveText('Panel data loaded!')
+      await expect(panel).toHaveClass('deferred-slot')
+      await page.locator('.toggle').click()
+      await expect(panel).toHaveCount(0)
+      await expect(page.locator('.resolved-panel')).toHaveCount(0)
+      // A placeholder the app creates again starts from its fallback.
+      await page.locator('.toggle').click()
+      await expect(panel).toHaveText('Loading panel...')
+      await expect(page.locator('.resolved-panel')).toHaveCount(0)
+      await expect(page.locator('#deferred-list > li')).toHaveText(['First', 'Second'])
+    }
+
+    test('a chunk that arrived before hydration is removed with its conditional', async ({ page }) => {
+      const errors = trackHydrationErrors(page)
+      const startClient = await holdClient(page)
+      await page.goto('/toggle', { waitUntil: 'commit' })
+      try {
+        const streamed = page.locator('#deferred-panel > .resolved-panel')
+        await expect(streamed).toBeVisible()
+        const node = await streamed.evaluateHandle((el) => el)
+        startClient()
+        await hydrated(page)
+        expect(await node.evaluate((el) => el.isConnected)).toBe(true)
+        await expectPanelFollowsItsCondition(page)
+        expect(errors).toEqual([])
+      } finally {
+        startClient()
+      }
+    })
+
+    test('a chunk that arrives after hydration fills the live placeholder and is removed with its conditional', async ({
+      page,
+    }) => {
+      const errors = trackHydrationErrors(page)
+      await page.goto('/toggle?hold=1', { waitUntil: 'commit' })
+      try {
+        // The async entry hydrates while the response is still open.
+        await hydrated(page)
+        expect(await page.evaluate(() => document.readyState)).toBe('loading')
+        const panel = page.locator('#deferred-panel')
+        await expect(panel).toHaveText('Loading panel...')
+        await page.locator('.toggle').click()
+        await expect(panel).toHaveCount(0)
+        await page.locator('.toggle').click()
+        await expect(panel).toHaveText('Loading panel...')
+
+        const slot = await panel.evaluateHandle((el) => el)
+        expect((await (await page.request.get('/_debug/release')).json()).released).toBe(true)
+        await expect(panel.locator('.resolved-panel')).toBeVisible()
+        expect(await slot.evaluate((el) => el.isConnected)).toBe(true)
+        await expectPanelFollowsItsCondition(page)
+        expect(errors).toEqual([])
+      } finally {
+        await page.request.get('/_debug/release')
+      }
+    })
+
+    test('a chunk for a placeholder the app has removed is dropped', async ({ page }) => {
+      const errors = trackHydrationErrors(page)
+      await page.goto('/toggle?hold=1', { waitUntil: 'commit' })
+      try {
+        await hydrated(page)
+        await page.locator('.toggle').click()
+        await expect(page.locator('#deferred-panel')).toHaveCount(0)
+        await page.request.get('/_debug/release')
+        await expect(page.locator('#deferred-list > li')).toHaveText(['First', 'Second'])
+        await expect(page.locator('.resolved-panel')).toHaveCount(0)
+        await page.locator('.toggle').click()
+        await expect(page.locator('#deferred-panel')).toHaveText('Loading panel...')
+        expect(errors).toEqual([])
+      } finally {
+        await page.request.get('/_debug/release')
+      }
+    })
+
+    test('the state is restored when the entry hydrates before the response ends', async ({ page }) => {
+      const errors = trackHydrationErrors(page)
+      await page.goto('/', { waitUntil: 'commit' })
+      await hydrated(page)
+      await expect(page.locator('.home-page')).toHaveCount(1)
+      await expect(page.locator('.home-page h1')).toHaveText('Hello from SSR')
+      expect(errors).toEqual([])
+    })
+  })
+
+  // --- Form Bindings ---
+
+  test.describe('Form Bindings', () => {
+    test('server HTML carries bound values, the selected option and inline styles', async ({ page }) => {
+      const html = await (await page.request.get('/form')).text()
+      expect(html).toContain('class="form-page"')
+      expect(html).not.toContain('Render Error')
+      expect(html).toMatch(/<input[^>]*class="name"[^>]*value="Ada"|<input[^>]*value="Ada"[^>]*class="name"/)
+      expect(html).toContain('Likes streaming</textarea>')
+      expect(html).toMatch(/<option (selected(="")? value="pro"|value="pro" selected(="")?)>Pro<\/option>/)
+      expect(html).not.toMatch(/<option [^>]*selected[^>]*>(Free|Team)</)
+      expect(html).toContain('Ada is on pro')
+    })
+
+    test('hydrates bound values, styles and visibility without a mismatch warning', async ({ page }) => {
+      const errors = trackHydrationErrors(page)
+      await page.goto('/form')
+      await hydrated(page)
+      const form = page.locator('.form-page')
+      await expect(form.locator('.name')).toHaveValue('Ada')
+      await expect(form.locator('.nickname')).toHaveValue('')
+      await expect(form.locator('.notes')).toHaveValue('Likes streaming')
+      await expect(form.locator('.plan')).toHaveValue('pro')
+      await expect(form.locator('.terms')).toBeChecked()
+      await expect(form.locator('.accent')).toHaveCSS('color', 'rgb(0, 82, 204)')
+      await expect(form.locator('.accent')).toHaveCSS('margin-top', '4px')
+      await expect(form.locator('.upsell')).toBeHidden()
+      await expect(form.locator('.thanks')).toBeVisible()
+      expect(errors).toEqual([])
+    })
+
+    test('bindings stay live after hydration', async ({ page }) => {
+      await page.goto('/form')
+      await hydrated(page)
+      const form = page.locator('.form-page')
+      await form.locator('.name').fill('Grace')
+      await expect(form.locator('.summary')).toHaveText('Grace is on pro')
+      await form.locator('.plan').selectOption('free')
+      await expect(form.locator('.summary')).toHaveText('Grace is on free')
+      await expect(form.locator('.upsell')).toBeVisible()
+      await expect(form.locator('.thanks')).toBeHidden()
+    })
+  })
+
   // --- Hydration Mismatch Detection ---
 
   test.describe('Hydration Mismatch Detection', () => {
@@ -277,6 +438,31 @@ test.describe('Advanced SSR Features', () => {
       expect(warnings[0]).toContain('Rendered on server')
       expect(warnings[0]).toContain('Rendered on client')
       await expect(page.locator('.mismatch-value')).toHaveText('Rendered on client')
+    })
+
+    test('a bound input value that differs is reported', async ({ page }) => {
+      const warnings = mismatchWarnings(page)
+      await page.goto('/mismatch/value')
+      await hydrated(page)
+      await expect(page.locator('.mismatch-page .origin')).toHaveValue('client')
+      expect(warnings).toHaveLength(1)
+    })
+
+    test('an inline style that differs is reported', async ({ page }) => {
+      const warnings = mismatchWarnings(page)
+      await page.goto('/mismatch/style')
+      await hydrated(page)
+      await expect(page.locator('.mismatch-page .tint')).toHaveCSS('color', 'rgb(0, 0, 255)')
+      expect(warnings).toHaveLength(1)
+    })
+
+    test('the same page with nothing different is not reported', async ({ page }) => {
+      const warnings = mismatchWarnings(page)
+      await page.goto('/mismatch/none')
+      await hydrated(page)
+      await expect(page.locator('.mismatch-page .origin')).toHaveValue('same')
+      await expect(page.locator('.mismatch-page .tint')).toHaveCSS('color', 'rgb(255, 0, 0)')
+      expect(warnings).toEqual([])
     })
 
     test('mismatch page server HTML contains "Rendered on server"', async ({ page }) => {

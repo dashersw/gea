@@ -129,6 +129,7 @@ The `context` object passed to `onBeforeRender` and `afterResponse`:
 | `route` | `string` | Matched route pattern |
 | `head` | `HeadConfig` | Set to inject `<head>` tags |
 | `deferreds` | `DeferredChunk[]` | Set to stream deferred content |
+| `nonce` | `string` | Set to put a CSP nonce on every inline script of the response |
 
 ## Head Management
 
@@ -169,7 +170,7 @@ export default handleRequest(App, {
 })
 ```
 
-The fallback replaces the app HTML and the response keeps its original status. If the client would hit the same error, record a safe error state in a registered store and render a fallback branch in the root component. The Advanced SSR example uses this pattern so hydration keeps the fallback visible.
+Every component the failed render had mounted is disposed first, so what a page acquired in `created()` is released. The fallback replaces the app HTML and the response keeps its original status. If the client would hit the same error, record a safe error state in a registered store and render a fallback branch in the root component. The Advanced SSR example uses this pattern so hydration keeps the fallback visible.
 
 ### Data/Routing Errors
 
@@ -212,6 +213,7 @@ handleRequest(App, {
   onRenderError?: (error: Error) => string,
   onError?: (error: Error, request: Request) => Response | Promise<Response>,
   afterResponse?: (context: SSRContext) => Promise<void> | void,
+  streamTimeout?: number, // milliseconds a deferred chunk may take, default 10_000
 })
 ```
 

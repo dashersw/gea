@@ -47,6 +47,29 @@ function installDom(): () => void {
   }
 }
 
+/** linkedom's `<select>` has a read-only `value`, so a `value` binding on one
+ *  threw during render. Give it the browser's setter: the first option with
+ *  that value becomes the selected one. */
+function installSelectValue(): void {
+  const proto = Object.getPrototypeOf(parseHTML('<select></select>').document.querySelector('select'))
+  const value = Object.getOwnPropertyDescriptor(proto, 'value')
+  if (!value || value.set) return
+  Object.defineProperty(proto, 'value', {
+    ...value,
+    set(this: Element, next: unknown) {
+      let found = false
+      for (const option of this.querySelectorAll('option')) {
+        const own = option.getAttribute('value') ?? (option.textContent ?? '').trim().replace(/\s+/g, ' ')
+        const selected = !found && own === String(next)
+        if (selected) found = true
+        option.toggleAttribute('selected', selected)
+      }
+    },
+  })
+}
+
+installSelectValue()
+
 // Install DOM globals at module import so user modules loaded via
 // `ssrLoadModule` after this module see `document` at template-eval time.
 // (The install is harmless in repeat calls and gets restored when the
@@ -64,6 +87,7 @@ export function renderToString(
   try {
     const container = document.getElementById('__gea_ssr_root')!
     const instance = new ComponentClass()
+    let html: string
     try {
       if (props && GEA_SET_PROPS in instance && typeof instance[GEA_SET_PROPS] === 'function') {
         const thunks: Record<string, () => unknown> = {}
@@ -71,10 +95,19 @@ export function renderToString(
         if (Object.keys(thunks).length) instance[GEA_SET_PROPS](thunks)
       }
       instance.render(container)
-      return container.innerHTML
-    } finally {
-      instance.dispose?.()
+      html = container.innerHTML
+    } catch (error) {
+      // A component that failed to mount may not survive its own `dispose()`.
+      // The render error is the one to report.
+      try {
+        instance.dispose?.()
+      } catch {
+        /* reported error stays the render error */
+      }
+      throw error
     }
+    instance.dispose?.()
+    return html
   } catch (error) {
     if (options?.onRenderError) {
       const err = error instanceof Error ? error : new Error(String(error))

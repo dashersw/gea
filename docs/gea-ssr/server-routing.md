@@ -31,6 +31,8 @@ interface ServerRouteResult {
   hash: string                          // URL hash fragment
   matches: string[]                     // All matched patterns (for nested routes)
   component: GeaComponentConstructor | null // Resolved component
+  layouts: GeaComponentConstructor[]    // Layout chain, outermost first
+  queryModes: Map<number, ServerRouteQueryMode> // Query-mode metadata by layout depth
   guardRedirect: string | null          // Redirect target from guard
   isNotFound: boolean                   // True if no route matched or wildcard matched
 }
@@ -115,16 +117,20 @@ const result = createServerRouter('http://localhost/search?tag=js&tag=ts&page=1'
 
 ## Example: Custom SSR Pipeline
 
-```ts
-import { createServerRouter } from '@geajs/ssr'
-import { renderToString } from '@geajs/ssr'
-import { runWithSSRRouter, createSSRRouterState } from '@geajs/ssr'
+`App` renders a `RouterView` with the same route map, as in [Handle Request](handle-request.md#routing). Inside `runWithSSRRouter` the `router` it reads is this request's route.
 
-const routes = {
-  '/': HomePage,
-  '/about': AboutPage,
-  '*': NotFoundPage,
-}
+```ts
+import {
+  createServerRouter,
+  createSSRRouterState,
+  createSSRStream,
+  parseShell,
+  renderToString,
+  runWithSSRRouter,
+} from '@geajs/ssr'
+import App, { routes } from './src/App'
+
+const shell = parseShell(indexHtml, 'app')
 
 async function handleSSR(request: Request): Promise<Response> {
   const routeResult = createServerRouter(request.url, routes, true)
@@ -136,17 +142,19 @@ async function handleSSR(request: Request): Promise<Response> {
     })
   }
 
-  const ssrRouterState = createSSRRouterState(routeResult)
-  const html = runWithSSRRouter(ssrRouterState, () => {
-    return renderToString(App, {
-      __ssrRouteComponent: routeResult.component,
-      __ssrRouteProps: routeResult.params,
-    })
+  const appHtml = runWithSSRRouter(createSSRRouterState(routeResult), () => renderToString(App))
+
+  const stream = createSSRStream({
+    shellBefore: shell.before,
+    shellAfter: shell.after,
+    render: async () => ({ appHtml, stateJson: '{}' }),
   })
 
-  return new Response(html, {
+  return new Response(stream, {
     status: routeResult.isNotFound ? 404 : 200,
-    headers: { 'Content-Type': 'text/html' },
+    headers: { 'Content-Type': 'text/html; charset=utf-8' },
   })
 }
 ```
+
+To render stores as well, wrap the handler body in [`runInSSRContext`](store-isolation.md#manual-usage) and pass `serializeStores(stores, registry)` as `stateJson`.

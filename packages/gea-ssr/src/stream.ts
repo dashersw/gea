@@ -25,7 +25,10 @@ function inlineString(value: string): string {
   return JSON.stringify(value).replace(/<(?=\/?script|!--)/gi, '\\u003c')
 }
 
-function buildReplacementScript(id: string, html: string, nonceAttr: string): string {
+function buildChunkScript(id: string, html: string, nonceAttr: string): string {
+  // The chunk becomes the placeholder's content. The placeholder itself stays
+  // where the template put it, so whatever owns it (a conditional, a list row,
+  // a component root) still owns what is streamed into it.
   // Only an unhydrated stream root holds a queue. Retain the actual nodes so
   // edits made before the client mounts survive, including multi-node chunks.
   return (
@@ -35,7 +38,7 @@ function buildReplacementScript(id: string, html: string, nonceAttr: string): st
     `t.innerHTML=${inlineString(html)};` +
     `while(r&&!r.__geaDeferred)r=r.parentNode;` +
     `if(r)r.__geaDeferred.push([e.id,Array.from(t.content.childNodes)]);` +
-    `e.replaceWith(t.content)}` +
+    `e.textContent="";e.appendChild(t.content)}` +
     `})()</script>`
   )
 }
@@ -44,8 +47,6 @@ export function createSSRStream(options: SSRStreamOptions): ReadableStream<Uint8
   const { shellBefore, shellAfter, headHtml, headEnd, render, deferreds } = options
   const timeout = options.streamTimeout ?? 10_000
   const nonceAttr = options.nonce ? ` nonce="${escapeAttr(options.nonce)}"` : ''
-
-  const shellAfterBytes = encoder.encode(shellAfter)
 
   return new ReadableStream({
     async start(controller) {
@@ -60,24 +61,18 @@ export function createSSRStream(options: SSRStreamOptions): ReadableStream<Uint8
 
       try {
         const { appHtml, stateJson } = await render()
+        controller.enqueue(encoder.encode(appHtml))
 
-        // The script still sits inside the mount point here, before shellAfter.
-        // No root ID assumptions or document-wide registry are needed.
-        const init = deferreds?.length
+        // Chunk 3: serialized state, the queue for deferred chunks, closing tags.
+        // Both scripts still sit inside the mount point here, before shellAfter,
+        // so no root ID assumptions or document-wide registry are needed. The
+        // queue comes last: once it exists, the markup and the state before it
+        // are complete, which is what an early `hydrate()` waits for.
+        const state = stateJson !== '{}' ? `<script${nonceAttr}>window.__GEA_STATE__=${stateJson}</script>` : ''
+        const queue = deferreds?.length
           ? `<script${nonceAttr}>document.currentScript.parentNode.__geaDeferred=[];document.currentScript.remove()</script>`
           : ''
-        controller.enqueue(encoder.encode(appHtml + init))
-
-        // Chunk 3: serialized state + closing tags
-        if (stateJson !== '{}') {
-          const stateBytes = encoder.encode(`<script${nonceAttr}>window.__GEA_STATE__=${stateJson}</script>`)
-          const combined = new Uint8Array(stateBytes.length + shellAfterBytes.length)
-          combined.set(stateBytes, 0)
-          combined.set(shellAfterBytes, stateBytes.length)
-          controller.enqueue(combined)
-        } else {
-          controller.enqueue(shellAfterBytes)
-        }
+        controller.enqueue(encoder.encode(state + queue + shellAfter))
 
         // Stream deferred content resolutions individually
         if (deferreds && deferreds.length > 0) {
@@ -92,7 +87,7 @@ export function createSSRStream(options: SSRStreamOptions): ReadableStream<Uint8
                   }),
                 ])
                 clearTimeout(timer)
-                controller.enqueue(encoder.encode(buildReplacementScript(d.id, html, nonceAttr)))
+                controller.enqueue(encoder.encode(buildChunkScript(d.id, html, nonceAttr)))
               } catch {
                 clearTimeout(timer)
                 // Timeout or error: fallback HTML remains in place

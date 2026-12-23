@@ -29,6 +29,13 @@ export function restoreStoreState(registry: StoreRegistry, options?: RestoreOpti
   }
 }
 
+type StreamRoot = HTMLElement & { __geaDeferred?: [string, ChildNode[]][] }
+
+/** True while the parser may still be adding the app markup or its state. */
+function stillStreaming(root: StreamRoot): boolean {
+  return root.ownerDocument.readyState === 'loading' && !root.__geaDeferred
+}
+
 export function hydrate(
   App: GeaComponentConstructor,
   element: HTMLElement | null,
@@ -36,6 +43,25 @@ export function hydrate(
 ): void {
   if (!element) {
     throw new Error('[gea-ssr] hydrate: target element not found')
+  }
+
+  // An `async` entry script can run before the document has been parsed.
+  // Mounting then would lose the state and whatever markup is still to come.
+  // A response with deferred chunks creates its queue right after the markup
+  // and state; any other response ends the document there.
+  const root: StreamRoot = element
+  if (stillStreaming(root)) {
+    const doc = root.ownerDocument
+    const resume = () => {
+      if (stillStreaming(root)) return
+      observer.disconnect()
+      doc.removeEventListener('DOMContentLoaded', resume)
+      hydrate(App, element, options)
+    }
+    const observer = new MutationObserver(resume)
+    observer.observe(root, { childList: true })
+    doc.addEventListener('DOMContentLoaded', resume)
+    return
   }
 
   // Restore store state from server before re-rendering so the client picks
@@ -56,8 +82,9 @@ export function hydrate(
   }
 
   // Compiled templates mount fresh bindings. Move already resolved content
-  // into the new slots once. Later chunks replace the live slots directly.
-  const root = element as HTMLElement & { __geaDeferred?: [string, ChildNode[]][] }
+  // into the new placeholders once. Later chunks fill the live placeholders
+  // directly. A placeholder is the node the template created, so the app can
+  // still remove, move or restyle it with its streamed content inside.
   const deferred = root.__geaDeferred
   if (deferred) delete root.__geaDeferred
   element.replaceChildren()
@@ -65,12 +92,16 @@ export function hydrate(
   if (deferred) {
     for (const [id, nodes] of deferred) {
       const slot = element.ownerDocument.getElementById(id)
-      if (slot && element.contains(slot)) slot.replaceWith(...nodes)
+      if (slot && element.contains(slot)) slot.replaceChildren(...nodes)
     }
   }
 
   if (import.meta.env?.DEV && serverHtml) {
-    const mismatch = detectHydrationMismatch({ innerHTML: serverHtml }, element.innerHTML)
+    const mismatch = detectHydrationMismatch(
+      { innerHTML: serverHtml },
+      element,
+      deferred?.map(([id]) => id),
+    )
     if (mismatch) {
       console.warn(
         '[gea-ssr] Hydration mismatch detected.\n' +

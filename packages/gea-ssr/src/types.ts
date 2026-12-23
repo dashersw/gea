@@ -117,6 +117,8 @@ export interface SSRContext {
   route: string
   head?: HeadConfig
   deferreds?: import('./stream').DeferredChunk[]
+  /** CSP nonce for this response. Set it in `onBeforeRender`; every inline script carries it. */
+  nonce?: string
 }
 
 // ── Type guards ─────────────────────────────────────────────────────────────

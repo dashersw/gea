@@ -80,47 +80,55 @@ Your app renders on the server and hydrates on the client.
 3. `handleRequest` resolves the route, runs `onBeforeRender`, renders the component to an HTML string, serializes store state
 4. Streams the response: shell + head tags, app HTML, `<script>window.__GEA_STATE__={...}</script>`
 5. Browser receives HTML, displays it immediately
-6. `hydrate()` restores store state from `window.__GEA_STATE__`, adopts the existing DOM, attaches event listeners and reactive bindings
+6. `hydrate()` restores store state from `window.__GEA_STATE__`, mounts the client component in place of the server markup, and keeps the deferred content that has already arrived
 
 ## Routing
 
-Pass a route map to `handleRequest`. Keys are URL patterns, values are components, redirect strings, or route groups.
+Share one route map between the server handler and the client. Keys are URL patterns, values are components, redirect strings, or route groups. A JSX `RouterView` renders the matched page and its layouts on both sides.
+
+```tsx
+// src/App.tsx
+import { Component } from '@geajs/core'
+import { router, RouterView } from '@geajs/core/router'
+import HomePage from './pages/HomePage'
+import AboutPage from './pages/AboutPage'
+import UserPage from './pages/UserPage'
+import NotFoundPage from './pages/NotFoundPage'
+
+export const routes = {
+  '/': HomePage,
+  '/about': AboutPage,
+  '/users/:id': UserPage,
+  '*': NotFoundPage,
+}
+
+export default class App extends Component {
+  template() {
+    return <RouterView router={router} routes={routes} />
+  }
+}
+```
 
 ```ts
-import HomePage from './src/pages/HomePage'
-import AboutPage from './src/pages/AboutPage'
-import UserPage from './src/pages/UserPage'
-import NotFoundPage from './src/pages/NotFoundPage'
+// server.ts
+import { handleRequest } from '@geajs/ssr'
+import App, { routes } from './src/App'
 
 export default handleRequest(App, {
-  routes: {
-    '/': HomePage,
-    '/about': AboutPage,
-    '/users/:id': UserPage,
-    '*': NotFoundPage,
-  },
+  routes,
   storeRegistry: { MyStore: myStore },
 })
 ```
 
-Dynamic params (`:id`) are available in `context.params`. Query string in `context.query`. The matched route component is passed to your `App` via `props.__ssrRouteComponent` and `props.__ssrRouteProps`.
+Dynamic params (`:id`) reach the page as props and are available in `context.params`. The query string is in `context.query`.
 
-```tsx
-export default class App extends Component {
-  template() {
-    const RouteComponent = this.props?.__ssrRouteComponent || HomePage
-    const routeProps = this.props?.__ssrRouteProps || {}
-    const view = new RouteComponent(routeProps)
-    return view.template(routeProps)
-  }
-}
-```
+Use JSX to compose route components. Gea compiles `template()` into a DOM builder, so calling a child's `template()` directly can fail at runtime.
 
 Unmatched routes return a `404` status. Matched routes return `200`.
 
 ### Route Guards
 
-Guards control access to route groups. A guard returns `true` to allow or a redirect path string.
+Client guards control access to route groups. A guard returns `true` to allow or a redirect path string. `handleRequest` skips them on the server, because they can depend on browser state. Check access on the server before rendering protected data.
 
 ```ts
 routes: {
@@ -134,11 +142,11 @@ routes: {
 }
 ```
 
-Guard redirects produce a `302` response with a `Location` header. Guards on nested groups stack — the parent guard runs first. The child guard only runs if the parent passes.
+On the client, guards on nested groups stack — the parent guard runs first, and the child guard only runs if the parent passes. During hydration a client guard can redirect a visitor even when the server returned a page.
 
 ### Redirects
 
-A string value instead of a component triggers a redirect.
+A string value instead of a component triggers a redirect: a `302` response with a `Location` header.
 
 ```ts
 routes: {
@@ -183,6 +191,7 @@ export default handleRequest(App, {
 | `route` | `string` | Matched route pattern |
 | `head` | `HeadConfig` | Set to inject `<head>` tags |
 | `deferreds` | `DeferredChunk[]` | Set to stream deferred content |
+| `nonce` | `string` | Set to put a CSP nonce on every inline script of the response |
 
 ## Head Management
 
@@ -211,17 +220,19 @@ Two error paths, two handlers.
 
 ### Render Errors
 
-A component throws during `template()`. The page still renders — the error is replaced with fallback HTML:
+If a component throws while mounting, `onRenderError` can provide fallback HTML:
 
 ```ts
+import { escapeHtml, handleRequest } from '@geajs/ssr'
+
 export default handleRequest(App, {
   onRenderError(error) {
-    return `<div class="error">${error.message}</div>`
+    return `<div class="error">${escapeHtml(error.message)}</div>`
   },
 })
 ```
 
-The response status is still `200`. The fallback HTML is inlined where the component would have rendered.
+Every component the failed render had mounted is disposed first. The fallback replaces the app HTML and the response keeps its original status.
 
 ### Data/Routing Errors
 
@@ -242,7 +253,7 @@ Errors get a deterministic digest (`gea-[hash]`) attached as `error.digest`. If 
 
 ## Deferred Streaming
 
-Stream content that resolves after the initial HTML. The browser shows the page immediately — deferred chunks replace placeholders as they resolve.
+Stream content that resolves after the initial HTML. The browser shows the page immediately — deferred chunks fill their placeholders as they resolve.
 
 Set `context.deferreds` in `onBeforeRender`:
 
@@ -265,15 +276,17 @@ In your component, render a placeholder with the matching `id`:
 <div id="slow-data">Loading...</div>
 ```
 
-When the promise resolves, a `<script>` is streamed that replaces the placeholder's content with the resolved HTML. If the promise rejects or times out, the placeholder stays — graceful degradation.
+When the promise resolves, a `<script>` is streamed that replaces the placeholder's content with the resolved HTML. The placeholder element itself stays, so your component still owns it. If the promise rejects or times out, the fallback stays — graceful degradation.
+
+A plain module script hydrates only after the last chunk has arrived. Add `async` to the entry script to hydrate while the response is still streaming. See [Streaming](gea-ssr/streaming.md#when-hydration-runs).
 
 ### Stream Timeout
 
-Deferred chunks time out after 10 seconds by default. Set `streamTimeout` on `createSSRStream` to change it.
+Deferred chunks time out after 10 seconds by default. Set `streamTimeout` (milliseconds) on `handleRequest` to change it.
 
 ### CSP Nonce
 
-If your Content Security Policy requires script nonces, pass `nonce` to `createSSRStream`. It is added to all inline `<script>` tags (state injection and deferred replacement scripts).
+If your Content Security Policy requires script nonces, set `context.nonce` in `onBeforeRender`. It is added to every inline `<script>` of the response: the state, the deferred queue and each chunk.
 
 ## After-Response Hook
 
@@ -319,7 +332,7 @@ Store data is deep-cloned into the per-request overlay. Only primitives, plain o
 
 ## Hydration
 
-`hydrate()` restores server-rendered state and attaches reactivity to existing DOM.
+`hydrate()` restores server-rendered state and mounts the client component in place of the server markup.
 
 ```ts
 import { hydrate } from '@geajs/ssr/client'
@@ -335,15 +348,14 @@ The hydration sequence:
 
 1. Restore store state from `window.__GEA_STATE__`
 2. Reset UID counter to `0` to match server-generated component IDs
-3. Adopt existing DOM — set `element_` to the first child, mark as rendered
-4. Attach reactive bindings, event handlers, and child components
-5. Fire `onAfterRender` lifecycle hooks
+3. Clear the container and call `render(element)` once, which creates the client's DOM with its bindings and event listeners
+4. Move deferred content that has already arrived into its placeholders. Later chunks fill the mounted placeholders
 
-If the target element is empty (no server HTML), `hydrate` falls back to a full client-side render.
+If the target element is empty (no server HTML), the client mounts the same way.
 
 ### Dev-Mode Mismatch Detection
 
-In development, `hydrate` re-renders the component after mounting and compares the output to the server HTML. If they differ, a warning is logged with both versions (truncated to 200 characters). This check runs in a `setTimeout` after all lifecycle hooks complete and uses dynamic `import()` to avoid pulling server code into the production client bundle.
+In development, `hydrate` compares the server markup with the DOM the client mounted. If they differ, a warning is logged with both versions (truncated to 200 characters). The comparison ignores attribute order and whitespace, compares inline styles by their parsed value, reads form values from the controls, and leaves streamed placeholder content out. It runs synchronously, on the mounted DOM, and Vite excludes it from production builds. See [Hydration](gea-ssr/hydration.md#dev-mode-mismatch-detection).
 
 ## Node.js Integration
 
@@ -373,6 +385,7 @@ http.createServer(handler).listen(3000)
 Lower-level utility for piping a `ReadableStream` to a Node response. Handles backpressure (waits for `drain` events) and cancels the stream reader if the client disconnects.
 
 ```ts
+import { createSSRStream } from '@geajs/ssr'
 import { pipeToNodeResponse } from '@geajs/ssr/node'
 
 const stream = createSSRStream({ ... })
@@ -406,12 +419,12 @@ export default handleRequest(App, {
 
 ## Low-Level API
 
-For custom streaming setups outside of `handleRequest`.
+`handleRequest` is built from these functions. They are exported from `@geajs/ssr` for custom pipelines. See also [Server-Side Routing](gea-ssr/server-routing.md) and [Store Isolation](gea-ssr/store-isolation.md).
 
 ### `createSSRStream`
 
 ```ts
-import { createSSRStream } from '@geajs/ssr/stream'
+import { createSSRStream } from '@geajs/ssr'
 
 const stream = createSSRStream({
   shellBefore: string,                                 // HTML before app element
@@ -429,25 +442,25 @@ Produces a `ReadableStream<Uint8Array>` with this chunk sequence:
 
 1. Shell HTML with injected head tags (flushed immediately)
 2. Rendered app HTML
-3. `<script>window.__GEA_STATE__={...}</script>` + closing tags
+3. `<script>window.__GEA_STATE__={...}</script>`, the queue for deferred chunks when there are any, and the closing tags
 4. One `<script>` per resolved deferred (streamed as they resolve)
 
 ### `renderToString`
 
 ```ts
-import { renderToString } from '@geajs/ssr/render'
+import { renderToString } from '@geajs/ssr'
 
 const html = renderToString(App, props?, {
   onRenderError?: (error: Error) => string,
 })
 ```
 
-Resets the UID counter, instantiates the component, calls `template()`, returns the trimmed HTML string.
+Resets the UID counter, instantiates the component, mounts it in a temporary DOM, returns the HTML string and disposes the instance.
 
 ### `parseShell`
 
 ```ts
-import { parseShell } from '@geajs/ssr/shell'
+import { parseShell } from '@geajs/ssr'
 
 const { before, after, headEnd } = parseShell(indexHtml, 'app')
 ```
@@ -468,6 +481,7 @@ handleRequest(App, {
   onRenderError?: (error: Error) => string,
   onError?: (error: Error, request: Request) => Response | Promise<Response>,
   afterResponse?: (context: SSRContext) => Promise<void> | void,
+  streamTimeout?: number, // milliseconds a deferred chunk may take, default 10_000
 })
 ```
 

@@ -53,14 +53,19 @@ Store instances are Proxy objects. The SSR context needs the raw target (not the
 For custom SSR pipelines outside of `handleRequest`:
 
 ```ts
-import { runInSSRContext } from '@geajs/ssr'
+import { renderToString, runInSSRContext, serializeStores } from '@geajs/ssr'
 
-const stores = [todoStore, userStore]
+const registry = { TodoStore: todoStore, UserStore: userStore }
+const stores = Object.values(registry)
 
-const html = await runInSSRContext(stores, async () => {
+const { appHtml, stateJson } = await runInSSRContext(stores, async () => {
   // All store reads/writes here are isolated
   todoStore.todos = await fetchTodos()
-  return renderToString(App)
+  return {
+    appHtml: renderToString(App),
+    // The state the client restores, to send as `window.__GEA_STATE__`
+    stateJson: serializeStores(stores, registry),
+  }
 })
 ```
 

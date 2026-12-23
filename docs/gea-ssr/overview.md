@@ -17,7 +17,7 @@ npm install @geajs/ssr
 3. `handleRequest` resolves the route, runs `onBeforeRender`, renders the component to an HTML string, serializes store state
 4. Streams the response: shell + head tags, app HTML, `<script>window.__GEA_STATE__={...}</script>`
 5. Browser receives HTML, displays it immediately
-6. `hydrate()` restores store state from `window.__GEA_STATE__`, mounts the client component, and preserves resolved deferred content
+6. `hydrate()` restores store state from `window.__GEA_STATE__`, mounts the client component, and keeps the deferred content that has already arrived
 
 ## Components at a Glance
 

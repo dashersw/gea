@@ -7,6 +7,17 @@ import store from './src/store'
 // Server-side side-channel for afterResponse hook verification
 let lastAfterResponseRoute: string | null = null
 
+// `/toggle?hold=1` keeps its deferred data back until the browser tests ask
+// for it, so a chunk can be made to arrive after the page has hydrated.
+let releaseHeld: (() => void) | null = null
+
+export function releaseHeldDeferred(): boolean {
+  if (!releaseHeld) return false
+  releaseHeld()
+  releaseHeld = null
+  return true
+}
+
 export default handleRequest(App, {
   routes,
   storeRegistry: { AdvancedStore: store },
@@ -48,6 +59,24 @@ export default handleRequest(App, {
           ),
         },
       ]
+    }
+
+    if (pathname === '/toggle') {
+      const ready = context.query.hold
+        ? new Promise<void>((resolve) => (releaseHeld = resolve))
+        : new Promise<void>((resolve) => setTimeout(resolve, 50))
+      context.deferreds = [
+        { id: 'deferred-panel', promise: ready.then(() => '<p class="resolved-panel">Panel data loaded!</p>') },
+        { id: 'deferred-list', promise: ready.then(() => '<li>First</li><li>Second</li>') },
+      ]
+    }
+
+    if (pathname === '/form') {
+      store.name = 'Ada'
+      store.notes = 'Likes streaming'
+      store.plan = 'pro'
+      store.terms = true
+      store.accent = 'rgb(0, 82, 204)'
     }
 
     // Error data: throw to test onError handler

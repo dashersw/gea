@@ -22,6 +22,12 @@ function devMiddleware(): Plugin {
           res.end('{}')
         }
       })
+      // Debug endpoint: settle the deferred that `/toggle?hold=1` holds back
+      server.middlewares.use('/_debug/release', async (_req, res) => {
+        const mod = await server.ssrLoadModule('./server.ts')
+        res.setHeader('Content-Type', 'application/json')
+        res.end(JSON.stringify({ released: mod.releaseHeldDeferred() }))
+      })
     },
   }
 }

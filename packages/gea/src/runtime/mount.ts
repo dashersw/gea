@@ -126,6 +126,9 @@ function mountResolved<P>(
   if (isClassLike(Ctor)) {
     const inst = new Ctor()
     if (owner) inst[GEA_PARENT_COMPONENT] = owner
+    // Registered before the child mounts: if `created()` or the template
+    // throws, the scope that was mounting it still disposes what it built.
+    disposer.add(() => inst.dispose())
     const setProps = inst[GEA_SET_PROPS]
     if (typeof setProps === 'function') setProps.call(inst, props)
     inst.render(parent)
@@ -133,7 +136,6 @@ function mountResolved<P>(
       parent.insertBefore(inst.el, anchor)
       if (anchor.parentNode) anchor.parentNode.removeChild(anchor)
     }
-    disposer.add(() => inst.dispose())
     return inst
   }
 
@@ -147,13 +149,13 @@ function mountResolved<P>(
       if (looksLikeComponentInstance<P>(out)) {
         const inst = out
         if (owner) inst[GEA_PARENT_COMPONENT] = owner
+        disposer.add(() => inst.dispose())
         inst[GEA_SET_PROPS]?.(props)
         if (!inst.rendered) inst.render(parent)
         if (anchor && inst.el && anchor.parentNode === parent) {
           parent.insertBefore(inst.el, anchor)
           if (anchor.parentNode) anchor.parentNode.removeChild(anchor)
         }
-        disposer.add(() => inst.dispose())
         return inst
       }
       // Node check by nodeType (1=Element, 11=DocumentFragment, 8=Comment, 3=Text)

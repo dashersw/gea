@@ -1,5 +1,7 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
+import { Component, GEA_CREATE_TEMPLATE } from '@geajs/core'
+import { handleRequest } from '../src/handle-request.ts'
 import { createSSRStream } from '../src/stream.ts'
 
 async function readStream(stream: ReadableStream<Uint8Array>): Promise<string> {
@@ -25,6 +27,9 @@ async function readChunks(stream: ReadableStream<Uint8Array>): Promise<string[]>
   }
   return chunks
 }
+
+// Only a chunk script queues nodes; the init script just creates the queue.
+const CHUNK_SCRIPT = '__geaDeferred.push('
 
 function makeOptions(overrides: Record<string, unknown> = {}) {
   return {
@@ -55,7 +60,7 @@ describe('stream timeout and per-deferred streaming', () => {
 
     assert.ok(elapsed < 1000, `Stream should close quickly, took ${elapsed}ms`)
     assert.ok(html.includes('Loading 1...'), 'Fallback HTML should remain')
-    assert.ok(!html.includes('replaceWith'), 'No replacement script for timed-out deferred')
+    assert.ok(!html.includes(CHUNK_SCRIPT), 'No chunk script for timed-out deferred')
   })
 
   it('deferred that resolves before timeout streams normally', async () => {
@@ -157,7 +162,7 @@ describe('stream timeout and per-deferred streaming', () => {
     const html = await readStream(stream)
 
     assert.ok(html.includes('Loading 1...'), 'Fallback HTML should remain')
-    assert.ok(!html.includes('replaceWith'), 'No replacement script for failed deferred')
+    assert.ok(!html.includes(CHUNK_SCRIPT), 'No chunk script for failed deferred')
   })
 
   it('timed-out deferred leaves fallback in place', async () => {
@@ -173,7 +178,7 @@ describe('stream timeout and per-deferred streaming', () => {
     const html = await readStream(stream)
 
     assert.ok(html.includes('Loading 1...'), 'Fallback HTML should remain after timeout')
-    assert.ok(!html.includes('replaceWith'), 'No replacement script for timed-out deferred')
+    assert.ok(!html.includes(CHUNK_SCRIPT), 'No chunk script for timed-out deferred')
   })
 
   it('clears timeout timer when deferred resolves before timeout', async () => {
@@ -232,5 +237,28 @@ describe('stream timeout and per-deferred streaming', () => {
     )
     const html2 = await readStream(stream2)
     assert.ok(html2.includes('fast result'), 'Should resolve with 500ms limit')
+  })
+
+  it('handleRequest passes its streamTimeout to the stream', async () => {
+    class Page extends Component {
+      [GEA_CREATE_TEMPLATE](): Node {
+        const slot = document.createElement('div')
+        slot.id = 'slot'
+        slot.textContent = 'Loading'
+        return slot
+      }
+    }
+    const handler = handleRequest(Page, {
+      indexHtml: '<!DOCTYPE html><html><head></head><body><div id="app"></div></body></html>',
+      streamTimeout: 30,
+      onBeforeRender(context) {
+        context.deferreds = [{ id: 'slot', promise: new Promise<string>(() => {}) }]
+      },
+    })
+    const start = Date.now()
+    const html = await (await handler(new Request('http://localhost/'))).text()
+    assert.ok(Date.now() - start < 2000, 'the response must end at the configured timeout, not the 10 s default')
+    assert.ok(html.includes('<div id="slot">Loading</div>'), 'the fallback stays')
+    assert.ok(!html.includes(CHUNK_SCRIPT))
   })
 })

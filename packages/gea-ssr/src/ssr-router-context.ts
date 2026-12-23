@@ -2,13 +2,13 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import type { GeaComponentConstructor } from './types'
 import type { ServerRouteResult, ServerRouteQueryMode } from './server-router'
 
-interface RouteHostItem {
+export interface RouteHostItem {
   component: GeaComponentConstructor
   props: Record<string, unknown>
   cacheKey: string | null
 }
 
-interface SSRRouterState {
+export interface SSRRouterState {
   path: string
   route: string
   params: Record<string, string>
