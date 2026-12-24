@@ -127,7 +127,7 @@ Gea is built on the philosophy of the beautifully simple [erste.js](https://gith
 
 ## How It Compares
 
-Gea is the fastest compiled UI framework — closer to hand-written vanilla JavaScript than any other framework in the js-framework-benchmark (weighted geometric mean: **1.02**). It gives you reactive state management, a component model, routing, and JSX without making the runtime the center of the story. Simple components can compile down to almost nothing; apps pay for the pieces they actually import.
+Gea is the fastest compiled UI framework — closer to hand-written vanilla JavaScript than Solid, Svelte, Vue and React in the js-framework-benchmark (weighted geometric mean: **1.02**). It gives you reactive state management, a component model, routing, and JSX without making the runtime the center of the story. Simple components can compile down to almost nothing; apps pay for the pieces they actually import.
 
 | | Gea | React | Vue |
 | --- | --- | --- | --- |

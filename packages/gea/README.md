@@ -54,11 +54,13 @@ Gea is the fastest compiled UI framework — benchmarked with the [js-framework-
 | Framework | Weighted geometric mean |
 | --- | --- |
 | vanillajs | 1.00 |
-| **Gea 1.3** | **1.02** |
-| Solid 1.9 | 1.10 |
-| Svelte 5 | 1.10 |
-| Vue 3.6 | 1.22 |
-| React 19.2 | 1.43 |
+| **Gea 1.5** | **1.02** |
+| Solid 2.0 | 1.08 |
+| Svelte 5 | 1.13 |
+| Vue 3.5 | 1.21 |
+| React 19.3 | 1.40 |
+
+Measured in December 2026 with Chrome 159 and the official benchmark driver: three runs of 15 samples.
 
 Lower is better (1.00 = fastest). Gea outperforms every compiled framework while requiring zero framework-specific concepts — no signals, no hooks, no compiler directives. It's not just the DX — it's the fastest, too. [Full benchmark report](https://geajs.com/benchmark-report.html)
 
