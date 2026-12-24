@@ -171,14 +171,35 @@ export function emitTemplateDecl(html: string, tplName: string, shared = false):
   return [cache, t.functionDeclaration(t.identifier(createName), [], t.blockStatement(statements))]
 }
 
-export function emitTemplateCloneExpression(tplName: string, html?: string, shared = false): Expression {
-  if (html && parseTinyTextElementHtml(html)) return t.callExpression(t.identifier(tplName + '_create'), [])
+export interface CachedTemplate {
+  cache: t.Identifier
+  parse: t.CallExpression
+  target: t.MemberExpression
+}
 
-  const create =
+export function emitTemplateCloneExpression(tplName: string, html?: string, shared = false): Expression {
+  return buildTemplateClone(tplName, html, shared).expression
+}
+
+// Keep the template and its clone target available to keyed rows. This also
+// identifies HTML parsed by the shared web parser without inspecting output AST.
+export function buildTemplateClone(
+  tplName: string,
+  html?: string,
+  shared = false,
+): { expression: Expression; template?: CachedTemplate } {
+  if (html && parseTinyTextElementHtml(html))
+    return { expression: t.callExpression(t.identifier(tplName + '_create'), []) }
+
+  const parse =
     shared && html
       ? t.callExpression(t.identifier('parseTemplateRoot'), [t.stringLiteral(html)])
       : t.callExpression(t.identifier(tplName + '_create'), [])
-  const rootId = t.identifier(tplName + '_root')
-  const lazyRoot = t.logicalExpression('||', rootId, t.assignmentExpression('=', t.cloneNode(rootId), create))
-  return t.callExpression(t.memberExpression(lazyRoot, t.identifier('cloneNode')), [t.booleanLiteral(true)])
+  const cache = t.identifier(tplName + '_root')
+  const lazyRoot = t.logicalExpression('||', cache, t.assignmentExpression('=', t.cloneNode(cache), parse))
+  const target = t.memberExpression(lazyRoot, t.identifier('cloneNode'))
+  return {
+    expression: t.callExpression(target, [t.booleanLiteral(true)]),
+    template: shared && html ? { cache, parse, target } : undefined,
+  }
 }

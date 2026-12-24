@@ -92,6 +92,33 @@ test('ZagComponent: element cache is reused and invalidated by current render/li
   }
 })
 
+test('a machine notification and a queued list reconciliation apply spreads once to the final DOM', async (t) => {
+  t.after(installDom())
+  const instance = new CacheProbe()
+  const root = document.getElementById('root')!
+  const seen: string[] = []
+  instance._applyAllSpreads = () => seen.push(root.textContent!)
+  instance.registerListState('L0', { container: root })
+  root.textContent = 'old'
+
+  // The store flush queues the getter reconciliation behind the machine notification.
+  queueMicrotask(() => {
+    queueMicrotask(() => {
+      root.textContent = 'new'
+      instance.onItemSync('L0', 0)
+    })
+  })
+  instance._scheduleSpreadApplication()
+  await flushMicrotasks()
+  assert.deepEqual(seen, ['new'])
+
+  instance.unregisterListState('L0')
+  instance._scheduleSpreadApplication()
+  await Promise.resolve()
+  assert.equal(seen.length, 2, 'without a list the next microtask still applies the spreads')
+  instance.dispose()
+})
+
 test('ZagComponent: registerListState keeps compiler list containers refreshable', () => {
   const restoreDom = installDom()
   try {

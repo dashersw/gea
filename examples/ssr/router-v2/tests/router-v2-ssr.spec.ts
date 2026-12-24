@@ -1,12 +1,8 @@
-import { test, expect } from '@playwright/test'
+import { test, expect, type Page } from '@playwright/test'
+import { trackHydrationErrors } from '../../../../tests/e2e/ssr-console'
 
 test.describe('Router v2 (SSR)', () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto('/')
-    await page.evaluate(() => localStorage.removeItem('gea-router-user'))
-  })
-
-  async function login(page, name = 'TestUser', email = 'test@example.com') {
+  async function login(page: Page, name = 'TestUser', email = 'test@example.com') {
     await page.goto('/login')
     await page.waitForSelector('.login-card', { timeout: 15000 })
     await page.fill('#login-name', name)
@@ -29,11 +25,15 @@ test.describe('Router v2 (SSR)', () => {
     // Guards are skipped during SSR, so /dashboard should render
     // AppShell → DashboardLayout → Overview in the raw HTML response.
     const response = await page.request.get('/dashboard')
-    const html = await response.text()
-    expect(html).toContain('class="app-shell"')
-    expect(html).toContain('class="dashboard-layout"')
-    expect(html).toContain('class="dashboard-main"')
-    expect(html).toContain('class="overview"')
+    expect(response.status()).toBe(200)
+    const heading = await page.evaluate(
+      (html) => {
+        const doc = new DOMParser().parseFromString(html, 'text/html')
+        return doc.querySelector('#app .app-shell .dashboard-layout .dashboard-main .overview h1')?.textContent
+      },
+      await response.text(),
+    )
+    expect(heading).toBe('Dashboard')
   })
 
   test('server renders query-mode layout with active tab in HTML', async ({ page }) => {
@@ -44,11 +44,8 @@ test.describe('Router v2 (SSR)', () => {
     expect(html).toContain('Billing')
   })
 
-  test('no console errors after hydration', async ({ page }) => {
-    const errors: string[] = []
-    page.on('console', (msg) => {
-      if (msg.type() === 'error' && !msg.text().includes('MIME type')) errors.push(msg.text())
-    })
+  test('hydrates without errors or mismatch warnings', async ({ page }) => {
+    const errors = trackHydrationErrors(page)
     await page.goto('/login')
     await page.waitForSelector('.login-card', { timeout: 15000 })
     await page.waitForTimeout(1000)
@@ -185,11 +182,31 @@ test.describe('Router v2 (SSR)', () => {
     await expect(page.locator('.user-name')).toHaveText('Persistent')
   })
 
-  // --- 404 test ---
-  test('shows 404 for unknown routes', async ({ page }) => {
-    // Navigate to /xyz directly — SSR serves the page with guards skipped
-    await page.goto('/xyz')
-    await page.waitForSelector('.not-found', { timeout: 15000 })
+  test('server returns the 404 view before client guards run', async ({ page }) => {
+    const response = await page.request.get('/xyz')
+    expect(response.status()).toBe(404)
+    const heading = await page.evaluate(
+      (html) => {
+        const doc = new DOMParser().parseFromString(html, 'text/html')
+        return doc.querySelector('#app .not-found h1')?.textContent
+      },
+      await response.text(),
+    )
+    expect(heading).toBe('404')
+  })
+
+  test('client guard redirects signed-out visitors on unknown routes', async ({ page }) => {
+    const response = await page.goto('/xyz')
+    expect(response?.status()).toBe(404)
+    await expect(page).toHaveURL(/\/login$/)
+    await expect(page.locator('.login-card')).toBeVisible()
+  })
+
+  test('signed-in visitors keep the 404 view after hydration', async ({ page }) => {
+    await login(page)
+    const response = await page.goto('/xyz')
+    expect(response?.status()).toBe(404)
+    await expect(page).toHaveURL(/\/xyz$/)
     await expect(page.locator('.not-found h1')).toHaveText('404')
   })
 

@@ -63,6 +63,7 @@ export function geaPlugin(options: GeaPluginOptions = {}): Plugin {
   const irStores = new Map<string, GeaIrStore>()
   const hostCapabilities = new Set<string>()
   const staticModuleShapes = new Map<string, StaticModuleShape>()
+  const classModules = new Map<string, { source: string; ast: ReturnType<typeof parseModule> }>()
   // Maps absolute file path → { className, hasDefaultExport }
   const storeRegistry = new Map<string, { className: string; hasDefaultExport: boolean }>()
 
@@ -332,6 +333,22 @@ export function geaPlugin(options: GeaPluginOptions = {}): Plugin {
         isClassComponentModule,
         isFunctionComponentModule,
         resolveImportPath: (importer, source) => resolveImportPath(importer, source),
+        resolveClassModule: (importer, source) => {
+          const file = resolveImportPath(importer, source)
+          if (!file) return
+          this.addWatchFile?.(file)
+          try {
+            const text = readFileSync(file, 'utf8')
+            const cached = classModules.get(file)
+            if (cached?.source === text) return { file, ast: cached.ast }
+            const ast = parseModule(text)
+            classModules.set(file, { source: text, ast })
+            return { file, ast }
+          } catch {
+            // Virtual or non-JS bases cannot be statically inspected.
+            return
+          }
+        },
         registerStoreModule: (fp) => storeModules.add(fp),
         registerComponentModule: (fp) => componentModules.add(fp),
       })

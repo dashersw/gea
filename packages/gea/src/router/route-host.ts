@@ -163,6 +163,9 @@ function mountRouteChild(
   if (!isClassComponent(item.component)) return
 
   const child = new item.component()
+  // Tracked before it mounts: if `created()` or the template throws, the host
+  // still disposes what the page built.
+  state.currentChild = child
   ;(child as any)[GEA_PARENT_COMPONENT] = host
   installRouteProps(child, item.props)
   child.render(host.el!)
@@ -170,7 +173,6 @@ function mountRouteChild(
   if (markCompiledRoot && childEl) {
     ;(childEl as any)[GEA_DOM_COMPILED_CHILD_ROOT] = true
   }
-  state.currentChild = child
   state.currentComponentClass = item.component
   ;(host as any)[GEA_CHILD_COMPONENTS] = [child]
 }

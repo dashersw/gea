@@ -82,6 +82,13 @@ function emitDirectClassMount(
         t.thisExpression(),
       ),
     ),
+    // Registered before the child mounts: if `created()` or the template
+    // throws, the scope that was mounting it still disposes what it built.
+    t.expressionStatement(
+      t.callExpression(t.memberExpression(t.identifier(ctx.names.disposer), t.identifier('add')), [
+        t.arrowFunctionExpression([], t.callExpression(t.memberExpression(instId, t.identifier('dispose')), [])),
+      ]),
+    ),
     t.variableDeclaration('const', [
       t.variableDeclarator(setPropsId, t.memberExpression(instId, t.identifier('GEA_SET_PROPS'), true)),
     ]),
@@ -110,11 +117,6 @@ function emitDirectClassMount(
             ),
           ),
         ),
-      ]),
-    ),
-    t.expressionStatement(
-      t.callExpression(t.memberExpression(t.identifier(ctx.names.disposer), t.identifier('add')), [
-        t.arrowFunctionExpression([], t.callExpression(t.memberExpression(instId, t.identifier('dispose')), [])),
       ]),
     ),
   )

@@ -19,7 +19,7 @@ import { CompiledReactiveComponent } from '../../../gea/src/runtime/compiled-rea
 import { CompiledStaticElementComponent } from '../../../gea/src/runtime/compiled-static-element-component'
 import { CompiledStaticComponent } from '../../../gea/src/runtime/compiled-static-component'
 import { GEA_STATIC_TEMPLATE } from '../../../gea/src/runtime/compiled-static-symbols'
-import { GEA_OBSERVE_DIRECT, GEA_SET_PROPS } from '../../../gea/src/runtime/internal-symbols'
+import { GEA_GETTER_DEPS, GEA_OBSERVE_DIRECT, GEA_SET_PROPS } from '../../../gea/src/runtime/internal-symbols'
 import { CompiledStore } from '../../../gea/src/runtime/compiled-store'
 import { assignLeanRows, CompiledLeanStore } from '../../../gea/src/runtime/compiled-lean-store'
 import { subscribe, readPath } from '../../../gea/src/runtime/subscribe'
@@ -35,7 +35,12 @@ import { relationalClassProp } from '../../../gea/src/runtime/relational-class-p
 import { reactiveStyle, reactiveStyleProp } from '../../../gea/src/runtime/reactive-style'
 import { reactiveValue, reactiveValueRead } from '../../../gea/src/runtime/reactive-value'
 import { reactiveSpread, spreadAttrs } from '../../../gea/src/runtime/reactive-spread'
-import { eventRow, ensureDelegate, scheduleEventFlush } from '../../../gea/src/runtime/delegate-dispatch'
+import {
+  eventRow,
+  rowClickHandler,
+  ensureDelegate,
+  scheduleEventFlush,
+} from '../../../gea/src/runtime/delegate-dispatch'
 import { delegateEvent } from '../../../gea/src/runtime/delegate-event'
 import { delegateEventFast } from '../../../gea/src/runtime/delegate-event-fast'
 import { delegateClick, ensureClickDelegate } from '../../../gea/src/runtime/delegate-click'
@@ -45,6 +50,7 @@ import { conditional } from '../../../gea/src/runtime/conditional'
 import { conditionalTruthy } from '../../../gea/src/runtime/conditional-truthy'
 import { keyedList, GEA_DOM_ITEM, GEA_DOM_KEY } from '../../../gea/src/runtime/keyed-list'
 import { keyedListSimple } from '../../../gea/src/runtime/keyed-list-simple'
+import { withListSync } from '../../../gea/src/runtime/keyed-list/with-list-sync'
 import { keyedListProp } from '../../../gea/src/runtime/keyed-list-prop'
 import { _rescue } from '../../../gea/src/runtime/keyed-list/rescue'
 import { createItemObservable, createItemProxy, readItem } from '../../../gea/src/runtime/keyed-list/item-obs'
@@ -73,6 +79,7 @@ export const geaRuntimeForEval: Record<string, unknown> = {
   CompiledStaticElementComponent,
   CompiledStaticComponent,
   GEA_STATIC_TEMPLATE,
+  GEA_GETTER_DEPS,
   GEA_OBSERVE_DIRECT,
   GEA_SET_PROPS,
   CompiledStore,
@@ -104,6 +111,7 @@ export const geaRuntimeForEval: Record<string, unknown> = {
   findStoreRow,
   parseTemplateRoot,
   eventRow,
+  rowClickHandler,
   ensureDelegate,
   scheduleEventFlush,
   delegateEvent,
@@ -115,6 +123,7 @@ export const geaRuntimeForEval: Record<string, unknown> = {
   conditionalTruthy,
   keyedList,
   keyedListSimple,
+  withListSync,
   keyedListProp,
   GEA_DOM_ITEM,
   GEA_DOM_KEY,

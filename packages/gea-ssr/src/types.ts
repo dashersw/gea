@@ -1,11 +1,4 @@
-import {
-  GEA_ATTACH_BINDINGS,
-  GEA_ELEMENT,
-  GEA_INSTANTIATE_CHILD_COMPONENTS,
-  GEA_MOUNT_COMPILED_CHILD_COMPONENTS,
-  GEA_RENDERED,
-  GEA_SETUP_EVENT_DIRECTIVES,
-} from '@geajs/core'
+import type { Store } from '@geajs/core'
 
 // ---------------------------------------------------------------------------
 // GEA SSR – Shared type definitions
@@ -31,8 +24,8 @@ export interface GeaStore {
   [key: string]: unknown
 }
 
-/** A named map of store instances, keyed by their registry name. */
-export type StoreRegistry = Record<string, GeaStore>
+/** Both Gea Store subclasses and plain data objects can be registered. */
+export type StoreRegistry = Record<string, Store | GeaStore>
 
 /** A snapshot entry: the store instance paired with a deep copy of its data. */
 export type StoreSnapshotEntry = [store: GeaStore, data: Record<string, unknown>]
@@ -65,24 +58,9 @@ export const STORE_IMPL_OWN_KEYS = new Set([
  */
 export interface GeaComponentInstance<P extends Record<string, unknown> = Record<string, unknown>> {
   props: P
-  [GEA_ELEMENT]?: Element | null
-  [GEA_RENDERED]?: boolean
-
-  /** Must return an HTML string (or something coercible to string). */
-  template(props?: P): string
-
-  /** Full client-side render into a DOM element. */
-  render?(element: Element): void
-
-  // Hydration lifecycle hooks (all optional; engine uses well-known symbols)
-  [GEA_ATTACH_BINDINGS]?: () => void
-  [GEA_MOUNT_COMPILED_CHILD_COMPONENTS]?: () => void
-  [GEA_INSTANTIATE_CHILD_COMPONENTS]?: () => void
-  [GEA_SETUP_EVENT_DIRECTIVES]?: () => void
-  onAfterRender?(): void
-  onAfterRenderAsync?(): void
-  onAfterRenderHooks?(): void
-  __geaRequestRender?(): void
+  /** Both the server and client mount the compiled component into a DOM container. */
+  render(element: Element): void
+  dispose?(): void
 }
 
 /**
@@ -139,6 +117,8 @@ export interface SSRContext {
   route: string
   head?: HeadConfig
   deferreds?: import('./stream').DeferredChunk[]
+  /** CSP nonce for this response. Set it in `onBeforeRender`; every inline script carries it. */
+  nonce?: string
 }
 
 // ── Type guards ─────────────────────────────────────────────────────────────

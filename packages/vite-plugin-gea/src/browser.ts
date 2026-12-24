@@ -1,6 +1,6 @@
 import babelGenerator from '@babel/generator'
 import babelTraverse from '@babel/traverse'
-import { parseSource } from './parse/parser.ts'
+import { parseModule, parseSource } from './parse/parser.ts'
 import { transformFile } from './closure-codegen/transform.ts'
 import { convertFunctionalToClass } from './preprocess/functional-to-class.ts'
 import { normalizeArrowComponents } from './preprocess/arrow-components.ts'
@@ -164,6 +164,10 @@ export function compileForBrowser(files: Record<string, string>): CompileResult 
       const emitted = transformFile(source, virtualSourceFile, {
         directClassComponents: knownClassComponentImports,
         directFactoryComponents: knownFactoryComponentImports,
+        resolveClassModule: (_importer, source) => {
+          const file = resolveVirtualFile(source, files)
+          if (file) return { file: `/virtual/${file}`, ast: parseModule(files[file]) }
+        },
       })
       if (emitted.changed) {
         const reparsed = parseSource(emitted.code)

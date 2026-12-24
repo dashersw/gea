@@ -98,10 +98,13 @@ export default class ZagComponent<P = Record<string, unknown>> extends Component
   _scheduleSpreadApplication() {
     if (this._spreadScheduled) return
     this._spreadScheduled = true
-    queueMicrotask(() => {
+    const apply = () => {
       this._spreadScheduled = false
       this._applyAllSpreads()
-    })
+    }
+    // Getter lists reconcile in a microtask queued by the store flush. Keep
+    // this pass pending so onItemSync can invalidate the cache before it runs.
+    queueMicrotask(this._listStates?.size ? () => queueMicrotask(apply) : apply)
   }
 
   _resolveProps(getter: PropsGetter, el: Element): Record<string, any> | null {
@@ -189,7 +192,7 @@ export default class ZagComponent<P = Record<string, unknown>> extends Component
     this._scheduleSpreadApplication()
   }
 
-  /** Compiled keyedList calls this once per list at construction. */
+  /** Track deferred lists until their disposer runs. */
   registerListState(listId: string, state: ListStateRecord) {
     if (!this._listStates) this._listStates = new Map()
     this._listStates.set(listId, state)

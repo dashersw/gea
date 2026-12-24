@@ -3,21 +3,10 @@ import { GEA_OBSERVE_DIRECT } from './internal-symbols'
 import { GEA_DIRTY } from './dirty-symbols'
 import { trackRead } from './with-tracking'
 import { isClassConstructorValue } from './class-constructor'
-import type { Change } from '../store'
-import { fireBucket, rawValue, type Handler } from './store-helpers'
+import { hidden, rawValue, type Handler } from './store-helpers'
+import { OBSERVERS, queueStoreChange, observeStore, observeDirect, type StoreObservers } from './store-observers'
 
-interface LeanState<S> {
-  observers?: Map<string, Set<Handler<S>>>
-  rootObservers?: Set<Handler<S>>
-  derived?: Map<string, Set<Handler<S>>>
-  direct?: Map<string, Set<(value: S[keyof S]) => void>>
-  /** Queued change records, keyed by the prop they were recorded against —
-   * each entry is `Change`-shaped (built by `_queue` below), not a raw
-   * store value, so `Change[]` is exact rather than `any[]`. */
-  pending?: Map<string, Change[]>
-  /** The store's own proxy — literally an `S`, not `any`. */
-  proxy?: S
-}
+type LeanState<S> = StoreObservers<S>
 
 // Private state and the nested-proxy cache hang off the object itself under a
 // non-enumerable symbol, rather than living in a `WeakMap` keyed by it. geatsc
@@ -29,18 +18,7 @@ interface LeanState<S> {
 // the WeakMap entry (it dies with the object), is invisible to `Object.keys`,
 // `for...in` and `JSON.stringify`, and reaches the raw target through the proxy's
 // existing symbol pass-through in both traps.
-const _PRIV = Symbol('gea.lean.priv')
-const _NESTED = Symbol('gea.lean.nested')
-
-/**
- * `O`/`V` are generic (not `object`/`any`) — this helper hides a value under
- * a symbol key on WHATEVER object it's called with (the raw store, its
- * proxy, a Map cache, ...), so its own declaration can't pin a single
- * concrete shape; each call site supplies its own concrete `O`/`V`.
- */
-function _hidden<O extends object, V>(target: O, key: symbol, value: V): void {
-  Object.defineProperty(target, key, { value, writable: true, configurable: true, enumerable: false })
-}
+const _NESTED = Symbol()
 
 /**
  * Browser fallback for the tracked-proxy plain-value v1 contract. The embedded
@@ -53,75 +31,6 @@ export function _plain<V>(v: V): boolean {
   if (!v || typeof v !== 'object') return false
   const p = Object.getPrototypeOf(v)
   return p === Object.prototype || p === null || Array.isArray(v)
-}
-
-function _flush<S>(state: LeanState<S>): void {
-  const pending = state.pending!
-  state.pending = undefined
-  let all: Change[] | null = null
-  for (const entry of pending) {
-    const prop = entry[0]
-    const changes = entry[1]
-    if (state.rootObservers || state.derived) {
-      all ??= []
-      for (let i = 0; i < changes.length; i++) all.push(changes[i])
-    }
-    const bucket = state.observers?.get(prop)
-    if (bucket) fireBucket(bucket, (state.proxy as S)[prop as keyof S], changes)
-  }
-  if (all && state.rootObservers) {
-    fireBucket(state.rootObservers, state.proxy as S[keyof S], all)
-  }
-  if (all && state.derived) {
-    for (const entry of state.derived) {
-      const prop = entry[0]
-      const bucket = entry[1]
-      if (bucket.size === 0) continue
-      let value: S[keyof S]
-      try {
-        value = (state.proxy as S)[prop as keyof S]
-      } catch {
-        continue
-      }
-      fireBucket(bucket, value, all)
-    }
-  }
-}
-
-function _hasQueuedConsumers<S>(state: LeanState<S>, prop: string): boolean {
-  return !!(state.observers?.get(prop)?.size || state.rootObservers?.size || state.derived?.size)
-}
-
-function _queue<S>(
-  state: LeanState<S>,
-  prop: string,
-  change?: Partial<Change>,
-  previousValue?: unknown,
-  newValue?: unknown,
-): void {
-  if (!_hasQueuedConsumers(state, prop)) return
-  // Build top-level writes in one allocation. Nested operations already
-  // supply a fresh record with operation-specific fields.
-  let rec: Change
-  if (change) {
-    rec = change as Change
-    rec.prop = prop
-    rec.pathParts = [prop]
-    rec.type ??= 'update'
-    rec.target = state.proxy
-  } else {
-    rec = { previousValue, newValue, prop, pathParts: [prop], type: 'update', target: state.proxy }
-  }
-  // The pending map doubles as the scheduled flag. Flush detaches it before
-  // calling observers so reentrant writes get their own microtask.
-  let pending = state.pending
-  if (!pending) {
-    pending = state.pending = new Map()
-    queueMicrotask(() => _flush(state))
-  }
-  const arr = pending.get(prop)
-  if (arr) arr.push(rec)
-  else pending.set(prop, [rec])
 }
 
 /**
@@ -137,7 +46,7 @@ export function assignLeanRows<S>(
   value: unknown,
   statement?: boolean,
 ): void {
-  const state = (store as Record<symbol, LeanState<S>>)[_PRIV]
+  const state = (store as Record<symbol, LeanState<S>>)[OBSERVERS]
   const rows = rawValue(list)
   const each = list.forEach
   if (!state || rows === list || each !== Array.prototype.forEach) {
@@ -158,7 +67,7 @@ export function assignLeanRows<S>(
     if (previousValue === value) return
     row[field] = value
     row[GEA_DIRTY] = true
-    _queue(state, root, { row, field, previousValue, newValue: value })
+    queueStoreChange(state, root, { row, field, previousValue, newValue: value })
   })
 }
 
@@ -178,26 +87,22 @@ function _wrap<S, V>(state: LeanState<S>, target: V, rootProp: string): V {
   let perTarget: Map<string, unknown> | undefined = (targetObj as unknown as Record<symbol, Map<string, unknown>>)[
     _NESTED
   ]
-  if (perTarget) {
-    const cached = perTarget.get(rootProp)
-    if (cached) return cached as V
-  }
+  const cached = perTarget?.get(rootProp)
+  if (cached) return cached as V
   const proxy = new Proxy(targetObj, {
     get(obj, prop) {
       if (prop === GEA_PROXY_RAW) return obj
       if (typeof prop === 'symbol') return obj[prop]
-      trackRead(state.proxy as object, rootProp)
+      trackRead(state.target as object, rootProp)
       const value = obj[prop]
-      if (Array.isArray(obj) && typeof value === 'function') {
-        if (prop === 'push') {
-          return (...items: unknown[]) => {
-            const start = (obj as unknown[]).length
-            const result = Array.prototype.push.apply(obj, items.map(rawValue))
-            if ((obj as unknown[]).length > start) {
-              _queue(state, rootProp, { type: 'append', start, count: (obj as unknown[]).length - start })
-            }
-            return result
+      if (prop === 'push' && Array.isArray(obj) && typeof value === 'function') {
+        return (...items: unknown[]) => {
+          const start = (obj as unknown[]).length
+          const result = Array.prototype.push.apply(obj, items.map(rawValue))
+          if ((obj as unknown[]).length > start) {
+            queueStoreChange(state, rootProp, { type: 'append', start, count: (obj as unknown[]).length - start })
           }
+          return result
         }
       }
       return _plain(value) ? _wrap(state, value, rootProp) : value
@@ -216,13 +121,13 @@ function _wrap<S, V>(state: LeanState<S>, target: V, rootProp: string): V {
         if (value && typeof value === 'object') (value as Record<symbol, unknown>)[GEA_DIRTY] = true
         const idx = +prop
         if (Number.isInteger(idx)) {
-          _queue(state, rootProp, { aipu: true, arix: idx, previousValue: old, newValue: value })
+          queueStoreChange(state, rootProp, { aipu: true, arix: idx, previousValue: old, newValue: value })
           return true
         }
       } else {
         ;(obj as Record<symbol, unknown>)[GEA_DIRTY] = true
       }
-      _queue(state, rootProp, {
+      queueStoreChange(state, rootProp, {
         row: array ? undefined : obj,
         field: prop,
         previousValue: old,
@@ -238,13 +143,13 @@ function _wrap<S, V>(state: LeanState<S>, target: V, rootProp: string): V {
       const old = obj[prop]
       delete obj[prop]
       if (!Array.isArray(obj)) (obj as Record<symbol, unknown>)[GEA_DIRTY] = true
-      _queue(state, rootProp, { previousValue: old, type: 'delete' })
+      queueStoreChange(state, rootProp, { previousValue: old, type: 'delete' })
       return true
     },
   })
   if (!perTarget) {
     perTarget = new Map()
-    _hidden(targetObj, _NESTED, perTarget)
+    hidden(targetObj, _NESTED, perTarget)
   }
   perTarget.set(rootProp, proxy)
   return proxy as V
@@ -252,7 +157,7 @@ function _wrap<S, V>(state: LeanState<S>, target: V, rootProp: string): V {
 
 export function createLeanProxy<S extends object>(raw: S): S {
   const state: LeanState<S> = {}
-  _hidden(raw, _PRIV, state)
+  hidden(raw, OBSERVERS, state)
   // The trap parameters are spelled out rather than left to `ProxyHandler<T>`'s
   // contextual typing. geatsc plans a parameter from its OWN declaration, so an
   // unannotated trap formal seals no carrier at all (`representation-plan
@@ -285,93 +190,29 @@ export function createLeanProxy<S extends object>(raw: S): S {
       if (old === value && prop in target) return true
       if (old && typeof old === 'object') delete (old as Record<symbol, unknown>)[_NESTED]
       ;(target as Record<string, unknown>)[prop] = value
-      const direct = state.direct?.get(prop)
+      const direct = state.direct?.[prop]
       if (direct) for (const h of direct) h(value as S[keyof S])
-      _queue(state, prop, undefined, old, value)
+      queueStoreChange(state, prop, undefined, old, value)
       return true
     },
   })
-  state.proxy = proxy
-  _hidden(proxy, _PRIV, state)
+  state.target = proxy
   return proxy
 }
 
-export function leanObserve<S>(
-  self: S | null | undefined,
-  pathOrProp: string | readonly string[],
-  handler: Handler<S>,
-): () => void {
-  const state: LeanState<S> | undefined = self == null ? undefined : (self as Record<symbol, LeanState<S>>)[_PRIV]
-  if (!state) return () => {}
-  const isArr = Array.isArray(pathOrProp)
-  // `path` / `text` carry the two alternatives in their own exact slots so
-  // `.length` / `[0]` / `.slice` have a `readonly string[]` receiver: called on
-  // `pathOrProp` — declared `string | readonly string[]` — the intrinsic has no
-  // single receiver carrier and `pathOrProp.slice(1)` fail-closed with
-  // `representation-plan coverage gap for CallExpression`. Each read is already
-  // guarded by `isArr`, so neither default is ever observed.
-  let path: readonly string[] = []
-  let text = ''
-  if (typeof pathOrProp === 'string') text = pathOrProp
-  else path = pathOrProp
-  if ((isArr && path.length === 0) || (!isArr && text === '')) {
-    const bucket = state.rootObservers ?? (state.rootObservers = new Set())
-    bucket.add(handler)
-    return () => {
-      bucket.delete(handler)
-    }
-  }
-  const prop = isArr ? (path[0] ?? '') : text
-  if (!prop) return () => {}
-  const tail = isArr && path.length > 1 ? path.slice(1) : null
-  const finalHandler: Handler<S> = tail
-    ? (value, changes) => {
-        let next: unknown = value
-        for (let i = 0; i < tail.length; i++) {
-          if (next == null) return
-          next = (next as Record<string, unknown>)[tail[i]]
-        }
-        handler(next as S[keyof S], changes)
-      }
-    : handler
-  const target = Object.prototype.hasOwnProperty.call(rawValue(self), prop)
-    ? (state.observers ?? (state.observers = new Map()))
-    : (state.derived ?? (state.derived = new Map()))
-  let bucket = target.get(prop)
-  if (!bucket) target.set(prop, (bucket = new Set()))
-  bucket.add(finalHandler)
-  return () => {
-    bucket!.delete(finalHandler)
-  }
-}
-
-export function leanObserveDirect<S>(
-  self: S | null | undefined,
-  prop: string,
-  handler: (value: S[keyof S]) => void,
-): () => void {
-  const state: LeanState<S> | undefined = self == null ? undefined : (self as Record<symbol, LeanState<S>>)[_PRIV]
-  if (!state) return () => {}
-  const direct = state.direct ?? (state.direct = new Map())
-  let bucket = direct.get(prop)
-  if (!bucket) direct.set(prop, (bucket = new Set()))
-  bucket.add(handler)
-  return () => {
-    bucket!.delete(handler)
-  }
-}
+export { observeStore as leanObserve, observeDirect as leanObserveDirect }
 
 export class CompiledLeanStore<S extends Record<string, any> = Record<string, any>> {
   constructor() {
     return createLeanProxy(this as unknown as S) as unknown as this
   }
 
-  observe(pathOrProp: string | readonly string[], handler: Handler<S>): () => void {
-    return leanObserve(this as unknown as S, pathOrProp, handler)
+  observe(pathOrProp: string | readonly string[], handler: Handler<S>, internal?: symbol): () => void {
+    return observeStore(this as unknown as S, pathOrProp, handler, internal)
   }
 
   [GEA_OBSERVE_DIRECT](prop: string, handler: (value: S[keyof S]) => void): () => void {
-    return leanObserveDirect(this as unknown as S, prop, handler)
+    return observeDirect(this as unknown as S, prop, handler)
   }
 }
 

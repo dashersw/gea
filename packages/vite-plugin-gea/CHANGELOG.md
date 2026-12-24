@@ -5,6 +5,9 @@
 ### Patch Changes
 
 - Compile eligible list actions into direct row edits. Patch affected keyed elements and keep full change records available to observers. Track displayed positions after reordering, refresh same-key replacements, and keep row references reactive in handlers. Optimize scalar searches, counts and simple writes in class stores. Share HTML template parsing across modules. Upgrade `@geajs/core` and `@geajs/vite-plugin` together to 1.5.4.
+- Record which store fields each getter reads, so a binding to the getter updates only when one of them changes. Getters with dynamic reads, calls into other code or global inputs keep updating on every write.
+- Route the click handlers inside a list row through one handler on the row when each sits on its own element below the row and none contains another. Handlers on ancestors keep native bubbling and `stopPropagation`.
+- Register a directly mounted `<Child />` with its parent before rendering it, so a child that throws while mounting is still disposed.
 
 ## 1.5.3
 

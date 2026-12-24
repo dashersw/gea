@@ -65,12 +65,9 @@ jobs:
           # If examples changed, extract unique example directory names
           example_projects="[]"
           if [ "${{ steps.filter.outputs.examples }}" == "true" ]; then
-            example_projects=$(echo "$EXAMPLES_FILES" \
-              | jq -r '.[]' \
-              | sed -n 's|^examples/\([^/]*\)/.*|\1|p' \
-              | grep -v '^shared$' \
-              | sort -u \
-              | jq -R -s -c 'split("\n") | map(select(. != ""))')
+            example_projects=$(jq -c '
+              map(split("/") | if .[1] == "ssr" then "ssr-" + .[2] else .[1] end) | unique
+            ' <<< "$EXAMPLES_FILES")
           fi
 
           # Merge website + example projects
@@ -99,19 +96,13 @@ jobs:
           sparse-checkout-cone-mode: false
       - name: Find e2e test projects
         id: find
+        env:
+          REQUESTED: ${{ needs.changes.outputs.projects }}
         run: |
-          # Get project names from the shared example list the Playwright config
-          # builds its projects from (source of truth)
-          config_projects=$(node --input-type=module -e \
+          # Playwright also runs specs under examples/ssr/*/tests. Use the same
+          # project list as the local runner so a missing spec fails its job.
+          all_projects=$(node --input-type=module -e \
             "import { exampleNames } from './tests/e2e/examples.mjs'; console.log(JSON.stringify(exampleNames))")
-
-          # Get all available spec files, then intersect with config projects
-          # This prevents orphan spec files from creating impossible matrix jobs
-          all_projects=$(find tests/e2e -maxdepth 1 -name '*.spec.ts' -printf '%f\n' \
-            | sed 's/\.spec\.ts$//' \
-            | jq -R -s -c 'split("\n") | map(select(. != ""))' \
-            | jq -c --argjson cfg "$config_projects" \
-              '[.[] | select(. as $s | $cfg | index($s))]')
 
           # An empty list here means discovery is broken, not that there is
           # nothing to test. Fail instead of silently skipping every E2E job.
@@ -120,17 +111,15 @@ jobs:
             exit 1
           fi
 
-          requested='${{ needs.changes.outputs.projects }}'
-
           # Push/dispatch (changes job skipped) or framework change → run all
-          if [ -z "$requested" ] || [ "$requested" == "all" ]; then
+          if [ -z "$REQUESTED" ] || [ "$REQUESTED" == "all" ]; then
             echo "projects=$all_projects" >> "$GITHUB_OUTPUT"
           else
-            # Normalize underscores to hyphens, then intersect with available specs
+            # SSR projects also import code from the corresponding client examples.
             projects=$(jq -n -c \
               --argjson all "$all_projects" \
-              --argjson req "$requested" \
-              '$req | map(gsub("_"; "-")) | map(select(. as $r | $all | index($r))) | unique')
+              --argjson req "$REQUESTED" \
+              '$req | map(gsub("_"; "-")) | map(., "ssr-" + .) | map(select(. as $r | $all | index($r))) | unique')
             if [ "$projects" == "[]" ]; then
               echo "projects=[]" >> "$GITHUB_OUTPUT"
             else

@@ -20,15 +20,25 @@ function escapeAttr(value: string): string {
   return value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 }
 
-function buildReplacementScript(id: string, html: string, nonceAttr: string): string {
-  const escapedId = JSON.stringify(id)
-  const escapedHtml = JSON.stringify(html)
+// Keep HTML parser control sequences inside the JS string, even in a nonce-bearing script.
+function inlineString(value: string): string {
+  return JSON.stringify(value).replace(/<(?=\/?script|!--)/gi, '\\u003c')
+}
+
+function buildChunkScript(id: string, html: string, nonceAttr: string): string {
+  // The chunk becomes the placeholder's content. The placeholder itself stays
+  // where the template put it, so whatever owns it (a conditional, a list row,
+  // a component root) still owns what is streamed into it.
+  // Only an unhydrated stream root holds a queue. Retain the actual nodes so
+  // edits made before the client mounts survive, including multi-node chunks.
   return (
     `<script${nonceAttr}>(function(){` +
-    `var e=document.getElementById(${escapedId});` +
-    `if(e){var t=document.createElement("template");` +
-    `t.innerHTML=${escapedHtml};` +
-    `e.replaceWith(t.content)}` +
+    `var e=document.getElementById(${inlineString(id)});` +
+    `if(e){var t=document.createElement("template"),r=e.parentNode;` +
+    `t.innerHTML=${inlineString(html)};` +
+    `while(r&&!r.__geaDeferred)r=r.parentNode;` +
+    `if(r)r.__geaDeferred.push([e.id,Array.from(t.content.childNodes)]);` +
+    `e.textContent="";e.appendChild(t.content)}` +
     `})()</script>`
   )
 }
@@ -37,8 +47,6 @@ export function createSSRStream(options: SSRStreamOptions): ReadableStream<Uint8
   const { shellBefore, shellAfter, headHtml, headEnd, render, deferreds } = options
   const timeout = options.streamTimeout ?? 10_000
   const nonceAttr = options.nonce ? ` nonce="${escapeAttr(options.nonce)}"` : ''
-
-  const shellAfterBytes = encoder.encode(shellAfter)
 
   return new ReadableStream({
     async start(controller) {
@@ -53,20 +61,18 @@ export function createSSRStream(options: SSRStreamOptions): ReadableStream<Uint8
 
       try {
         const { appHtml, stateJson } = await render()
-
-        // Chunk 2: rendered app HTML
         controller.enqueue(encoder.encode(appHtml))
 
-        // Chunk 3: serialized state + closing tags
-        if (stateJson !== '{}') {
-          const stateBytes = encoder.encode(`<script${nonceAttr}>window.__GEA_STATE__=${stateJson}</script>`)
-          const combined = new Uint8Array(stateBytes.length + shellAfterBytes.length)
-          combined.set(stateBytes, 0)
-          combined.set(shellAfterBytes, stateBytes.length)
-          controller.enqueue(combined)
-        } else {
-          controller.enqueue(shellAfterBytes)
-        }
+        // Chunk 3: serialized state, the queue for deferred chunks, closing tags.
+        // Both scripts still sit inside the mount point here, before shellAfter,
+        // so no root ID assumptions or document-wide registry are needed. The
+        // queue comes last: once it exists, the markup and the state before it
+        // are complete, which is what an early `hydrate()` waits for.
+        const state = stateJson !== '{}' ? `<script${nonceAttr}>window.__GEA_STATE__=${stateJson}</script>` : ''
+        const queue = deferreds?.length
+          ? `<script${nonceAttr}>document.currentScript.parentNode.__geaDeferred=[];document.currentScript.remove()</script>`
+          : ''
+        controller.enqueue(encoder.encode(state + queue + shellAfter))
 
         // Stream deferred content resolutions individually
         if (deferreds && deferreds.length > 0) {
@@ -81,7 +87,7 @@ export function createSSRStream(options: SSRStreamOptions): ReadableStream<Uint8
                   }),
                 ])
                 clearTimeout(timer)
-                controller.enqueue(encoder.encode(buildReplacementScript(d.id, html, nonceAttr)))
+                controller.enqueue(encoder.encode(buildChunkScript(d.id, html, nonceAttr)))
               } catch {
                 clearTimeout(timer)
                 // Timeout or error: fallback HTML remains in place

@@ -14,6 +14,7 @@ import {
   type GeaIrConstant,
   type GeaIrStore,
 } from '../ir.ts'
+import { addGetterDependencies } from './getter-dependencies.ts'
 import { lowerListSearches, lowerRowAssignments } from './list-search.ts'
 import { isScalarType, lowerListWrites, replaceLeanPlaceholders } from './list-store-codegen.ts'
 import { classHasDecorators } from './transform-components.ts'
@@ -86,6 +87,7 @@ export function transformCompiledStoreModule(
   // Keep the original application methods in the IR. Only the executable
   // web module uses direct lookups, regardless of the selected store base.
   const storeBases = classDecls.map((classDecl) => (canUseLeanStore(classDecl) ? 'CompiledLeanStore' : 'CompiledStore'))
+  const filtered = !embedded && addGetterDependencies(ast, classDecls)
   const searches = embedded ? [] : lowerListSearches(ast, new Map(classDecls.map((decl, i) => [decl, storeBases[i]])))
   if (classDecls.length === 1) {
     const leanResult = transformLeanListStore(ast, classDecls[0], imported, fallbackIrs[0], searches)
@@ -110,6 +112,7 @@ export function transformCompiledStoreModule(
     return imported.importDecl.specifiers.length > 0
   })
   const helpers = new Set<string>([...storeBases, ...searches])
+  if (filtered) helpers.add('GEA_GETTER_DEPS')
   for (const helper of helpers) {
     ast.program.body.unshift(
       t.importDeclaration(
@@ -139,14 +142,24 @@ let __rowProxy;
 let __data = __DATA_INIT__;
 let __dataProxy = null;
 let __scalar = __VALUE_INIT__;
-const __obs = new Map();
+const __obs = Object.create(null);
 const __direct = new Set();
 let __pending, __view;
 // A single compiled view accepts a deletion [index, row], or edits of one
 // field [field, row, old, next, ...]. Retain both values until
 // delivery so mixed actions and late observers see normal records.
-const __expand = (batch) => {
+const __expand = batch => {
+  if (!__obs[__LIST_PROP__] && !__obs[""]) return;
   if (batch.length === 2) return __queue(__LIST_PROP__, { type: "remove", start: batch[0], count: 1 });
+  // The patch reads the current field from each row. When every identity
+  // matches, one pass paints the final values. Keep later batches intact
+  // in case a public observer subscribes before the scheduled delivery.
+  const first = __pending;
+  if (first?.length === batch.length && first[0] === batch[0]) {
+    let i = 1;
+    while (i < batch.length && first[i] === batch[i]) i += 3;
+    if (i === batch.length) return (first.more ??= []).push(batch);
+  }
   for (let i = 1; i < batch.length; i += 3) {
     const row = batch[i];
     row[GEA_DIRTY] = true;
@@ -158,45 +171,32 @@ const __promote = () => {
   if (!Array.isArray(batch)) return;
   __pending = Object.create(null);
   __expand(batch);
+  batch.more?.forEach(__expand);
 };
 const __raw = (v) => v && v[GEA_PROXY_RAW] || v;
-// Enrich a batch only when it crosses the public observer boundary.
-// A subscriber may be added after a write or during another callback.
-const __describe = (prop, changes) => {
-  if (!changes.length || changes[0].target) return;
-  for (const rec of changes) {
-    rec.prop = prop;
-    rec.pathParts = [prop];
-    rec.target = __store;
-  }
-};
 // Keep public observers asynchronous, even if subscribed during dispatch.
-let __public = false;
-const __flush = (atEventEnd = false) => {
+let __public = 0;
+const __flush = (atEventEnd) => {
   if (atEventEnd && __public) return queueMicrotask(__flush);
   const pending = __pending;
   __pending = null;
   for (const prop in pending) {
-    const changes = pending[prop];
-    const bucket = __obs.get(prop);
-    if (bucket) for (const h of bucket) {
-      if (bucket.public) __describe(prop, changes);
-      h(!bucket.public && prop === __LIST_PROP__ ? __data : __store[prop], changes);
-    }
+    __obs[prop]?.forEach((view, h) => h(view ? __data : __store[prop], pending[prop]));
   }
-  if (__obs.has("")) __notifyRoot(pending);
-};
-const __notifyRoot = (pending) => {
-  for (const prop in pending) __describe(prop, pending[prop]);
-  for (const h of __obs.get("")) h(__store, Object.values(pending).flat());
+  __obs[""]?.forEach((_, h) => h(__store, Object.values(pending).flat()));
 };
 const __queue = (prop, rec) => {
-  if (!__obs.has(prop) && !__obs.has("")) return;
+  if (!__obs[prop] && !__obs[""]) return;
   __promote();
   if (!__pending) {
     __pending = Object.create(null);
     (__public ? queueMicrotask : scheduleEventFlush)(__flush);
   }
+  // Non-compact records can reach a public listener attached during
+  // dispatch. Give them their final shape at the point of creation.
+  rec.prop = prop;
+  rec.pathParts = [prop];
+  rec.target = __store;
   rec.type ??= "update";
   (__pending[prop] ??= []).push(rec);
 };
@@ -229,20 +229,13 @@ const __commitRows = (list, batch) => {
     scheduleEventFlush(__flushRows);
   } else __expand(batch);
 };
+const __update = (previousValue, newValue) => ({ previousValue, newValue });
 const __rowHandler = {
   get(obj, prop) {
     if (prop === GEA_PROXY_RAW) return obj;
     return obj[prop];
   },
-  set(obj, prop, value) {
-    value = __raw(value);
-    const old = obj[prop];
-    if (old === value) return true;
-    obj[prop] = value;
-    obj[GEA_DIRTY] = true;
-    __queue(__LIST_PROP__, { row: obj, field: prop, previousValue: old, newValue: value });
-    return true;
-  }
+  set: __setItem
 };
 const __wrapRow = (row) => {
   let proxy = (__rowProxy ||= new WeakMap()).get(row);
@@ -251,19 +244,28 @@ const __wrapRow = (row) => {
   __rowProxy.set(row, proxy);
   return proxy;
 };
-const __setItem = (obj, prop, value) => {
+// A proxy trap receives its handler as the receiver. Keep row edits
+// distinct from array writes even if the array has since been replaced.
+function __setItem(obj, prop, value) {
   value = __raw(value);
   const old = obj[prop];
   if (old === value) return true;
   obj[prop] = value;
-  const idx = typeof prop === "symbol" ? NaN : +prop;
-  if (idx === (idx | 0)) {
-    __queue(__LIST_PROP__, { aipu: true, arix: idx, previousValue: old, newValue: value });
-    return true;
+  const rec = __update(old, value);
+  if (this === __rowHandler) {
+    obj[GEA_DIRTY] = true;
+    rec.row = obj;
+    rec.field = prop;
+  } else {
+    const idx = typeof prop === "symbol" ? NaN : +prop;
+    if (idx === (idx | 0)) {
+      rec.aipu = true;
+      rec.arix = idx;
+    }
   }
-  __queue(__LIST_PROP__, { previousValue: old, newValue: value });
+  __queue(__LIST_PROP__, rec);
   return true;
-};
+}
 const __store = {
   get __LIST_KEY__() {
     return __dataProxy ||= new Proxy(__data, {
@@ -287,7 +289,7 @@ const __store = {
     if (value.some(row => row?.[GEA_PROXY_RAW])) value = value.map(__raw);
     __data = value;
     __dataProxy = null;
-    __queue(__LIST_PROP__, { previousValue: old, newValue: value });
+    __queue(__LIST_PROP__, __update(old, value));
   },
   get __VALUE_KEY__() {
     return __scalar;
@@ -297,7 +299,7 @@ const __store = {
     if (old === value) return;
     __scalar = value;
     for (const h of __direct) h(value);
-    __queue(__VALUE_PROP__, { previousValue: old, newValue: value });
+    __queue(__VALUE_PROP__, __update(old, value));
   },
   observe(prop, handler, internal, view) {
     if (Array.isArray(prop)) {
@@ -305,23 +307,29 @@ const __store = {
       return __store.observe(key, path.length ? (v, changes) => handler(path.reduce((x,k) => x?.[k],v), changes) : handler);
     }
     prop ||= "";
-    let bucket = __obs.get(prop);
-    if (!bucket) __obs.set(prop, bucket = new Set());
-    if (internal !== GEA_PROXY_RAW) bucket.public = __public = true;
-    if (view && internal === GEA_PROXY_RAW && prop === __LIST_PROP__) {
+    let bucket = __obs[prop] ??= new Map();
+    if (internal !== GEA_PROXY_RAW || prop !== __LIST_PROP__) view = null;
+    if (view) {
       view.read = () => __data;
       view.index = row => __data.indexOf(row);
     }
-    __promote();
-    // A public subscriber or a second consumer needs normal records.
-    __view = !__public && prop === __LIST_PROP__ && !bucket.size ? view : null;
-    bucket.add(handler);
+    if (!bucket.has(handler)) {
+      __promote();
+      bucket.set(handler, view);
+      if (!view) __public++;
+      __view = !__public && bucket.size === 1 && view;
+    }
     return () => {
-      if (view && __view === view) {
-        __promote();
-        __view = null;
-      }
-      return bucket.delete(handler);
+      if (!bucket?.delete(handler)) return;
+      // A compact batch can exist only with this one view.
+      __promote();
+      if (!bucket.size) delete __obs[prop];
+      if (!view) __public--;
+      // A remaining list can be the only consumer after a scalar listener,
+      // root observer, or second view detaches.
+      const list = __obs[__LIST_PROP__];
+      __view = !__public && list?.size === 1 && list.values().next().value;
+      bucket = null;
     };
   },
   [GEA_OBSERVE_DIRECT](prop, handler) {

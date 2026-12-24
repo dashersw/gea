@@ -96,6 +96,22 @@ test.describe('forms settings page', () => {
     await expect(page.getByText('10.0.0.1')).toBeVisible()
   })
 
+  test('tags input rebinds delete buttons after reindexing and inserting tags', async ({ page }) => {
+    const remove = (ip: string) => page.getByRole('button', { name: `Delete tag ${ip}`, exact: true })
+    await remove('192.168.1.1').click()
+    await expect(page.getByText('192.168.1.1', { exact: true })).toHaveCount(0)
+    await expect(page.getByText('10.0.0.1', { exact: true })).toBeVisible()
+
+    await remove('10.0.0.1').click()
+    await expect(page.getByText('10.0.0.1', { exact: true })).toHaveCount(0)
+
+    const input = page.getByPlaceholder('Add IP...')
+    await input.fill('192.0.2.1')
+    await input.press('Enter')
+    await remove('192.0.2.1').click()
+    await expect(page.getByText('192.0.2.1', { exact: true })).toHaveCount(0)
+  })
+
   test('documents section has file upload', async ({ page }) => {
     await expect(page.getByRole('heading', { name: 'Documents' })).toBeVisible()
     // FileUpload component should exist

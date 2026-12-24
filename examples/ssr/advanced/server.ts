@@ -1,26 +1,21 @@
 import { handleRequest } from '../../../packages/gea-ssr/src/handle-request'
-import { createSSRStream } from '../../../packages/gea-ssr/src/stream'
 import { renderToString } from '../../../packages/gea-ssr/src/render'
-import { parseShell } from '../../../packages/gea-ssr/src/shell'
 import { escapeHtml } from '../../../packages/gea-ssr/src/head'
-import App from './src/App'
+import App, { routes } from './src/App'
 import store from './src/store'
-import HomePage from './src/pages/HomePage'
-import HeadPage from './src/pages/HeadPage'
-import DeferredPage from './src/pages/DeferredPage'
-import ErrorRenderPage from './src/pages/ErrorRenderPage'
-import MismatchPage from './src/pages/MismatchPage'
 
 // Server-side side-channel for afterResponse hook verification
 let lastAfterResponseRoute: string | null = null
 
-const routes = {
-  '/': HomePage,
-  '/head': HeadPage,
-  '/deferred': DeferredPage,
-  '/error-render': ErrorRenderPage,
-  '/error-data': HomePage, // Component doesn't matter — onBeforeRender throws before render
-  '/mismatch': MismatchPage,
+// `/toggle?hold=1` keeps its deferred data back until the browser tests ask
+// for it, so a chunk can be made to arrive after the page has hydrated.
+let releaseHeld: (() => void) | null = null
+
+export function releaseHeldDeferred(): boolean {
+  if (!releaseHeld) return false
+  releaseHeld()
+  releaseHeld = null
+  return true
 }
 
 export default handleRequest(App, {
@@ -28,7 +23,8 @@ export default handleRequest(App, {
   storeRegistry: { AdvancedStore: store },
 
   async onBeforeRender(context) {
-    const pathname = new URL(context.request.url).pathname
+    const pathname = context.route
+    if (pathname === '/') store.greeting = 'Hello from SSR'
 
     // Head management: set dynamic head tags for /head route
     if (pathname === '/head') {
@@ -42,20 +38,62 @@ export default handleRequest(App, {
       }
     }
 
+    if (pathname === '/deferred') {
+      context.deferreds = [
+        {
+          id: 'deferred-fast',
+          promise: new Promise<string>((resolve) =>
+            setTimeout(() => resolve('<p class="resolved-fast">Fast data loaded!</p>'), 50),
+          ),
+        },
+        {
+          id: 'deferred-slow',
+          promise: new Promise<string>((resolve) =>
+            setTimeout(() => resolve('<p class="resolved-slow">Slow data loaded!</p>'), 200),
+          ),
+        },
+        {
+          id: 'deferred-fail',
+          promise: new Promise<string>((_resolve, reject) =>
+            setTimeout(() => reject(new Error('Deferred failed')), 100),
+          ),
+        },
+      ]
+    }
+
+    if (pathname === '/toggle') {
+      const ready = context.query.hold
+        ? new Promise<void>((resolve) => (releaseHeld = resolve))
+        : new Promise<void>((resolve) => setTimeout(resolve, 50))
+      context.deferreds = [
+        { id: 'deferred-panel', promise: ready.then(() => '<p class="resolved-panel">Panel data loaded!</p>') },
+        { id: 'deferred-list', promise: ready.then(() => '<li>First</li><li>Second</li>') },
+      ]
+    }
+
+    if (pathname === '/form') {
+      store.name = 'Ada'
+      store.notes = 'Likes streaming'
+      store.plan = 'pro'
+      store.terms = true
+      store.accent = 'rgb(0, 82, 204)'
+    }
+
     // Error data: throw to test onError handler
     if (pathname === '/error-data') {
       throw new Error('Data loading failed')
     }
   },
 
-  // Error boundary for render errors (component throws in template())
+  // Serialize the fallback state so the client never retries the broken route.
   onRenderError(error) {
-    return `<div class="render-error"><h1>Render Error</h1><p class="error-message">${escapeHtml(error.message)}</p></div>`
+    store.renderError = error.message
+    return renderToString(App)
   },
 
   // Error handler for data-loading / routing errors
   onError(error, _request) {
-    const digest = String((error as Record<string, unknown>).digest || 'unknown')
+    const digest = 'digest' in error ? String(error.digest) : 'unknown'
     return new Response(
       `<html><body><div class="data-error"><h1>Data Error</h1><p class="error-message">${escapeHtml(error.message)}</p><p class="error-digest">${escapeHtml(digest)}</p></div></body></html>`,
       { status: 500, headers: { 'Content-Type': 'text/html' } },
@@ -67,44 +105,6 @@ export default handleRequest(App, {
     lastAfterResponseRoute = context.route
   },
 })
-
-// Custom handler for /deferred that uses createSSRStream with deferred chunks
-export async function handleDeferredRequest(indexHtml: string): Promise<Response> {
-  const appHtml = renderToString(DeferredPage)
-  const shell = parseShell(indexHtml, 'app')
-
-  const deferreds = [
-    {
-      id: 'deferred-fast',
-      promise: new Promise<string>((resolve) =>
-        setTimeout(() => resolve('<p class="resolved-fast">Fast data loaded!</p>'), 50),
-      ),
-    },
-    {
-      id: 'deferred-slow',
-      promise: new Promise<string>((resolve) =>
-        setTimeout(() => resolve('<p class="resolved-slow">Slow data loaded!</p>'), 200),
-      ),
-    },
-    {
-      id: 'deferred-fail',
-      promise: new Promise<string>((_resolve, reject) => setTimeout(() => reject(new Error('Deferred failed')), 100)),
-    },
-  ]
-
-  const stream = createSSRStream({
-    shellBefore: shell.before,
-    shellAfter: shell.after,
-    headEnd: shell.headEnd,
-    render: async () => ({ appHtml, stateJson: '{}' }),
-    deferreds,
-  })
-
-  return new Response(stream, {
-    status: 200,
-    headers: { 'Content-Type': 'text/html; charset=utf-8' },
-  })
-}
 
 // Expose side-channel for test verification
 export { lastAfterResponseRoute }

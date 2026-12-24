@@ -1,6 +1,6 @@
 # Hydration
 
-`hydrate` restores server-rendered state and attaches reactivity to existing DOM. No full re-render — it adopts the server HTML and wires up event listeners and reactive bindings.
+`hydrate` restores server state, mounts the compiled client component, and transfers any deferred content that arrived before the mount. The client creates fresh DOM nodes for the rest of the component.
 
 ## Import
 
@@ -23,18 +23,15 @@ Throws if `element` is `null`.
 
 ## Hydration Sequence
 
-1. Restore store state from `window.__GEA_STATE__`
-2. Reset UID counter to `0` to match server-generated component IDs
-3. Adopt existing DOM — set `element_` to the first child element, mark as rendered
-4. Attach reactive bindings (`attachBindings_`)
-5. Mount compiled child components (`mountCompiledChildComponents_`)
-6. Instantiate child components (`instantiateChildComponents_`)
-7. Set up event directives (`setupEventDirectives_`)
-8. Fire `onAfterRender` and `onAfterRenderHooks` lifecycle hooks
+1. Restore the registered stores from `window.__GEA_STATE__` before constructing the app.
+2. Reset the component ID counter to match the server.
+3. In development, save the server markup without the serialized state script.
+4. Clear the container and call `render(element)` once to mount the client bindings and event listeners.
+5. Move resolved deferred nodes into their matching placeholders. Later chunks fill the mounted placeholders as they arrive.
 
-## Fallback to Client Render
+An empty container works too. The client mounts normally and skips the mismatch check.
 
-If the target element has no children (no server HTML), `hydrate` falls back to a full client-side render by calling `app.render(element)`. This means the same client entry works whether the page was server-rendered or not.
+If the entry script is `async` and runs before the app markup and its state have been parsed, `hydrate` returns and performs these steps once they have arrived. See [When Hydration Runs](streaming.md#when-hydration-runs).
 
 ## Store State Restoration
 
@@ -53,7 +50,7 @@ restoreStoreState(storeRegistry, {
 | `preserveNull` | `boolean` | `false` | If `true`, null values from SSR overwrite client-initialized values. By default, client values are preserved over SSR nulls. |
 
 Properties that are skipped:
-- Internal props (prefixed or suffixed with `_`)
+- Known internal store fields
 - `constructor` and `__proto__`
 - Read-only properties (caught silently)
 
@@ -69,7 +66,7 @@ storeRegistry: { TodoStore: todoStore }
 
 ## Dev-Mode Mismatch Detection
 
-In development (`import.meta.env.DEV`), `hydrate` re-renders the component after mounting and compares the output to the server HTML. If they differ, a warning is logged:
+In development, `hydrate` compares the original server markup with the DOM produced by the client mount. When the two differ, the warning shows up to 200 characters from each side.
 
 ```
 [gea-ssr] Hydration mismatch detected.
@@ -77,16 +74,20 @@ Server HTML: <div class="app"><h1>Hello</h1>...
 Client HTML: <div class="app"><h1>World</h1>...
 ```
 
-The check:
-- Runs in a `setTimeout(0)` after all lifecycle hooks complete
-- Uses dynamic `import()` for `renderToString` and `detectHydrationMismatch` — these modules are not included in the production client bundle
-- Compares normalized HTML (whitespace-collapsed)
-- Truncates output to 200 characters per side
+The comparison runs synchronously after deferred content is restored. It uses the mounted DOM, so the browser runs the component only once. Vite excludes this check from production builds.
+
+The check compares what the two sides mean, not how they are spelled:
+
+- Attribute order and whitespace are ignored.
+- Inline styles are compared by their parsed value, so `color:red` and `color: red;` are equal. An empty `class` or `style` attribute counts as absent.
+- Form values are read from the controls. The browser keeps the value of an `<input>`, `<textarea>` or `<select>` in a property, where the server writes it into the markup.
+- Content streamed into a placeholder is left out. Those are the same nodes on both sides.
 
 Common causes of mismatches:
 - Store state differs between server and client initialization
 - Components use `Date.now()`, `Math.random()`, or other non-deterministic values in `template()`
 - Server and client see different environment variables
+- A client guard redirects the page or reads a session from browser storage
 
 ## Options Reference
 
@@ -98,6 +99,6 @@ hydrate(App, element, {
 
 ## Recommendations
 
-- Use `hydrate` instead of `app.render()` for SSR pages. It preserves the server HTML and avoids a flash of empty content.
+- Use `hydrate` on SSR pages to restore state and keep resolved streaming content.
 - Keep store registries identical between server and client. Mismatched keys mean state won't restore.
-- Fix hydration mismatch warnings immediately. They indicate the client will produce different HTML than the server, which causes layout shifts and broken event handlers.
+- In Vite apps, use `import.meta.env.SSR` for server-only logic. The server renderer provides a DOM, so `typeof window` can report a browser on the server.

@@ -5,6 +5,7 @@
 import type { ClassDeclaration, File, Statement, TSTypeLiteral } from '@babel/types'
 
 import { propWrites } from './transform/prop-writes.ts'
+import { itemSyncDetector, type ResolveClassModule } from './transform/item-sync.ts'
 import { parseModule } from '../parse/parser.ts'
 import { generate, t } from '../utils/babel-interop.ts'
 import { compilerError } from '../utils/compile-error.ts'
@@ -71,6 +72,7 @@ export interface TransformResult {
 export interface TransformFileOptions {
   directClassComponents?: Set<string>
   directFactoryComponents?: Set<string>
+  resolveClassModule?: ResolveClassModule
   enableTinyReactiveComponents?: boolean
   /** Compiling for the embedded/native (geatsc/IR) backend. See EmitContext.embedded. */
   embedded?: boolean
@@ -204,12 +206,14 @@ export function transformFile(source: string, _filename?: string, options: Trans
       // This runs regardless of whether the class has a `template()` method.
       ctx.currentIrComponent = className
       ctx.currentIrRuntimeBase = runtimeBase
+      ctx.hasItemSync = itemSyncDetector(classDecl, ast, _filename, options.resolveClassModule)
       for (const m of methodsWithJsx) {
         m.body.body = m.body.body.map((s: any) => lowerJsxInStatement(s, ctx))
       }
 
       if (!templateMethod) {
         rewritten.push(className)
+        ctx.hasItemSync = undefined
         ctx.currentIrComponent = undefined
         ctx.currentIrRuntimeBase = undefined
         continue
@@ -396,6 +400,7 @@ export function transformFile(source: string, _filename?: string, options: Trans
         classDecl.body.body.push(buildAfterRenderAsyncRenderMethod())
       }
       rewritten.push(className)
+      ctx.hasItemSync = undefined
       ctx.currentIrComponent = undefined
       ctx.currentIrRuntimeBase = undefined
       continue

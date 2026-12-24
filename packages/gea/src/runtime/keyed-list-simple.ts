@@ -4,6 +4,7 @@ import { GEA_DIRTY, GEA_DIRTY_PROPS, prepareDirtyFields } from './dirty-symbols'
 import type { Disposer } from './disposer'
 import { lis } from './keyed-list/lis'
 import type { ItemObservable } from './keyed-list/types'
+import type { WrapListUpdate } from './keyed-list/with-list-sync'
 import { subscribe } from './subscribe'
 
 // A top-level FUNCTION DECLARATION, not a `const` holding an arrow: an
@@ -39,7 +40,7 @@ export interface SimpleKeyedListConfig<T> {
   onByKeyCreated?: (byKey: Map<any, SimpleEntry<T>>) => void
 }
 
-export function keyedListSimple<T>(cfg: SimpleKeyedListConfig<T>): void {
+export function keyedListSimple<T>(cfg: SimpleKeyedListConfig<T>, wrap?: WrapListUpdate<T>): void {
   const container = cfg.container
   const anchor = cfg.anchor
   const disposer = cfg.disposer
@@ -379,8 +380,9 @@ export function keyedListSimple<T>(cfg: SimpleKeyedListConfig<T>): void {
     prevArrRef = arr
   }
 
+  const update = wrap ? wrap(reconcile, container) : reconcile
   const off = subscribe(root, path, (_value: any, changes?: Change[]) => {
-    reconcile(resolveArr(), changes)
+    update(resolveArr(), changes)
   })
   disposer.add(off)
 }

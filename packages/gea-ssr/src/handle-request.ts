@@ -39,6 +39,8 @@ export interface SSROptions {
   afterResponse?: (context: SSRContext) => Promise<void> | void
   shell?: { appElementId?: string }
   onRenderError?: (error: Error) => string
+  /** Milliseconds a deferred chunk may take before its fallback is kept. Default 10 000. */
+  streamTimeout?: number
 }
 
 export function handleRequest(
@@ -130,6 +132,8 @@ export function handleRequest(
             headEnd: shellParts.headEnd,
             render: async () => ({ appHtml, stateJson }),
             deferreds: ssrCtx.deferreds,
+            streamTimeout: options.streamTimeout,
+            nonce: ssrCtx.nonce,
           })
 
           // 7. afterResponse hook — wrap stream to trigger callback on completion

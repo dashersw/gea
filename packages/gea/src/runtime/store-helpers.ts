@@ -11,20 +11,21 @@ export function rawValue<V>(v: V): V {
 }
 
 export function fireBucket<S>(bucket: Set<Handler<S>>, value: S[keyof S], changes: Change[]): void {
-  if (bucket.size === 0) return
   if (bucket.size === 1) {
     for (const h of bucket) {
       h(value, changes)
       return
     }
   }
-  const snapshot: Handler<S>[] = []
-  for (const h of bucket) snapshot.push(h)
-  for (let i = 0; i < snapshot.length; i++) {
+  for (const handler of [...bucket]) {
     try {
-      snapshot[i](value, changes)
+      handler(value, changes)
     } catch {
       /* isolate sibling observers */
     }
   }
+}
+
+export function hidden<O extends object, V>(target: O, key: symbol, value: V): void {
+  Object.defineProperty(target, key, { value, writable: true, configurable: true })
 }

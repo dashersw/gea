@@ -6,7 +6,7 @@ import { emitWalkExpr } from '../utils/dom-walk.ts'
 import type { EmitContext } from './emit-context.ts'
 import { emitEventInstall } from './emit-event-install.ts'
 import { emitSlot } from './emit-slot.ts'
-import { canShareTemplateParser, emitTemplateCloneExpression, emitTemplateDecl } from './template-decl.ts'
+import { buildTemplateClone, canShareTemplateParser, emitTemplateDecl, type CachedTemplate } from './template-decl.ts'
 import { normalizeEventAttrName, walkJsxToTemplate, type Slot, type TemplateSpec } from '../generator.ts'
 import { templateSpecToIr } from '../ir.ts'
 
@@ -14,7 +14,15 @@ export function compileJsxToBlock(jsxRoot: any, ctx: EmitContext): BlockStatemen
   return compileJsxToBlockWithSlots(jsxRoot, ctx).block
 }
 
-export function compileJsxToBlockWithSlots(jsxRoot: any, ctx: EmitContext): { block: BlockStatement; slots: Slot[] } {
+export function compileJsxToBlockWithSlots(
+  jsxRoot: any,
+  ctx: EmitContext,
+): {
+  block: BlockStatement
+  slots: Slot[]
+  clickInstalls?: Set<Statement>
+  template?: CachedTemplate & { declaration: Statement }
+} {
   // Wrap the JSX root in a `<span style="display:contents">` when it would
   // produce a non-singular cloneable root:
   //   - JSXFragment with multiple top-level children — first would be lost
@@ -50,14 +58,10 @@ export function compileJsxToBlockWithSlots(jsxRoot: any, ctx: EmitContext): { bl
   const tplName = '_tpl' + ctx.tplCounter++
   const sharedParser = !ctx.embedded && canShareTemplateParser(spec.html)
   if (sharedParser) ctx.importsNeeded.add('parseTemplateRoot')
-  ctx.templateDecls.push(...emitTemplateDecl(spec.html, tplName, sharedParser))
-
-  const stmts: Statement[] = []
-  stmts.push(
-    t.variableDeclaration('const', [
-      t.variableDeclarator(t.identifier('root'), emitTemplateCloneExpression(tplName, spec.html, sharedParser)),
-    ]),
-  )
+  const declarations = emitTemplateDecl(spec.html, tplName, sharedParser)
+  ctx.templateDecls.push(...declarations)
+  const { expression, template } = buildTemplateClone(tplName, spec.html, sharedParser)
+  const stmts: Statement[] = [t.variableDeclaration('const', [t.variableDeclarator(t.identifier('root'), expression)])]
   // ── Phase 1: hoist ALL walk captures (anchor/marker/el/evt vars) ──
   // This must happen BEFORE any slot action runs because slot actions (keyedList,
   // conditional, mount) mutate the parent's childNodes list and would shift
@@ -76,6 +80,7 @@ export function compileJsxToBlockWithSlots(jsxRoot: any, ctx: EmitContext): { bl
   for (const slot of spec.slots) emitSlot(slot, stmts, ctx)
   // Phase 3: write delegated handlers directly onto the DOM nodes.
   // Keyed lists install each event type once outside the row factory.
+  let clickInstalls: Set<Statement> | undefined
   const events = ctx._pendingEvents
   ctx._pendingEvents = []
   ctx._inputValueExprByEventSlot = savedInputValueExprByEventSlot
@@ -99,19 +104,22 @@ export function compileJsxToBlockWithSlots(jsxRoot: any, ctx: EmitContext): { bl
           const key = simpleClick ? '__gc' : (event.needsCurrentTarget ? '__onct_' : '__on_') + eventType
           const computed = !t.isValidIdentifier(key)
           const handler = event.handler ? t.cloneNode(event.handler) : t.identifier('h' + event.slotIndex)
-          stmts.push(
-            t.expressionStatement(
-              t.assignmentExpression(
-                '=',
-                t.memberExpression(
-                  t.identifier('evt' + event.slotIndex),
-                  computed ? t.stringLiteral(key) : t.identifier(key),
-                  computed,
-                ),
-                handler,
+          const install = t.expressionStatement(
+            t.assignmentExpression(
+              '=',
+              t.memberExpression(
+                t.identifier('evt' + event.slotIndex),
+                computed ? t.stringLiteral(key) : t.identifier(key),
+                computed,
               ),
+              handler,
             ),
           )
+          stmts.push(install)
+          if (ctx._inKeyedListRow && simpleClick) {
+            clickInstalls ??= new Set()
+            clickInstalls.add(install)
+          }
         }
       } else {
         const helperName = simpleClick ? 'delegateClick' : 'delegateEvent'
@@ -139,7 +147,12 @@ export function compileJsxToBlockWithSlots(jsxRoot: any, ctx: EmitContext): { bl
   ctx._pendingEvents = savedPending
   ctx._documentClickDelegateInstalled = savedDocumentClickDelegateInstalled
   stmts.push(t.returnStatement(t.identifier('root')))
-  return { block: t.blockStatement(stmts), slots: spec.slots }
+  return {
+    block: t.blockStatement(stmts),
+    slots: spec.slots,
+    clickInstalls,
+    template: template && { ...template, declaration: declarations[0] },
+  }
 }
 
 export function findInputValueReconciliations(spec: TemplateSpec): Map<number, any> {

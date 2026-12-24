@@ -35,6 +35,7 @@ import { GEA_DIRTY, GEA_DIRTY_PROPS, prepareDirtyFields } from './dirty-symbols'
 import { GEA_PROXY_RAW } from './symbols'
 import { lis } from './keyed-list/lis'
 import type { Entry } from './keyed-list/types'
+import type { WrapListUpdate } from './keyed-list/with-list-sync'
 import { _consumeClaim, _defer, _deferBulk, _markClaimable, _trackLive } from './keyed-list/rescue'
 
 /** Unwrap a proxy value to its raw target. */
@@ -88,7 +89,7 @@ export interface KeyedListConfig<T> {
   onByKeyCreated?: (byKey: Map<string, Entry<T>>) => void
 }
 
-export function keyedList<T>(cfg: KeyedListConfig<T>): void {
+export function keyedList<T>(cfg: KeyedListConfig<T>, wrap?: WrapListUpdate<T>): void {
   const container = cfg.container
   const anchor = cfg.anchor
   const disposer = cfg.disposer
@@ -489,16 +490,17 @@ export function keyedList<T>(cfg: KeyedListConfig<T>): void {
   }
 
   // ── Subscribe for array updates ──────────────────────────────────────
+  const update = wrap ? wrap(reconcile, container) : reconcile
   if (typeof path === 'function') {
     withTracking(disposer, root, () => {
       const arr = (path as () => T[])()
       const next: T[] = Array.isArray(arr) ? arr : []
       markEntriesLeaving(next)
-      queueMicrotask(() => reconcile(next))
+      queueMicrotask(() => update(next))
     })
   } else {
     const off = subscribe(root, path as readonly string[], (_v: any, changes?: Change[]) => {
-      reconcile(resolveArr(), changes)
+      update(resolveArr(), changes)
     })
     disposer.add(off)
   }

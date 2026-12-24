@@ -1,6 +1,6 @@
 # Streaming
 
-`@geajs/ssr` streams HTML in chunks. The browser displays the shell immediately while the app renders. Deferred content replaces placeholders as it resolves — no client-side JavaScript needed for the swap.
+`@geajs/ssr` sends the page shell and app markup first. An inline script fills each placeholder as its content arrives, even while the client bundle is still loading.
 
 ## Default Streaming (via handleRequest)
 
@@ -8,12 +8,12 @@ When you use `handleRequest`, streaming is automatic. The response is a `Readabl
 
 1. **Shell** — HTML up to the app element, with injected `<head>` tags (flushed immediately)
 2. **App HTML** — rendered component output
-3. **State** — `<script>window.__GEA_STATE__={...}</script>` + closing HTML tags
+3. **State** — `<script>window.__GEA_STATE__={...}</script>`, the queue for deferred chunks when there are any, and the closing HTML tags
 4. **Deferreds** — one `<script>` per resolved deferred chunk (streamed individually as they resolve)
 
 ## Deferred Streaming
 
-Stream content that resolves after the initial HTML. The browser shows the page immediately — deferred chunks replace placeholders as they resolve.
+Stream content that resolves after the initial HTML. The browser shows the page immediately — deferred chunks fill their placeholders as they resolve.
 
 Set `context.deferreds` in `onBeforeRender`:
 
@@ -50,33 +50,63 @@ template() {
 }
 ```
 
-When a promise resolves, a `<script>` tag is streamed that replaces the placeholder element with the resolved HTML using `document.getElementById` + `replaceWith`. If the promise rejects or times out, the placeholder stays — graceful degradation.
+Give each placeholder a unique ID and render it on both server and client.
+
+A chunk becomes the placeholder's content. The element itself stays where your template put it, with its attributes, and the fallback inside it is replaced. In the example above the `<ul id="recommendations">` remains and receives the `<li>` rows. Your component therefore still owns the placeholder: a conditional that hides it removes the streamed content with it.
+
+Chunks that arrive before the client has mounted appear immediately. During hydration Gea moves those same nodes into the placeholders the client created, preserving edits made before the app loaded. Later chunks fill the mounted placeholders directly. A rejected or timed-out promise leaves its fallback in place.
+
+A chunk is delivered once. If its placeholder is not in the page when it arrives (a conditional that is off), the chunk is dropped, and a placeholder your app creates again later starts from its fallback. Put data that has to outlive the placeholder in a store.
+
+Deferred values contain HTML. Escape any untrusted text with `escapeHtml` from `@geajs/ssr` before inserting it into a chunk.
 
 ### DeferredChunk
 
 ```ts
 interface DeferredChunk {
-  id: string              // Element ID to replace
+  id: string              // ID of the placeholder element to fill
   promise: Promise<string> // Resolves to HTML content
 }
 ```
 
+### When Hydration Runs
+
+A module script runs after the whole document has been parsed, and a streamed document is not finished until its last deferred chunk has arrived. With a plain `<script type="module">` the page is visible while it streams, but it becomes interactive only at the end.
+
+Add `async` to hydrate as soon as the entry has loaded:
+
+```html
+<script type="module" async src="./src/main.ts"></script>
+```
+
+`hydrate` waits for the app markup and its state when the entry runs before they have arrived, so starting early is safe. Chunks that arrive after the mount fill the live placeholders. The root element has to be in the document when the entry looks it up. It is part of the shell, which is sent in one piece with the `<head>` that loads the entry.
+
 ### Stream Timeout
 
-Deferreds time out after 10 seconds by default. Timed-out deferreds are silently skipped — the fallback HTML remains.
+Deferreds time out after 10 seconds by default. Timed-out deferreds are silently skipped — the fallback HTML remains. Set `streamTimeout` (milliseconds) to change the limit:
+
+```ts
+export default handleRequest(App, {
+  streamTimeout: 3000,
+})
+```
 
 ### CSP Nonce
 
-If your Content Security Policy requires script nonces, pass `nonce` to `createSSRStream`. It is added as a `nonce` attribute to all inline `<script>` tags — both the state injection script and deferred replacement scripts.
+If your Content Security Policy requires script nonces, set `context.nonce` in `onBeforeRender` to the value this response's `Content-Security-Policy` header carries. It is added as a `nonce` attribute to every inline `<script>` of the response: the state, the deferred queue and each chunk.
+
+```ts
+onBeforeRender(context) {
+  context.nonce = nonceFor(context.request)
+}
+```
 
 ## Low-Level API: `createSSRStream`
 
-For custom streaming setups outside of `handleRequest`.
+`handleRequest` is built from the functions below. Use them directly for a custom pipeline. Applications normally use `context.deferreds` through `handleRequest`.
 
 ```ts
-import { createSSRStream } from '@geajs/ssr/stream'
-import { renderToString } from '@geajs/ssr/render'
-import { parseShell } from '@geajs/ssr/shell'
+import { createSSRStream, parseShell, renderToString } from '@geajs/ssr'
 
 const shell = parseShell(indexHtml, 'app')
 const appHtml = renderToString(App)
@@ -117,19 +147,21 @@ Returns `ReadableStream<Uint8Array>`.
 ## Helper: `renderToString`
 
 ```ts
-import { renderToString } from '@geajs/ssr/render'
+import { renderToString } from '@geajs/ssr'
 
-const html = renderToString(App, props?, {
-  onRenderError?: (error: Error) => string,
+const html = renderToString(App, props, {
+  onRenderError: () => '<p>Unable to render this page.</p>',
 })
 ```
 
-Resets the UID counter, instantiates the component, calls `template()`, returns the trimmed HTML string. If the component throws and `onRenderError` is provided, the error handler's return value is used instead.
+The server resets the ID counter, instantiates the component, installs its props and calls `render(container)` in a temporary DOM. It serializes the result and disposes the instance. If rendering fails, every component the render had mounted is disposed, and `onRenderError` can provide fallback HTML.
+
+A component that reads `router` or a store needs the per-request contexts around this call. See [Server-Side Routing](server-routing.md) and [Store Isolation](store-isolation.md).
 
 ## Helper: `parseShell`
 
 ```ts
-import { parseShell } from '@geajs/ssr/shell'
+import { parseShell } from '@geajs/ssr'
 
 const { before, after, headEnd } = parseShell(indexHtml, 'app')
 ```

@@ -47,6 +47,7 @@ import { parseSource } from './parse/parser.ts'
 import { convertFunctionalToClass } from './preprocess/functional-to-class.ts'
 import { normalizeArrowComponents } from './preprocess/arrow-components.ts'
 import { transformFile, type TransformResult } from './closure-codegen/transform.ts'
+import type { ResolveClassModule } from './closure-codegen/transform/item-sync.ts'
 import { injectHMR } from './postprocess/hmr.ts'
 import { compilerError, isGeaCompileError, type GeaCompileError } from './utils/compile-error.ts'
 import { isComponentTag, pascalToKebabCase } from './utils/component-tags.ts'
@@ -69,6 +70,7 @@ export interface CompilerContext {
   isClassComponentModule: (filePath: string) => boolean
   isFunctionComponentModule: (filePath: string) => boolean
   resolveImportPath: (importer: string, source: string) => string | null
+  resolveClassModule?: ResolveClassModule
   registerStoreModule: (filePath: string) => void
   registerComponentModule: (filePath: string) => void
 }
@@ -227,6 +229,7 @@ export function transform(
       const transformOptions = {
         directClassComponents: knownClassComponentImports,
         directFactoryComponents: knownFactoryComponentImports,
+        resolveClassModule: ctx.resolveClassModule,
         enableTinyReactiveComponents: !isServe,
         embedded: ctx.embedded,
         sourceMaps: true,

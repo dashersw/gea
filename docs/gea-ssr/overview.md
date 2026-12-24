@@ -17,7 +17,7 @@ npm install @geajs/ssr
 3. `handleRequest` resolves the route, runs `onBeforeRender`, renders the component to an HTML string, serializes store state
 4. Streams the response: shell + head tags, app HTML, `<script>window.__GEA_STATE__={...}</script>`
 5. Browser receives HTML, displays it immediately
-6. `hydrate()` restores store state from `window.__GEA_STATE__`, adopts the existing DOM, attaches event listeners and reactive bindings
+6. `hydrate()` restores store state from `window.__GEA_STATE__`, mounts the client component, and keeps the deferred content that has already arrived
 
 ## Components at a Glance
 
@@ -27,25 +27,20 @@ npm install @geajs/ssr
 | [`hydrate`](hydration.md) | `@geajs/ssr/client` | Client-side hydration |
 | [`createNodeHandler`](node-integration.md) | `@geajs/ssr/node` | Express / Node http adapter |
 | [`geaSSR`](vite-plugin.md) | `@geajs/ssr/vite` | Vite dev server plugin |
-| [`createSSRStream`](streaming.md) | `@geajs/ssr/stream` | Low-level streaming API |
+| [`context.deferreds`](streaming.md) | `handleRequest` | Stream deferred HTML into matching placeholders |
 
 ## Quick Example
 
 ```ts
 // server.ts
 import { handleRequest } from '@geajs/ssr'
-import App from './src/App'
+import App, { routes } from './src/App'
 import todoStore from './src/store'
 
 export default handleRequest(App, {
   storeRegistry: { TodoStore: todoStore },
 
-  routes: {
-    '/': HomePage,
-    '/about': AboutPage,
-    '/todos/:id': TodoPage,
-    '*': NotFoundPage,
-  },
+  routes,
 
   async onBeforeRender(context) {
     const res = await fetch('https://api.example.com/todos')

@@ -12,13 +12,18 @@
  * `observe(path, fn)` method (SSR shim uses the same signature).
  */
 
+import { GEA_GETTER_DEPS } from './internal-symbols'
 import type { Change } from '../store'
 
 type PathInput = readonly string[]
 
 /** Anything exposing the runtime's `observe(path, handler)` contract. */
 interface Observable {
-  observe(path: string | readonly string[], handler: (value: unknown, changes?: Change[]) => void): () => void
+  observe(
+    path: string | readonly string[],
+    handler: (value: unknown, changes?: Change[]) => void,
+    internal?: symbol,
+  ): () => void
 }
 
 function isObservable(x: object): x is Observable {
@@ -41,34 +46,24 @@ export function subscribe<V>(
   path: PathInput,
   fn: (v: V, changes?: Change[]) => void,
 ): () => void {
-  if (!root) return () => {}
   // Walk path prefixes: if the current root resolves `path[0]` to a nested Store
   // (has its own `.observe`), descend into it. This lets the compiler emit
   // `['store', 'count']` against `this` and have the subscription land on
   // `this.store` (the actual Store proxy) with tail `['count']`.
-  let r: object = root
-  let p: PathInput = path
-  while (p.length > 1) {
-    const head = p[0]
-    const next = (r as Record<string, unknown>)[head]
+  while (root && path.length > 1) {
+    const next = (root as Record<string, unknown>)[path[0]]
     if (!next || typeof next !== 'object' || !isObservable(next)) break
-    r = next
-    p = p.slice(1)
+    root = next
+    path = path.slice(1)
   }
   // If the final root doesn't have .observe, we can't subscribe — emit noop.
-  if (!isObservable(r)) return () => {}
+  if (!root || !isObservable(root)) return () => {}
   // The bridge from the caller's `V`-typed callback to `Observable`'s
   // necessarily-`unknown` handler (a Store's `observe` serves every prop on
   // every store shape in the app, so it can't be typed narrower than
   // `unknown` itself) — invisible from outside `subscribe`, same as above.
   const handler = fn as unknown as (value: unknown, changes?: Change[]) => void
-  // Empty path → fire on any change (root-observer semantics in Store.observe).
-  if (p.length === 0) return r.observe('', handler)
-  if (p.length === 1) return r.observe(p[0], handler)
-  // Pass the handler directly as the observer — the trampoline `(v, changes) => fn(...)`
-  // was a no-op hop that allocated one closure per subscribe (5k closures for
-  // a 1000-row 5-binding list). Drop it.
-  return r.observe(p, handler)
+  return root.observe(path.length > 1 ? path : (path[0] ?? ''), handler, GEA_GETTER_DEPS)
 }
 
 /** Resolve a path against the root proxy; returns `undefined` on null holes.
@@ -79,11 +74,10 @@ export function subscribe<V>(
  * Callers that know what they're reading supply `V` explicitly.
  */
 export function readPath<V = unknown>(root: object | null | undefined, path: readonly string[]): V {
-  if (!root) return undefined as V
-  let v: unknown = root
-  for (let i = 0; i < path.length; i++) {
+  let v: unknown = root ?? undefined
+  for (const key of path) {
     if (v == null) return undefined as V
-    v = (v as Record<string, unknown>)[path[i]]
+    v = (v as Record<string, unknown>)[key]
   }
   return v as V
 }

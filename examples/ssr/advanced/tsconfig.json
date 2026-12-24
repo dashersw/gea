@@ -1,0 +1,8 @@
+{
+  "extends": "../../shared/tsconfig.json",
+  "compilerOptions": {
+    "types": ["node", "vite/client"],
+    "lib": ["ES2022", "DOM", "DOM.Iterable"]
+  },
+  "include": ["src", "server.ts", "tests", "../../../packages/vite-plugin-gea/gea-env.d.ts"]
+}

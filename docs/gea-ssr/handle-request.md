@@ -27,32 +27,38 @@ The returned handler signature:
 
 ## Routing
 
-Pass a route map. Keys are URL patterns, values are components, redirect strings, or route groups.
-
-```ts
-export default handleRequest(App, {
-  routes: {
-    '/': HomePage,
-    '/about': AboutPage,
-    '/users/:id': UserPage,
-    '*': NotFoundPage,
-  },
-  storeRegistry: { MyStore: myStore },
-})
-```
-
-The matched route component is passed to your `App` via `props.__ssrRouteComponent` and `props.__ssrRouteProps`:
+Share the same route map between the server handler and the client. A JSX `RouterView` renders the matched page and its layouts on both.
 
 ```tsx
+// src/App.tsx
+import { Component } from '@geajs/core'
+import { router, RouterView } from '@geajs/core/router'
+import HomePage from './pages/HomePage'
+import UserPage from './pages/UserPage'
+import NotFoundPage from './pages/NotFoundPage'
+
+export const routes = {
+  '/': HomePage,
+  '/users/:id': UserPage,
+  '*': NotFoundPage,
+}
+
 export default class App extends Component {
   template() {
-    const RouteComponent = this.props?.__ssrRouteComponent || HomePage
-    const routeProps = this.props?.__ssrRouteProps || {}
-    const view = new RouteComponent(routeProps)
-    return view.template(routeProps)
+    return <RouterView router={router} routes={routes} />
   }
 }
 ```
+
+```ts
+// server.ts
+import { handleRequest } from '@geajs/ssr'
+import App, { routes } from './src/App'
+
+export default handleRequest(App, { routes })
+```
+
+Use JSX to compose route components. Gea compiles `template()` into a DOM builder, so calling a child’s `template()` directly can fail at runtime.
 
 Unmatched routes return `404`. Matched routes return `200`.
 
@@ -69,7 +75,7 @@ Named parameters (`:param`) match a single path segment. Parameter values are UR
 
 ### Route Guards
 
-Guards control access to route groups. A guard returns `true` to allow or a redirect path string.
+Client guards can return `true` to allow navigation or a path to redirect. `handleRequest` skips these guards on the server because they can depend on browser state. Check access on the server before rendering protected data.
 
 ```ts
 routes: {
@@ -83,11 +89,11 @@ routes: {
 }
 ```
 
-Guard redirects produce a `302` response with a `Location` header. Guards on nested groups stack — the parent guard runs first. The child guard only runs if the parent passes.
+During hydration a client guard can redirect a signed-out visitor even when the server returned a 404 page. Test the HTTP response and the final browser URL separately.
 
 ### Redirects
 
-A string value instead of a component triggers a redirect.
+A string route target triggers a server redirect with a `302` status and a `Location` header.
 
 ```ts
 routes: {
@@ -123,6 +129,7 @@ The `context` object passed to `onBeforeRender` and `afterResponse`:
 | `route` | `string` | Matched route pattern |
 | `head` | `HeadConfig` | Set to inject `<head>` tags |
 | `deferreds` | `DeferredChunk[]` | Set to stream deferred content |
+| `nonce` | `string` | Set to put a CSP nonce on every inline script of the response |
 
 ## Head Management
 
@@ -151,17 +158,19 @@ Two error paths, two handlers.
 
 ### Render Errors
 
-A component throws during `template()`. The page still renders — the error is replaced with fallback HTML:
+If a component throws while mounting, `onRenderError` can provide fallback HTML.
 
 ```ts
+import { escapeHtml, handleRequest } from '@geajs/ssr'
+
 export default handleRequest(App, {
   onRenderError(error) {
-    return `<div class="error">${error.message}</div>`
+    return `<div class="error">${escapeHtml(error.message)}</div>`
   },
 })
 ```
 
-The response status is still `200`. The fallback HTML is inlined where the component would have rendered.
+Every component the failed render had mounted is disposed first, so what a page acquired in `created()` is released. The fallback replaces the app HTML and the response keeps its original status. If the client would hit the same error, record a safe error state in a registered store and render a fallback branch in the root component. The Advanced SSR example uses this pattern so hydration keeps the fallback visible.
 
 ### Data/Routing Errors
 
@@ -204,6 +213,7 @@ handleRequest(App, {
   onRenderError?: (error: Error) => string,
   onError?: (error: Error, request: Request) => Response | Promise<Response>,
   afterResponse?: (context: SSRContext) => Promise<void> | void,
+  streamTimeout?: number, // milliseconds a deferred chunk may take, default 10_000
 })
 ```
 

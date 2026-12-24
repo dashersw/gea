@@ -15,6 +15,9 @@ export function isLowercaseJsxTagRoot(el: any): boolean {
 // The list strategy becomes known after extracting the patch function.
 // Keep the row bindings separate from the application handler until then.
 export interface SharedRowHandler {
+  id: t.Identifier
+  fn: t.ArrowFunctionExpression
+  slot: number
   node: t.Identifier
   index: t.Identifier
   usesIndex: boolean
@@ -149,7 +152,6 @@ export function extractSharedHandlersFromBlock(
           ),
         )
       } else {
-        ctx.importsNeeded.add('eventRow')
         prefix.push(declare(nId, t.callExpression(t.identifier('eventRow'), [t.cloneNode(eParam)])))
       }
       prefix.push(t.ifStatement(t.unaryExpression('!', t.cloneNode(nId)), t.returnStatement()))
@@ -171,8 +173,20 @@ export function extractSharedHandlersFromBlock(
       const original = handlerFn.body
       const statements = t.isBlockStatement(original) ? original.body : [t.expressionStatement(original)]
       const body = t.blockStatement([...prefix, ...declarations, ...statements])
-      handlers?.push({ node: nId, index, usesIndex, item, original, block: body, prefix, statements })
       const sharedArrow = t.arrowFunctionExpression([eParam], body, handlerFn.async)
+      handlers?.push({
+        id: sharedId,
+        fn: sharedArrow,
+        slot: Number(d.id.name.slice(1)),
+        node: nId,
+        index,
+        usesIndex,
+        item,
+        original,
+        block: body,
+        prefix,
+        statements,
+      })
       outerStmts.push(t.variableDeclaration('const', [t.variableDeclarator(sharedId, sharedArrow)]))
       ;(d as any).__sharedHandlerId = sharedId.name
       d.init = t.cloneNode(sharedId)
