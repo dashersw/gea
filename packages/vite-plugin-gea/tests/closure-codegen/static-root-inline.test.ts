@@ -310,7 +310,7 @@ new App().render(root)
     assert.match(result.code, /function Child\(children, click\)/)
     assert.match(result.code, /Child\("Hello", \(\) => console\.log\(['"]Hello['"]\)\)/)
     assert.match(result.code, /Child\("World", \(\) => console\.log\(['"]World['"]\)\)/)
-    assert.match(result.code, /t2\.nodeValue = `\$\{__v2 \?\? ""\}`/)
+    assert.match(result.code, /t2\.nodeValue = typeof __v2 === "boolean" \? "" : `\$\{__v2 \?\? ""\}`/)
     assert.match(result.code, /root\.appendChild\(__gea_root0_create\(\)\)/)
   })
 

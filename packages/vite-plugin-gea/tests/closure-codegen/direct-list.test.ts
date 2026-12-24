@@ -1019,8 +1019,8 @@ test('plain rows clone fully populated text even with pending field bits and use
   await flushMicrotasks()
   assert.equal(models.size, 1)
   assert.deepEqual(texts, [
-    ['oak', '2', 'true', 'send'],
-    ['<elm>', '0', 'false', 'send'],
+    ['oak', '2', '', 'send'],
+    ['<elm>', '0', '', 'send'],
     ['ash', '', '', 'send'],
   ])
   assert.deepEqual(rack.labels(), ['oak', '<elm>', 'ash'])
