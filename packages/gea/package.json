@@ -61,7 +61,7 @@
   "scripts": {
     "build": "tsdown --config-loader unrun",
     "prepublishOnly": "npm run build",
-    "ts-type-check": "tsc --noEmit",
+    "ts-type-check": "tsc --noEmit && tsc --noEmit -p type-tests/tsconfig.json",
     "lint": "eslint src",
     "test": "tsx --conditions source --import ./tests/preload.ts --test tests/*.test.ts tests/examples/*.test.ts tests/runtime/*.test.ts",
     "test:coverage": "c8 --reporter=text --reporter=lcov tsx --conditions source --import ./tests/preload.ts --test tests/*.test.ts tests/examples/*.test.ts tests/runtime/*.test.ts"
