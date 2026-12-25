@@ -131,10 +131,11 @@ function keepsDecls(doc: Document): boolean {
  * rewrite the style text, keeping the properties this binding doesn't declare. */
 function writeDecls(style: CSSStyleDeclaration, prev: Decls, next: Decls): void {
   const text: string[] = []
-  for (let i = 0; i < style.length; i++) {
-    const name = style[i]
-    const value = style.getPropertyValue(name)
-    if (value && !prev.has(name) && !next.has(name)) text.push(`${name}: ${value}`)
+  // Parse `cssText` instead of reading `style[name]`: linkedom returns the
+  // stored key, but `getPropertyValue` hyphenates it again, so a custom
+  // property like `--myColor` would be dropped when preserving other props.
+  for (const [name, [value, priority]] of parseStyleText(style.cssText)) {
+    if (!prev.has(name) && !next.has(name)) text.push(`${name}: ${value}${priority ? ' !important' : ''}`)
   }
   for (const [name, [value, priority]] of next) text.push(`${name}: ${value}${priority ? ' !important' : ''}`)
   style.cssText = text.join('; ')
@@ -182,19 +183,21 @@ export function reactiveStyleProp(
   pathOrGetter: readonly string[] | (() => unknown),
 ): void {
   const style = (el as HTMLElement).style
+  const keeps = keepsDecls(el.ownerDocument)
   let prev: string | undefined
   bind(d, root, pathOrGetter, (v) => {
-    if (v == null || v === false) {
-      if (prev !== undefined) {
-        style.removeProperty(prop)
-        prev = undefined
-      }
-      return
+    const removed = v == null || v === false
+    if (removed && prev === undefined) return
+    const next = removed ? undefined : styleValue(prop, v)
+    if (next === prev) return
+    if (keeps) {
+      if (next === undefined) style.removeProperty(prop)
+      else style.setProperty(prop, next)
+    } else {
+      const prevDecls: Decls = prev === undefined ? new Map() : new Map([[prop, [prev, '']]])
+      const nextDecls: Decls = next === undefined ? new Map() : new Map([[prop, [next, '']]])
+      writeDecls(style, prevDecls, nextDecls)
     }
-    const next = styleValue(prop, v)
-    if (next !== prev) {
-      style.setProperty(prop, next)
-      prev = next
-    }
+    prev = next
   })
 }
