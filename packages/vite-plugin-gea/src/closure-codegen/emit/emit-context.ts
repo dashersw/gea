@@ -1,6 +1,7 @@
 import type { Statement, Expression } from '@babel/types'
 import { t } from '../../utils/babel-interop.ts'
 import type { GeaIrRuntimeBase, GeaIrTemplate } from '../ir.ts'
+import { nestedNames } from '../keyed-list/row-owner.ts'
 
 export interface DirectFnComponentParams {
   props: string[]
@@ -26,7 +27,15 @@ export function parameterNames(...sources: t.Node[]) {
     for (let i = 1; used.has(name); i++) name = base + (/\d$/.test(base) ? '_' : '') + i
     return name
   }
-  return { disposer: free('d'), item: free('item'), index: free('idx'), free, used: used as ReadonlySet<string> }
+  return {
+    disposer: free('d'),
+    item: free('item'),
+    index: free('idx'),
+    free,
+    used: used as ReadonlySet<string>,
+    /** Names declared below the top level. Unknown without the sources. */
+    nested: sources.length ? (nestedNames(sources) as ReadonlySet<string>) : undefined,
+  }
 }
 
 export interface EmitContext {
@@ -82,6 +91,12 @@ export interface EmitContext {
    */
   bindings: Map<string, Expression>
   /**
+   * Row parameters of the lists being compiled, innermost included, with how
+   * many enclosing lists use each name. A list read from one of them has no
+   * store to subscribe to and follows the row instead.
+   */
+  rowParams?: Map<string, number>
+  /**
    * Binds the locals a guard branch declares (see `foldConditionalReturn`)
    * into `bindings` the way the component's own body binds them, and returns
    * the statements the branch must keep. Set for function components; class
@@ -117,6 +132,11 @@ export interface EmitContext {
   directClassComponents?: Set<string>
   /** Imported function components already compiled to DOM factory functions. */
   directFactoryComponents?: Set<string>
+  /**
+   * The default imports of this module that are list stores, each with the
+   * field that has its list: see `transformCompiledStoreModule`.
+   */
+  listStoreImports?: Map<string, string>
   /** IR templates emitted while lowering JSX in the current module. */
   irTemplates?: GeaIrTemplateRecord[]
   /** Component currently being lowered for IR association. */
@@ -132,6 +152,14 @@ export interface EmitContext {
    * so web behavior is unchanged.
    */
   embedded?: boolean
+  /**
+   * True when the output is for a browser. Every context of a compile carries
+   * it, the ones of function components too, which `embedded` does not reach.
+   * What only a browser build gets is decided by this.
+   */
+  web?: boolean
+  /** The `append` under way for each parent whose children are all direct components. */
+  _appendGroups?: Map<object, t.CallExpression>
 }
 
 export interface GeaIrTemplateRecord {

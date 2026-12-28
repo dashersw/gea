@@ -33,6 +33,11 @@ export function expressionToPathOrGetter(
     if (info.path[0] === 'props') {
       return getterPathOrGetter(expr)
     }
+    // A row of an enclosing list is a plain value with nothing to subscribe
+    // a path on. The getter is read again whenever that row changes.
+    if (t.isIdentifier(info.root) && ctx?.rowParams?.has(info.root.name)) {
+      return getterPathOrGetter(expr)
+    }
     // Path-form is only valid when the expression's root matches the active
     // reactive root (e.g. `this.x` when ctx.reactiveRoot is `this`). Otherwise
     // the runtime will resolve the path against the wrong object (e.g. loop

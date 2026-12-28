@@ -7,11 +7,20 @@ Gea uses JSX that is close to standard HTML. The Vite plugin transforms it into 
 | Gea | HTML equivalent | Notes |
 | --- | --- | --- |
 | `class="foo"` | `class="foo"` | Use `class`, not `className` |
-| `` class={`btn ${active ? 'on' : ''}`} `` | Dynamic class | Template literal for dynamic classes |
+| `class={{ btn: true, on: active }}` | `class="btn on"` | An object for classes that depend on state |
+| `` class={`status-${status}`} `` | `class="status-done"` | A template literal for a name built from a value |
 | `value={text}` | `value="..."` | For input elements |
 | `checked={bool}` | `checked` | For checkboxes |
 | `disabled={bool}` | `disabled` | For buttons/inputs |
 | `aria-label="Close"` | `aria-label="Close"` | ARIA attributes pass through |
+
+`false`, `null` and `undefined` take an attribute away, so `href={user && user.url}` gives no `href` while there is no user. The attributes where `false` is a value of its own keep it as the word: `aria-*`, `data-*`, `contenteditable`, `draggable` and `spellcheck`. `true` is written as the word (`aria-expanded="true"`), except on a boolean attribute and on `download`, which are written without a value.
+
+Every boolean attribute of HTML is there or not, whatever value it is given: `disabled`, `hidden`, `required`, `open`, `controls`, `loop`, `muted`, `reversed`, `inert` and the rest.
+
+`checked`, `selected`, `indeterminate`, `muted` and `value` set the state of the control and not only its attribute, so they still decide after the user has clicked or typed. A `<select multiple>` takes an array: `<select multiple value={store.picked}>`.
+
+A class can be a string, an object or an array, and one key of an object can hold several names: `class={{ 'px-2 py-1': compact }}`.
 
 ## Event Attributes
 
@@ -27,7 +36,11 @@ Both native-style (`click`, `change`) and React-style (`onClick`, `onChange`) ev
 <span dblclick={handleDoubleClick}>Text</span>
 ```
 
-Supported events: `click`, `dblclick`, `input`, `change`, `keydown`, `keyup`, `blur`, `focus`, `mousedown`, `mouseup`, `submit`, `dragstart`, `dragend`, `dragover`, `dragleave`, `drop`.
+Every DOM event can be listened to this way: `load` and `error` on an image, `toggle` on `<details>`, `close` and `cancel` on a `<dialog>`, `paste`, `invalid`, `pointerenter`, `scrollend`, the media events. A name that starts with `on` is always a listener, which is how an event your own code dispatches is heard: `onMyEvent` listens to `myevent`. `onDoubleClick` listens to `dblclick`.
+
+An event that does not bubble (`focus`, `blur`, `load`, `toggle`, `mouseenter`, `scroll`) reaches the handler on the element it happened on. One that bubbles also reaches the handlers on the elements around it, innermost first, until one calls `stopPropagation()`. An event the page makes itself of a type the browser always sends bubbling, such as `click`, `input` or `keydown`, is heard when it is made to bubble: `new Event('input', { bubbles: true })`.
+
+A handler is an expression like any other. `click={store.editing ? save : edit}` and `click={store.handler}` follow the store, and a call that makes the handler, such as `input={debounce(search)}`, runs once, not on every event.
 
 With `@geajs/mobile`: `tap`, `longTap`, `swipeRight`, `swipeUp`, `swipeLeft`, `swipeDown`.
 
@@ -70,6 +83,16 @@ Use curly braces for dynamic content:
 <span>{activeCount} {activeCount === 1 ? 'item' : 'items'} left</span>
 ```
 
+`true`, `false`, `null` and `undefined` show nothing, so `{isAdmin && 'admin'}` is empty while `isAdmin` is false. Numbers show, `0` included. To show the word, make it a string: `{String(isAdmin)}`.
+
+## When an Expression Throws
+
+An expression can stop having a value while the page is open: `{store.user.name}` once `store.user` is `null`. What it was for then shows nothing (the text is empty, the attribute is gone, neither branch of a condition is shown), the rest of the page is updated as usual, and the error is reported the way an uncaught error is: in the console and to `window.onerror`. When the expression has a value again the page shows it. It is the same in a list: the one row that cannot be read is empty where the expression was, and the other rows are shown, added and moved as usual.
+
+A guard works as written. In `{store.user && <p>{store.user.name}</p>}` nothing is reported when `store.user` becomes `null`: the paragraph goes away in the same update, and only what is still in the page when the update is over can be an error.
+
+The first render is different: an expression that throws there throws to whoever called `render()`.
+
 ## Style Objects
 
 Gea supports inline style objects with camelCase property names, like React:
@@ -97,6 +120,8 @@ String styles are also supported and passed through as-is:
 
 Property names use camelCase: `backgroundColor` → `background-color`, `fontSize` → `font-size`.
 
+`null`, `undefined` and `false` leave a declaration out, and so does a value the browser does not accept. A shorthand beside one of its longhands, as in `{{ margin: gap, marginTop: top }}`, applies in the order written, and keeps doing so whichever of the two changes. An element whose last declaration is gone has no `style` attribute.
+
 ## `ref` Attribute
 
 Use `ref` to get a direct reference to a DOM element after render:
@@ -121,6 +146,8 @@ export default class Canvas extends Component {
 ```
 
 The compiler generates a setup method that assigns the DOM element to the specified property after each render. Multiple refs are supported. For the component's root element, use `this.el` instead.
+
+A ref inside a condition names its element only while the element is in the page: it is `null` once the branch is gone, and names the new element when the branch is shown again. A ref is for one element. Written on the rows of a list it names the row made last, and `null` once that row is removed.
 
 ## Component Tags
 
@@ -167,6 +194,6 @@ The compiler throws clear errors at build time for these patterns:
 | Dynamic tag names | Use conditional rendering instead |
 | `{() => <div />}` (function as child) | Use named render prop attributes |
 | `export function Foo() { return <div /> }` | Use `export default function` |
-| Fragments as `.map()` item roots | Wrap in a single root element |
+| Markup an HTML parser moves or drops: `<tr>` outside a table, a link inside a link, a button inside a button, a `<div>` inside a `<select>` | Nest the elements the way HTML allows |
 
-Spreading onto a component tag (`<Comp {...props} />`) is not supported yet, and it raises no error: the compiler drops the spread, so the component receives none of those props ([#198](https://github.com/dashersw/gea/issues/198)). Pass the props individually.
+Spreading onto a component tag (`<Comp {...user} />`) gives the component a prop for each key of the object. A prop is looked up in the object when it is read, so the component follows the object like a prop written out by name: a key that is written, added or removed later, or another object in its place, updates what reads the prop. A prop written out after the spread wins over the same key of the object, one written before it gives way, and what stands between the tags is the `children` whatever the object has.

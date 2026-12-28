@@ -81,6 +81,8 @@ import { Link } from '@geajs/core'
 | `exact` | `boolean` | Use exact matching for `data-active` (default: prefix match) |
 | `onNavigate` | `(e: MouseEvent) => void` | Callback fired before SPA navigation |
 
+Every prop can change while the link is shown: `href`, the text, `class`, `target`, `rel` and the active state follow what `to`, `label`, `class`, `target`, `rel` and `exact` are computed from.
+
 ### replace
 
 Use the `replace` prop to call `router.replace` instead of `router.push`.
@@ -99,7 +101,7 @@ Use `target` and `rel` for links that should open in a new tab:
 
 ### Active State
 
-`Link` automatically sets a `data-active` attribute on the rendered `<a>` tag when the current route matches. By default it uses prefix matching (`isActive`) — add the `exact` prop for exact matching (`isExact`).
+`Link` automatically sets a `data-active` attribute and the class `active` on the rendered `<a>` tag when the current route matches. By default it uses prefix matching (`isActive`) — add the `exact` prop for exact matching (`isExact`).
 
 ```tsx
 <Link to="/dashboard">Dashboard</Link>           // data-active on /dashboard, /dashboard/projects, etc.

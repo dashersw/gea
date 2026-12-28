@@ -1,8 +1,10 @@
-import { classWriter, createComponentProps, propWriter } from './component-props'
-import { GEA_CREATE_TEMPLATE, GEA_DOM_COMPONENT, GEA_ELEMENT, GEA_ON_PROP_CHANGE } from './symbols'
+import { classWriter, propWriter } from './component-props'
+import { removeComponent, renderInto, setProps } from './component-parts'
+import { GEA_CREATE_TEMPLATE, GEA_ELEMENT } from './symbols'
 import { GEA_CREATED_CALLED, GEA_DISPOSER, GEA_SET_PROPS } from './internal-symbols'
 import { createDisposer, type Disposer } from './disposer'
 import { CompiledStore } from './compiled-store'
+import { leanGone } from './compiled-lean-store'
 import { getComponentId } from './component-id'
 import type { Renderable } from './renderable'
 
@@ -20,7 +22,6 @@ import type { Renderable } from './renderable'
  */
 type PropThunks<P> = { [K in keyof P]: () => P[K] } & { children?: () => Renderable }
 const GEA_COMPONENT_ID = Symbol()
-const GEA_LAST_PROP_VALUES = Symbol()
 
 export class CompiledReactiveComponent<P extends Record<string, any> = Record<string, any>> extends CompiledStore {
   rendered = false
@@ -43,27 +44,12 @@ export class CompiledReactiveComponent<P extends Record<string, any> = Record<st
   }
 
   [GEA_SET_PROPS](thunks: PropThunks<P>): void {
-    const createdCalled = this[GEA_CREATED_CALLED]
-    const notifyPropChange = createdCalled ? (this as any)[GEA_ON_PROP_CHANGE] : undefined
-    const prevValues: Record<string, any> | undefined =
-      typeof notifyPropChange === 'function' ? (this as any)[GEA_LAST_PROP_VALUES] : undefined
-    this.props = createComponentProps<P>(
+    setProps(
+      this,
       thunks,
       this.constructor === CompiledReactiveComponent ? propWriter() : classWriter(this),
+      CompiledReactiveComponent.prototype,
     )
-    const nextValues: Record<string, any> = {}
-    for (const key in thunks) nextValues[key] = this.props?.[key]
-    ;(this as any)[GEA_LAST_PROP_VALUES] = nextValues
-    if (!createdCalled) {
-      this[GEA_CREATED_CALLED] = true
-      if (this.created !== CompiledReactiveComponent.prototype.created) this.created(this.props)
-    } else if (typeof notifyPropChange === 'function') {
-      for (const key in thunks) {
-        const prev = prevValues?.[key]
-        const next = this.props?.[key]
-        if (next !== prev || (prev !== null && typeof prev === 'object')) notifyPropChange.call(this, key, next)
-      }
-    }
   }
 
   [GEA_CREATE_TEMPLATE](_disposer: Disposer): Node {
@@ -71,60 +57,27 @@ export class CompiledReactiveComponent<P extends Record<string, any> = Record<st
   }
 
   render(parent: Node, _index?: number): void {
-    if (!this[GEA_CREATED_CALLED]) {
-      this[GEA_CREATED_CALLED] = true
-      if (this.created !== CompiledReactiveComponent.prototype.created) this.created(this.props)
-    }
-    let node = this[GEA_CREATE_TEMPLATE](this[GEA_DISPOSER])
-    if (node == null) node = document.createComment('')
-    if (typeof (node as any).nodeType !== 'number') {
-      if (Array.isArray(node)) {
-        const frag = document.createDocumentFragment()
-        for (const n of node) {
-          if (n == null) continue
-          if (typeof (n as any).nodeType === 'number') frag.appendChild(n as Node)
-          else frag.appendChild(document.createTextNode(String(n)))
-        }
-        node = frag
-      } else {
-        node = document.createTextNode(String(node))
-      }
-    }
-    parent.appendChild(node)
-    if (node.nodeType === 11) {
-      this[GEA_ELEMENT] = ((parent as Element).lastElementChild as HTMLElement | null) ?? null
-    } else if (node.nodeType === 1) {
-      this[GEA_ELEMENT] = node as HTMLElement
-    }
-    const el = this[GEA_ELEMENT] as any
-    if (el) el[GEA_DOM_COMPONENT] = this
-    this.rendered = true
-    this.onAfterRender()
+    renderInto(this, parent, CompiledReactiveComponent.prototype)
   }
 
-  onAfterRender(): void {
-    /* no-op */
-  }
+  // Nothing in it, not a comment either: a build goes by that. See `BUILD_FLAGS` in the plugin.
+  onAfterRender(): void {}
 
   created(_props?: P): void {
     /* no-op */
   }
 
   dispose(): void {
-    this[GEA_DISPOSER].dispose()
-    const e = this[GEA_ELEMENT] as HTMLElement | null
-    if (e && e.parentNode) e.parentNode.removeChild(e)
-    this[GEA_ELEMENT] = null
+    removeComponent(this)
+    leanGone(this)
   }
 
   $(sel: string): Element | null {
-    const e = this[GEA_ELEMENT] as HTMLElement | null
-    return e ? e.querySelector(sel) : null
+    return this[GEA_ELEMENT]?.querySelector(sel) ?? null
   }
 
   $$(sel: string): Element[] {
-    const e = this[GEA_ELEMENT] as HTMLElement | null
-    return e ? Array.from(e.querySelectorAll(sel)) : []
+    return [...(this[GEA_ELEMENT]?.querySelectorAll(sel) ?? [])]
   }
 }
 

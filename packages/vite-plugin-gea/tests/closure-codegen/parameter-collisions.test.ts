@@ -35,7 +35,8 @@ for (const [path, expression] of Object.entries({
 })) {
   test(`row disposer does not shadow d in ${path}`, () => {
     const code = compile(component(expression))
-    assert.match(code, /\((?:d|__geaItemObservable), idx, d1\) =>/)
+    // A row that is one of several nodes also takes the entry it fills.
+    assert.match(code, /\((?:d|__geaItemObservable), idx, d1(?:, __entry)?\) =>/)
   })
 }
 
@@ -50,7 +51,7 @@ test('fallback names skip occupied suffixes and protect free references', () => 
   const code = compile(component('this.rows.map(idx => <span key={idx.id}>{d + d1 + idx1 + idx.label}</span>)'))
   assert.match(code, /\(__geaItemObservable, idx2, d2\) =>/)
   assert.match(code, /d \+ d1 \+ idx1/)
-  assert.match(code, /d2\.add\(off\)/)
+  assert.match(code, /itemRows\(root, null, this, "rows", \(idx, idx2\) => idx\.id, __ki_L0, d2\)/)
 })
 
 test('ordinary row names keep the original signature', () => {
@@ -96,22 +97,26 @@ test('row locals cannot redeclare callback bindings, including inside a map bran
     const code = compile(
       component(prefix + 'this.rows.map((root, el0) => <span key={root.id}>{root.label + el0}</span>)'),
     )
-    // The conditional branch uses the runtime list. The compiled list
-    // tracks the rendered position separately so a move updates the text.
-    if (prefix) assert.match(code, /readItem\(__geaItemObservable\)\.label \+ _row\d*/)
-    else assert.match(code, /readItem\(__geaItemObservable\)\.label \+ readItem\(_row\d*\)/)
+    // Both lists track the rendered position separately, so a move updates
+    // the text.
+    assert.match(code, /readItem\(__geaItemObservable\)\.label \+ readItem\(_row\d*\)/)
   }
 })
 
 test('destructured rows keep the index separate from the generated item', () => {
   const code = compile(component('this.rows.map(({ id, label }, item) => <span key={id}>{label + item}</span>)'))
-  assert.match(code, /const __k = item1\.id/)
+  assert.match(code, /itemRows\(root, null, this, "rows", \(item1, item\) => item1\.id, rowIndexed\(__ki_L0\), d, /)
+  assert.match(code, /readItem\(__geaItemObservable\)\.label \+ readItem\(item\)/)
 })
 
 test('a map branch uses the enclosing disposer even when the item is called d', () => {
+  // A row that reads its component is disposed with it.
+  const owned = compile(component('this.show && this.rows.map(d => <span key={d.id}>{d.label + this.show}</span>)'))
+  assert.match(owned, /const __rd = d1\.child\(\)/)
+  // A row that reads nothing from it belongs to the list that shows it.
   const code = compile(component(`this.show && this.rows.map(d => ${row})`))
-  assert.match(code, /const __rd = d1\.child\(\)/)
-  assert.match(code, /reactiveTextValue\(t\d+, d1, this, \(\) => readItem\(__geaItemObservable\)\.label\)/)
+  assert.match(code, /const __rd = createDisposer\(\)/)
+  assert.match(code, /reactiveTextValue\(marker\d+, d1, this, \(\) => readItem\(__geaItemObservable\)\.label\)/)
 })
 
 test('branch key and row share destructured bindings without shadowing the index', () => {
@@ -119,7 +124,7 @@ test('branch key and row share destructured bindings without shadowing the index
     component('this.show && this.rows.map(({ id, label }, item) => <span key={id}>{label + item}</span>)'),
   )
   assert.match(code, /const __k = item1\.id/)
-  assert.match(code, /readItem\(__geaItemObservable\)\.label \+ item/)
+  assert.match(code, /readItem\(__geaItemObservable\)\.label \+ readItem\(item\)/)
 })
 
 test('row bindings shadow template aliases only within the callback', () => {

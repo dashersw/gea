@@ -93,6 +93,20 @@ describe('Link', () => {
     container.remove()
   })
 
+  it('shows nothing for a boolean given as its content', async () => {
+    const { Router, Link } = await loadModules()
+    const router = new Router({})
+    for (const content of [true, false]) {
+      const { el, container } = renderLink(Link, { to: '/', children: content })
+      assert.equal(el.textContent, '', String(content))
+      container.remove()
+    }
+    const { el, container } = renderLink(Link, { to: '/', children: 0 })
+    assert.equal(el.textContent, '0')
+    router.dispose()
+    container.remove()
+  })
+
   it('renders label text', async () => {
     const { Router, Link } = await loadModules()
     const router = new Router({})
@@ -108,6 +122,81 @@ describe('Link', () => {
     const router = new Router({})
     const { el, container } = renderLink(Link, { to: '/', label: 'Home', class: 'nav-link' })
     assert.ok((el.getAttribute('class') ?? '').includes('nav-link'))
+
+    router.dispose()
+    container.remove()
+  })
+
+  it('follows the props it was given', async () => {
+    const { Router, Link } = await loadModules()
+    const { Store } = await import('../src/store')
+    const router = new Router({ '/': () => document.createElement('div') })
+    const store = new Store({
+      to: '/a',
+      label: 'A',
+      cls: 'nav',
+      target: undefined,
+      rel: undefined,
+      exact: false,
+    }) as any
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const link = new Link()
+    link[GEA_SET_PROPS]({
+      to: () => store.to,
+      label: () => store.label,
+      class: () => store.cls,
+      target: () => store.target,
+      rel: () => store.rel,
+      exact: () => store.exact,
+    })
+    link.render(container)
+    const el = link.el as HTMLAnchorElement
+    const shown = () =>
+      [
+        el.getAttribute('href'),
+        el.textContent,
+        el.getAttribute('class'),
+        el.getAttribute('target'),
+        el.getAttribute('rel'),
+      ]
+        .map(String)
+        .join(' | ')
+    assert.equal(shown(), '/a | A | nav | null | null')
+
+    store.to = '/b'
+    store.label = 'B'
+    store.cls = 'tab'
+    store.target = '_blank'
+    store.rel = 'noopener'
+    await flush()
+    assert.equal(shown(), '/b | B | tab | _blank | noopener')
+
+    store.cls = null
+    store.target = undefined
+    store.rel = undefined
+    await flush()
+    assert.equal(shown(), '/b | B | null | null | null')
+
+    // Whether the link is the active one depends on where it leads.
+    router.push('/b/more')
+    await flush()
+    assert.equal(el.getAttribute('class'), 'active')
+    assert.ok(el.hasAttribute('data-active'))
+
+    store.to = '/c'
+    await flush()
+    assert.equal(el.getAttribute('class'), null)
+    assert.ok(!el.hasAttribute('data-active'))
+
+    store.to = '/b'
+    store.cls = 'tab'
+    await flush()
+    assert.equal(el.getAttribute('class'), 'tab active')
+
+    store.exact = true
+    await flush()
+    assert.equal(el.getAttribute('class'), 'tab')
 
     router.dispose()
     container.remove()

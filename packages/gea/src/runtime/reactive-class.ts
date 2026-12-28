@@ -11,7 +11,37 @@ import { bind } from './bind'
  * single-token → direct classList.add/remove with a string `prev`.
  *
  * Slow path (multi-token strings, arrays, objects) still uses Set-diff.
+ *
+ * A class name holds no white space, so every text is split at it wherever
+ * it comes from: a string, an item of an array, a key of an object. An array
+ * can hold arrays and objects in turn.
  */
+
+// The characters that separate class names in HTML: tab, line feed, form
+// feed, carriage return, space.
+function spaced(text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i)
+    if (c === 32 || c === 9 || c === 10 || c === 12 || c === 13) return true
+  }
+  return false
+}
+
+function names(v: unknown, into: Set<string>): void {
+  if (v == null || v === false || v === true || v === '') return
+  if (Array.isArray(v)) {
+    for (let i = 0; i < v.length; i++) names(v[i], into)
+  } else if (typeof v === 'object') {
+    for (const k in v as Record<string, unknown>) {
+      if ((v as Record<string, unknown>)[k]) names(k, into)
+    }
+  } else {
+    const text = String(v)
+    if (!spaced(text)) into.add(text)
+    else for (const t of text.split(/[ \t\n\f\r]+/)) if (t) into.add(t)
+  }
+}
+
 export function reactiveClass(
   el: Element,
   d: Disposer,
@@ -32,7 +62,7 @@ export function classWriter(el: Element): (v: unknown) => void {
     // leaves the intrinsic without one. Equivalent: every branch that reaches
     // `next` has `v` either nullish/false (→ '') or a string (→ `text`).
     const text = typeof v === 'string' ? (v as string) : ''
-    if (v == null || v === false || v === '' || (typeof v === 'string' && text.indexOf(' ') === -1)) {
+    if (v == null || v === false || v === '' || (typeof v === 'string' && !spaced(text))) {
       const next = v == null || v === false ? '' : text
       if (typeof prev === 'string') {
         if (prev === next) return
@@ -48,15 +78,7 @@ export function classWriter(el: Element): (v: unknown) => void {
     }
     // Slow path: multi-token string / array / object → Set diff.
     const next = new Set<string>()
-    if (typeof v === 'string') {
-      for (const t of v.split(/\s+/)) if (t) next.add(t)
-    } else if (Array.isArray(v)) {
-      for (const t of v) if (t) next.add(String(t))
-    } else if (typeof v === 'object') {
-      for (const k in v as Record<string, unknown>) {
-        if ((v as Record<string, unknown>)[k]) next.add(k)
-      }
-    }
+    names(v, next)
     if (typeof prev === 'string') {
       if (prev) el.classList.remove(prev)
     } else if (prev) {

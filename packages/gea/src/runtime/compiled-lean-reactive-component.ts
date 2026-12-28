@@ -1,6 +1,5 @@
 import { CompiledComponent } from './compiled-component'
-import { createLeanProxy, leanObserve, leanObserveDirect } from './compiled-lean-store'
-import { GEA_OBSERVE_DIRECT } from './internal-symbols'
+import { createLeanProxy, leanGone, leanObserve } from './compiled-lean-store'
 import type { Change } from '../store'
 
 /** Same observer shape as the compiled stores; see `compiled-store.ts`. */
@@ -14,12 +13,13 @@ export class CompiledLeanReactiveComponent<
     return createLeanProxy(this)
   }
 
-  observe(pathOrProp: string | readonly string[], handler: Handler): () => void {
-    return leanObserve(this, pathOrProp, handler)
+  observe(pathOrProp: string | readonly string[], handler: Handler, internal?: symbol): () => void {
+    return leanObserve(this, pathOrProp, handler, internal)
   }
 
-  [GEA_OBSERVE_DIRECT](prop: string, handler: (value: any) => void): () => void {
-    return leanObserveDirect(this, prop, handler)
+  dispose(): void {
+    super.dispose()
+    leanGone(this)
   }
 }
 

@@ -4,9 +4,10 @@ import { t } from '../../utils/babel-interop.ts'
 /**
  * Emit DOM-walk expression. Two modes:
  *
- *   1. No walkKinds (fallback): `root.childNodes[a].childNodes[b]...`
- *      — safe for any DOM structure but slower in V8 (childNodes returns a
- *      live NodeList; [N] is indexed access with bounds check on every call).
+ *   1. No walkKinds (fallback): each step is the child at an index, among
+ *      all the child nodes. The first is `.firstChild`, one of the next few
+ *      `.firstChild.nextSibling...`, and one further on `.childNodes[N]`,
+ *      which makes a live NodeList for the element.
  *
  *   2. With walkKinds (per-step element-aware): emit
  *      `root.firstElementChild.nextElementSibling.firstElementChild...` for
@@ -20,6 +21,9 @@ import { t } from '../../utils/babel-interop.ts'
  * over repeated `childNodes[n]` where the template shape allows it — fewer
  * live NodeList touches and cheaper indexing in V8.
  */
+/** How far from the first child a child is still reached through `nextSibling`: each step is 12 more bytes. */
+const SIBLING_STEPS = 3
+
 export function emitWalkExpr(
   root: Expression,
   walk: number[],
@@ -53,8 +57,12 @@ export function emitWalkExpr(
       // Deeply nested templates have many childNodes[0] steps (first child
       // of td, first child of a, etc.).
       // Using `firstChild` saves ~50ns per step → ~350μs per 1k rows script.
-      if (i === 0) {
+      // A child near the start is reached from the first one, sibling by
+      // sibling: the same node as `childNodes[i]`, with no list of the
+      // children made for every element the template is cloned into.
+      if (i <= SIBLING_STEPS) {
         out = t.memberExpression(out, t.identifier('firstChild'))
+        for (let n = i; n--; ) out = t.memberExpression(out, t.identifier('nextSibling'))
       } else {
         out = t.memberExpression(t.memberExpression(out, t.identifier('childNodes')), t.numericLiteral(i), true)
       }

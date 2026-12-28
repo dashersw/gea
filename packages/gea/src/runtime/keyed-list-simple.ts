@@ -1,11 +1,13 @@
 import { GEA_PROXY_RAW } from './symbols'
 import type { Change } from '../store'
-import { GEA_DIRTY, GEA_DIRTY_PROPS, prepareDirtyFields } from './dirty-symbols'
+import { GEA_DIRTY_PROPS, prepareDirtyFields, rowChanged, rowShown } from './dirty-symbols'
 import type { Disposer } from './disposer'
 import { lis } from './keyed-list/lis'
+import { entriesOfOneKey, keysRepeat, type Linked } from './keyed-list/one-key'
+import { GEA_SAME_KEY } from './keyed-list-symbols'
 import type { ItemObservable } from './keyed-list/types'
 import type { WrapListUpdate } from './keyed-list/with-list-sync'
-import { subscribe } from './subscribe'
+import { followRows, listRows } from './list-rows'
 
 // A top-level FUNCTION DECLARATION, not a `const` holding an arrow: an
 // unannotated module-scope callable const has no sealed binding subject
@@ -19,28 +21,56 @@ function unwrap<V>(v: V): V {
 }
 
 /** `T` is the item type, knowable at each call site — mirrors `Entry<T>` in `./keyed-list/types`. */
-interface SimpleEntry<T> {
+export interface SimpleEntry<T> {
   key: any
   item: T
   element: Element
   disposer?: Disposer
   obs?: ItemObservable<T> | null
+  /** The row's index, for a row that shows it. */
+  position?: ItemObservable<number>
 }
 
-export interface SimpleKeyedListConfig<T> {
+export interface SimpleKeyedListConfig<T, E extends SimpleEntry<T> = SimpleEntry<T>> {
   container: Element
   anchor: Comment
   disposer: Disposer
   root: any
-  path: readonly string[]
+  /** Either a static path on `root` (`['items']`) OR a getter returning the array. */
+  path: readonly string[] | (() => T[])
   key: (item: T, idx: number) => any
-  createEntry: (item: T, idx: number) => SimpleEntry<T>
-  patchEntry: (entry: SimpleEntry<T>, item: T, idx: number) => void
-  onItemRemove?: (entry: SimpleEntry<T>) => void
-  onByKeyCreated?: (byKey: Map<any, SimpleEntry<T>>) => void
+  createEntry: (item: T, idx: number) => E
+  patchEntry: (entry: E, item: T, idx: number) => void
+  onItemRemove?: (entry: E) => void
+  onByKeyCreated?: (byKey: Map<any, E>) => void
 }
 
-export function keyedListSimple<T>(cfg: SimpleKeyedListConfig<T>, wrap?: WrapListUpdate<T>): void {
+/**
+ * What a list does with its rows when they can go on in another list: see
+ * `keyed-list`. A list without it disposes of a row as it takes it out.
+ */
+export interface RowExchange<T, E> {
+  /** The list lets go of `entry`. True when another list took it: its node stays where that list put it. */
+  out(entry: E): boolean
+  /** The list lets go of every one of `entries` at once. */
+  outAll(entries: E[]): void
+  /**
+   * Follows the array in place of the list, and gives what stops that, or
+   * nothing when the list is to follow it. `rows` gives the rows as they stand.
+   */
+  follow(update: (arr: T[], changes?: Change[]) => void, rows: () => E[]): (() => void) | undefined
+}
+
+// An array a getter works out, as a filtered one, is shown after the lists
+// that read the written array itself: `listRows` runs such a list once every
+// other list told at the same time has had its turn.
+const later = (): void => {}
+
+export function keyedListSimple<T, E extends SimpleEntry<T> = SimpleEntry<T>>(
+  cfg: SimpleKeyedListConfig<T, E>,
+  wrap?: WrapListUpdate<T>,
+  x?: RowExchange<T, E>,
+): void {
   const container = cfg.container
   const anchor = cfg.anchor
   const disposer = cfg.disposer
@@ -50,339 +80,204 @@ export function keyedListSimple<T>(cfg: SimpleKeyedListConfig<T>, wrap?: WrapLis
   const createEntry = cfg.createEntry
   const patchEntry = cfg.patchEntry
   const onItemRemove = cfg.onItemRemove
-  let entries: SimpleEntry<T>[] = []
-  const byKey = new Map<any, SimpleEntry<T>>()
+  let entries: E[] = []
+  const byKey = new Map<any, E>()
   if (cfg.onByKeyCreated) cfg.onByKeyCreated(byKey)
 
   const resolveArr = (): T[] => {
     let v = root
-    for (let i = 0; i < path.length; i++) {
-      if (v == null) return []
-      v = v[path[i]]
-    }
+    if (typeof path === 'function') v = path()
+    else
+      for (let i = 0; i < path.length; i++) {
+        if (v == null) return []
+        v = v[path[i]]
+      }
     return Array.isArray(v) ? v : []
   }
 
-  const cleanupEntry = (entry: SimpleEntry<T>): void => {
+  const removeEntry = (entry: E): void => {
     if (onItemRemove) onItemRemove(entry)
-    entry.disposer?.dispose()
-  }
-
-  const removeEntry = (entry: SimpleEntry<T>): void => {
-    cleanupEntry(entry)
     byKey.delete(entry.key)
+    if (x) {
+      if (x.out(entry)) return
+    } else entry.disposer?.dispose()
     if (entry.element.parentNode) entry.element.parentNode.removeChild(entry.element)
   }
 
-  const firstArr = resolveArr()
-  if (firstArr.length > 0) {
-    const frag = container.ownerDocument!.createDocumentFragment()
-    for (let i = 0; i < firstArr.length; i++) {
-      const item = firstArr[i]
-      const entry = createEntry(item, i)
-      entries.push(entry)
-      byKey.set(entry.key, entry)
-      frag.appendChild(entry.element)
-      if (item && typeof item === 'object') {
-        ;(item as any)[GEA_DIRTY] = false
-        ;(item as any)[GEA_DIRTY_PROPS]?.clear()
-      }
+  // Two rows have one key: see `keyed-list/one-key`.
+  let shared = false
+  // A row that was not shown before, for `item`.
+  const make = (item: T, idx: number): E => {
+    const entry = createEntry(item, idx)
+    const before = byKey.get(entry.key)
+    if (before) {
+      shared = true
+      ;(entry as Linked)[GEA_SAME_KEY] = before
     }
-    container.insertBefore(frag, anchor)
+    byKey.set(entry.key, entry)
+    const raw = unwrap(item) as any
+    if (raw && typeof raw === 'object') rowShown(raw, true)
+    return entry
   }
 
-  let prevArrRef: T[] = firstArr
-
-  const patchDirtyItems = (arr: T[]): boolean => {
-    let patched = false
-    const raw = (arr as any)[GEA_PROXY_RAW] || arr
-    for (let i = 0; i < raw.length; i++) {
-      const item = raw[i]
-      if (item && typeof item === 'object' && item[GEA_DIRTY]) {
-        patchEntry(entries[i], item, i)
-        item[GEA_DIRTY] = false
-        item[GEA_DIRTY_PROPS]?.clear()
-        entries[i].item = item
-        patched = true
-      }
-    }
-    return patched
+  // A row is out of date when another object took its place, or when it was
+  // written to since it was last shown.
+  const stale = (e: E, item: T): boolean => {
+    const raw = unwrap(item) as any
+    return e.item !== raw || !!(raw && typeof raw === 'object' && rowChanged(raw))
   }
 
+  // `all`: the row is shown as its object stands, whatever was noted of it.
+  const refresh = (e: E, item: T, idx: number, all?: boolean): void => {
+    const raw = unwrap(item) as any
+    const marked = raw && typeof raw === 'object'
+    // A replaced row can differ in any field, not only in those written since.
+    if (marked && (all || e.item !== raw)) raw[GEA_DIRTY_PROPS]?.clear()
+    patchEntry(e, item, idx)
+    if (marked) rowShown(raw)
+  }
+
+  const whole = (e: E, item: T, idx: number): void => refresh(e, item, idx, true)
+
+  const bySharedKeys = (arr: T[]): void => {
+    entries = entriesOfOneKey(entries, arr, keyFn, createEntry, whole, removeEntry, container, anchor)
+    shared = keysRepeat(byKey as Map<unknown, E>, entries)
+  }
+
+  // The list goes by the keys: it compares the array with the rows it shows.
+  // What it is told with only names the rows that were written to.
   const reconcile = (arr: T[], changes?: Change[]): void => {
     prepareDirtyFields(changes)
-    if (arr === prevArrRef && entries.length === arr.length) {
-      let structural = false
-      let aipuOnly = changes && changes.length > 0
-      if (changes && changes.length > 0) {
-        for (let i = 0; i < changes.length; i++) {
-          const change = changes[i]
-          if (
-            change.type === 'append' ||
-            change.type === 'remove' ||
-            change.type === 'delete' ||
-            change.type === 'reorder'
-          ) {
-            structural = true
-            aipuOnly = false
-            break
-          }
-          if (!change.aipu) aipuOnly = false
-          else structural = true
-        }
-      }
-
-      if (aipuOnly && changes!.length > 1 && changes!.length < 3) {
-        const a = changes![0].arix as number
-        const b = changes![1].arix as number
-        if (a >= 0 && b >= 0 && a < entries.length && b < entries.length && a !== b) {
-          const entryA = entries[a]
-          const entryB = entries[b]
-          const newAKey = keyFn(arr[a], a)
-          const newBKey = keyFn(arr[b], b)
-          if (entryA.key === newBKey && entryB.key === newAKey) {
-            const refB = entryB.element.nextSibling
-            container.insertBefore(entryB.element, entryA.element)
-            if (refB) container.insertBefore(entryA.element, refB)
-            else container.appendChild(entryA.element)
-            entries[a] = entryB
-            entries[b] = entryA
-            if (unwrap(arr[a]) !== entryB.item) patchEntry(entryB, arr[a], a)
-            if (unwrap(arr[b]) !== entryA.item) patchEntry(entryA, arr[b], b)
-            prevArrRef = arr
-            return
-          }
-        }
-      }
-
-      if (!structural) {
-        patchDirtyItems(arr)
-        return
-      }
-    }
-
-    if (entries.length === arr.length && changes && changes.length > 0) {
-      let structural = false
-      for (let i = 0; i < changes.length; i++) {
-        const change = changes[i]
-        if (
-          change.type === 'append' ||
-          change.type === 'remove' ||
-          change.type === 'delete' ||
-          change.type === 'reorder' ||
-          change.aipu
-        ) {
-          structural = true
-          break
-        }
-      }
-      if (!structural && patchDirtyItems(arr)) {
-        prevArrRef = arr
-        return
-      }
-    }
-
-    if (changes && changes.length > 0 && entries.length < arr.length) {
-      let onlyAppends = true
-      let appendCount = 0
-      for (let i = 0; i < changes.length; i++) {
-        if (changes[i].type !== 'append') {
-          onlyAppends = false
-          break
-        }
-        appendCount += (changes[i].count as number) || 0
-      }
-      if (onlyAppends && appendCount === arr.length - entries.length) {
-        const start = entries.length
-        const frag = container.ownerDocument!.createDocumentFragment()
-        for (let i = start; i < arr.length; i++) {
-          const entry = createEntry(arr[i], i)
-          entries.push(entry)
-          byKey.set(entry.key, entry)
-          frag.appendChild(entry.element)
-        }
-        container.insertBefore(frag, anchor)
-        prevArrRef = arr
-        return
-      }
-    }
-
-    if (changes && changes.length > 0 && entries.length > arr.length) {
-      let onlyRemoves = true
-      let totalRemoved = 0
-      for (let i = 0; i < changes.length; i++) {
-        const change = changes[i]
-        if (change.type !== 'remove') {
-          onlyRemoves = false
-          break
-        }
-        totalRemoved += (change.count as number) || 0
-      }
-      if (onlyRemoves && entries.length - arr.length === totalRemoved) {
-        if (changes.length < 2 && (changes[0].count as number) === 1) {
-          const idx = changes[0].start as number
-          if (idx >= 0 && idx < entries.length) {
-            removeEntry(entries[idx])
-            entries.splice(idx, 1)
-          }
-          prevArrRef = arr
-          return
-        }
-        const removed: number[] = []
-        for (let i = 0; i < changes.length; i++) {
-          const start = changes[i].start as number
-          const count = changes[i].count as number
-          for (let j = 0; j < count; j++) removed.push(start + j)
-        }
-        removed.sort((a, b) => b - a)
-        for (let i = 0; i < removed.length; i++) {
-          const idx = removed[i]
-          if (idx >= 0 && idx < entries.length) {
-            removeEntry(entries[idx])
-            entries.splice(idx, 1)
-          }
-        }
-        prevArrRef = arr
-        return
-      }
-    }
-
+    if (shared) return bySharedKeys(arr)
     const newLen = arr.length
     const oldLen = entries.length
 
-    if (oldLen === 0 && newLen > 0) {
-      const nextEntries = new Array<SimpleEntry<T>>(newLen)
-      const frag = container.ownerDocument!.createDocumentFragment()
-      for (let i = 0; i < newLen; i++) {
-        const entry = createEntry(arr[i], i)
-        nextEntries[i] = entry
-        byKey.set(entry.key, entry)
-        frag.appendChild(entry.element)
+    // The rows at the start and at the end that stay: the object that stood
+    // there, not written to since, or another one with the key of the row.
+    // Only the rows between them are looked up by their keys. `moved`: the
+    // row stands at another index than it did, and a key can name the index.
+    const rows = unwrap(arr) as T[]
+    const stays = (e: E, i: number, moved?: boolean): boolean => {
+      const old = stale(e, rows[i])
+      if (old || moved) {
+        if (keyFn(arr[i], i) !== e.key) return false
+        if (old) refresh(e, arr[i], i)
       }
-      container.insertBefore(frag, anchor)
-      entries = nextEntries
-      prevArrRef = arr
-      return
+      return true
+    }
+    let start = 0
+    let oldEnd = oldLen
+    let newEnd = newLen
+    const moved = newLen !== oldLen
+    while (start < oldEnd && start < newEnd && stays(entries[start], start)) start++
+    while (oldEnd > start && newEnd > start && stays(entries[oldEnd - 1], newEnd - 1, moved)) {
+      oldEnd--
+      newEnd--
+    }
+    const count = newEnd - start
+    const gone = oldEnd - start
+    if (!count && !gone) return
+
+    const between = new Array<E>(count)
+    const done = (): void => {
+      entries = entries.slice(0, start).concat(between, entries.slice(oldEnd))
+    }
+    const newKeys = new Array<any>(count)
+    // None of the rows between is shown: each is made, and each that was between is taken out.
+    let fresh = true
+    for (let i = 0; i < count; i++) {
+      if (byKey.has((newKeys[i] = keyFn(arr[start + i], start + i)))) fresh = false
     }
 
-    const newKeys = new Array<any>(newLen)
-    for (let i = 0; i < newLen; i++) newKeys[i] = keyFn(arr[i], i)
-
-    if (newLen === 0) {
-      for (let i = 0; i < oldLen; i++) cleanupEntry(entries[i])
-      container.textContent = ''
-      container.appendChild(anchor)
-      entries = []
-      byKey.clear()
-      prevArrRef = arr
-      return
-    }
-
-    if (newLen === oldLen) {
-      let diffA = -1
-      let diffB = -1
-      let diffCount = 0
-      for (let i = 0; i < newLen; i++) {
-        if (entries[i].key !== newKeys[i]) {
-          if (diffCount === 0) diffA = i
-          else if (diffCount === 1) diffB = i
-          diffCount++
-          if (diffCount > 2) break
+    if (fresh) {
+      // Every row goes, and the container has the rows and the anchor only:
+      // they are taken out at once.
+      const all = gone === oldLen && container.childNodes.length === oldLen + 1
+      if (all) {
+        for (let i = 0; i < oldLen; i++) {
+          if (onItemRemove) onItemRemove(entries[i])
+          if (!x) entries[i].disposer?.dispose()
         }
-      }
-      if (diffCount === 2 && entries[diffA].key === newKeys[diffB] && entries[diffB].key === newKeys[diffA]) {
-        const entryA = entries[diffA]
-        const entryB = entries[diffB]
-        const refB = entryB.element.nextSibling
-        container.insertBefore(entryB.element, entryA.element)
-        if (refB) container.insertBefore(entryA.element, refB)
-        else container.appendChild(entryA.element)
-        entries[diffA] = entryB
-        entries[diffB] = entryA
-        if (unwrap(arr[diffA]) !== entryB.item) patchEntry(entryB, arr[diffA], diffA)
-        if (unwrap(arr[diffB]) !== entryA.item) patchEntry(entryA, arr[diffB], diffB)
-        prevArrRef = arr
-        return
-      }
-    }
-
-    if (oldLen > 0 && newLen > 0 && container.childNodes.length === oldLen + 1) {
-      let disjoint = true
-      for (let i = 0; i < newLen; i++) {
-        if (byKey.has(newKeys[i])) {
-          disjoint = false
-          break
-        }
-      }
-      if (disjoint) {
-        for (let i = 0; i < oldLen; i++) cleanupEntry(entries[i])
+        if (x) x.outAll(entries)
         byKey.clear()
-        const nextEntries = new Array<SimpleEntry<T>>(newLen)
-        const nextNodes = new Array<Node>(newLen + 1)
-        for (let i = 0; i < newLen; i++) {
-          const entry = createEntry(arr[i], i)
-          nextEntries[i] = entry
-          nextNodes[i] = entry.element
-          byKey.set(entry.key, entry)
-        }
-        nextNodes[newLen] = anchor
-        ;(container as any).replaceChildren(...nextNodes)
-        entries = nextEntries
-        prevArrRef = arr
-        return
+      } else {
+        for (let i = oldEnd - 1; i >= start; i--) removeEntry(entries[i])
       }
+      const frag = container.ownerDocument!.createDocumentFragment()
+      for (let i = 0; i < count; i++) frag.appendChild((between[i] = make(arr[start + i], start + i)).element)
+      if (all) (container as any).replaceChildren(frag, anchor)
+      else container.insertBefore(frag, oldEnd < oldLen ? entries[oldEnd].element : anchor)
+      return done()
     }
 
     for (let i = 0; i < oldLen; i++) (entries[i] as any)._i = i
-    const newToOld = new Array<number>(newLen)
+    // Where each row between was shown, counted from `start`: -1 for a new one.
+    const newToOld = new Array<number>(count)
     // A 0/1 number vector, not `boolean[]`. geatsc settles an element carrier
     // for this vector that disagrees with the exact primitive-Boolean fact it
     // derives for `!seenOld[i]`, and aborts the whole compile. Numbers carry
     // the same one-bit state with a representation it can settle.
     const seenOld: number[] = []
-    for (let i = 0; i < oldLen; i++) seenOld.push(0)
-    for (let i = 0; i < newLen; i++) {
+    for (let i = 0; i < gone; i++) seenOld.push(0)
+    for (let i = 0; i < count; i++) {
       const existing = byKey.get(newKeys[i])
+      let oldIdx = -1
       if (existing) {
-        const oldIdx = (existing as any)._i as number
-        newToOld[i] = oldIdx
+        oldIdx = ((existing as any)._i as number) - start
+        // The array has the key twice: a row that stays has it, or one found
+        // before. Nothing was moved yet.
+        if (oldIdx < 0 || oldIdx >= gone || seenOld[oldIdx]) return bySharedKeys(arr)
         seenOld[oldIdx] = 1
-      } else {
-        newToOld[i] = -1
       }
+      newToOld[i] = oldIdx
     }
 
-    for (let i = oldLen - 1; i >= 0; i--) {
-      if (seenOld[i] === 0) removeEntry(entries[i])
+    for (let i = gone - 1; i >= 0; i--) {
+      if (seenOld[i] === 0) removeEntry(entries[start + i])
     }
 
     const stable = new Set(lis(newToOld))
-    const nextEntries = new Array<SimpleEntry<T>>(newLen)
-    let nextRef: Node = anchor
-    for (let i = newLen - 1; i >= 0; i--) {
+    let nextRef: Node = oldEnd < oldLen ? entries[oldEnd].element : anchor
+    for (let i = count - 1; i >= 0; i--) {
       const oldIdx = newToOld[i]
-      let entry: SimpleEntry<T>
-      if (oldIdx === -1) {
-        entry = createEntry(arr[i], i)
-        byKey.set(entry.key, entry)
+      const at = start + i
+      let entry: E
+      if (oldIdx < 0) {
+        entry = make(arr[at], at)
         container.insertBefore(entry.element, nextRef)
       } else {
-        entry = entries[oldIdx]
-        if (entry.item !== unwrap(arr[i])) patchEntry(entry, arr[i], i)
-        if (entry.element.parentNode !== container) container.insertBefore(entry.element, nextRef)
-        else if (!stable.has(i)) container.insertBefore(entry.element, nextRef)
+        entry = entries[start + oldIdx]
+        if (stale(entry, rows[at])) refresh(entry, arr[at], at)
+        if (entry.element.parentNode !== container || !stable.has(i)) container.insertBefore(entry.element, nextRef)
       }
-      nextEntries[i] = entry
+      between[i] = entry
       nextRef = entry.element
     }
-
-    entries = nextEntries
-    prevArrRef = arr
+    done()
   }
 
-  const update = wrap ? wrap(reconcile, container) : reconcile
-  const off = subscribe(root, path, (_value: any, changes?: Change[]) => {
-    update(resolveArr(), changes)
-  })
-  disposer.add(off)
+  const firstArr = resolveArr()
+  if (firstArr.length) reconcile(firstArr)
+
+  // A row that shows its index reads it from `position`. Rows of one list
+  // all have it or none does.
+  const place = (arr: T[], changes?: Change[]): void => {
+    reconcile(arr, changes)
+    for (let i = 0; i < entries.length; i++) {
+      const position = entries[i].position
+      if (!position) return
+      if (position.current !== i) {
+        position.current = i
+        position._fire()
+      }
+    }
+  }
+
+  const update = wrap ? wrap(place, container, disposer) : place
+  disposer.add(
+    (x && x.follow(update, () => entries)) ||
+      (typeof path === 'function'
+        ? listRows<T>(path, update, '', later).stop
+        : followRows(root, path, (arr: T[], changes?: Change[]) => update(Array.isArray(arr) ? arr : [], changes))),
+  )
 }

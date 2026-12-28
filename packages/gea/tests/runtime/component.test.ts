@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { afterEach, beforeEach, describe, it } from 'node:test'
 import { flushMicrotasks, installDom } from '../../../../tests/helpers/jsdom-setup'
+import { CompiledComponent } from '../../src/runtime/compiled-component'
 import { CompiledReactiveComponent } from '../../src/runtime/compiled-reactive-component'
 import { Component } from '../../src/runtime/component'
 import { createDisposer } from '../../src/runtime/disposer'
@@ -182,6 +183,28 @@ describe('Component runtime shell', () => {
       assert.equal(host.textContent, expected, mode)
     }
   })
+
+  for (const Base of [Component, CompiledReactiveComponent, CompiledComponent] as any[]) {
+    it(`shows nothing for a boolean a template gives, alone or in an array, in ${Base.name}`, () => {
+      class Gives extends Base {
+        [GEA_CREATE_TEMPLATE](): any {
+          return (this as any).given
+        }
+      }
+      for (const [given, expected] of [
+        [false, ''],
+        [true, ''],
+        [['a', false, 0, true, 'b'], 'a0b'],
+        [0, '0'],
+      ] as const) {
+        const host = document.createElement('div')
+        const app = new Gives()
+        app.given = given
+        app.render(host)
+        assert.equal(host.textContent, expected, String(given))
+      }
+    })
+  }
 
   it('sets el, rendered, DOM back-reference, and runs onAfterRender after insertion', () => {
     const calls: string[] = []

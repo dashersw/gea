@@ -109,7 +109,8 @@ test('each list uses its own field order, including computed writes and dynamic 
         }
       }`
     const code = await transformGeaSourceToEvalBody(source, '/virtual/App.jsx')
-    assert.equal(code.match(/const __mask =/g)?.length, 2)
+    // Two of the lists are handed the fields that were written, as bits.
+    assert.equal(code.match(/, __mask\) =>/g)?.length, 2)
     assert.match(code, /readItem\(.*?\)\[store.column\]/)
     for (const Base of [CompiledStore, CompiledLeanStore]) {
       class Model extends Base {
@@ -163,7 +164,19 @@ test('each list uses its own field order, including computed writes and dynamic 
 test('wide rows fall back before a property bit could wrap', async () => {
   for (const count of [30, 31, 33]) {
     const fields = Array.from({ length: count }, (_, i) => `<b>{r.f${i}}</b>`).join('')
+    // A list that is written out in place keeps a bit for each field of a row.
     const code = await transformGeaSourceToEvalBody(
+      `import { Component } from '@geajs/core'
+      import store from './store'
+      export default class App extends Component {
+        template() {return <div>{store.rows.map(r=><span key={r.id}>${fields}</span>)}</div>}
+      }`,
+      '/virtual/App.jsx',
+    )
+    assert.equal(code.includes(', __mask) =>'), count === 30)
+    assert.equal(code.includes('.has("f0")'), count > 30)
+    // One that the list of the runtime shows goes by the names of the fields.
+    const shared = await transformGeaSourceToEvalBody(
       `import { Component } from '@geajs/core'
       export default class App extends Component {
         rows = []
@@ -171,12 +184,13 @@ test('wide rows fall back before a property bit could wrap', async () => {
       }`,
       '/virtual/App.jsx',
     )
-    assert.equal(code.includes('const __mask ='), count === 30)
-    assert.equal(code.includes('.has("f0")'), count > 30)
+    assert.ok(shared.includes('keyedListSimple('))
+    assert.ok(!shared.includes('const __mask ='))
+    assert.ok(shared.includes('.has("f0")'))
   }
 })
 
-test('indexed list writes retain previous values, metadata and async batching for late observers', async () => {
+test('indexed list writes retain previous values, metadata and async batching for the handlers of the application', async () => {
   const restore = installDom()
   try {
     const source = `import { Store } from '@geajs/core'
@@ -213,9 +227,10 @@ test('indexed list writes retain previous values, metadata and async batching fo
     const batches: any[][] = []
     const root: any[][] = []
     store.observe('bins', () => {}, bindings.GEA_PROXY_RAW)
-    store.replenish()
+    // A handler hears of what is written after it was passed to `observe`.
     store.observe('bins', (_: unknown, changes: any[]) => batches.push(changes))
     store.observe('', (_: unknown, changes: any[]) => root.push(changes))
+    store.replenish()
     assert.equal(batches.length, 0)
     await flushMicrotasks()
     assert.equal(batches.length, 1)

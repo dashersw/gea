@@ -55,8 +55,7 @@ export type MountResult<P> = ComponentInstance<P> | null
 /** Anything `.then`-able resolving to a lazy-loaded component reference. */
 type LazyRef<P> = PromiseLike<LazyModule<P>>
 
-function isClassLike<P>(fn: ComponentCtor<P> | null | undefined): fn is ComponentClass<P> {
-  if (typeof fn !== 'function') return false
+function isClassLike<P>(fn: ComponentCtor<P>): fn is ComponentClass<P> {
   // ES class: not callable without `new`. An arrow function has no `.prototype`
   // at all, so its absence rules out a class immediately.
   //
@@ -123,59 +122,38 @@ function mountResolved<P>(
   anchor?: Node | null,
   owner?: ComponentInstance<unknown>,
 ): MountResult<P> {
-  if (isClassLike(Ctor)) {
-    const inst = new Ctor()
+  if (typeof Ctor !== 'function') return null
+  const isClass = isClassLike(Ctor)
+  // Plain function: pass disposer as second arg so fn component's internal
+  // reactive wiring (reactiveText, etc.) can register cleanup.
+  const out = isClass
+    ? new Ctor()
+    : (Ctor as ComponentFn<P>)(createComponentProps<P>(props, undefined, disposer), disposer)
+  if (!out || typeof out !== 'object') return null
+
+  // Use duck-typing instead of instanceof to survive HMR proxies / cross-realm.
+  if (isClass || looksLikeComponentInstance<P>(out)) {
+    const inst = out as ComponentInstance<P>
     if (owner) inst[GEA_PARENT_COMPONENT] = owner
     // Registered before the child mounts: if `created()` or the template
     // throws, the scope that was mounting it still disposes what it built.
     disposer.add(() => inst.dispose())
-    const setProps = inst[GEA_SET_PROPS]
-    if (typeof setProps === 'function') setProps.call(inst, props)
-    inst.render(parent)
-    if (anchor && inst.el && anchor.parentNode === parent) {
-      parent.insertBefore(inst.el, anchor)
-      if (anchor.parentNode) anchor.parentNode.removeChild(anchor)
-    }
+    inst[GEA_SET_PROPS]?.(props)
+    // A function can give a component that it rendered itself.
+    if (isClass || !inst.rendered) inst.render(parent)
+    if (anchor && inst.el && anchor.parentNode === parent) parent.replaceChild(inst.el, anchor)
     return inst
   }
 
-  // Plain function — pass disposer as second arg so fn component's internal
-  // reactive wiring (reactiveText, etc.) can register cleanup.
-  if (typeof Ctor === 'function') {
-    const liveProps = createComponentProps<P>(props)
-    const out = Ctor(liveProps, disposer)
-    // Use duck-typing instead of instanceof to survive HMR proxies / cross-realm.
-    if (out && typeof out === 'object') {
-      if (looksLikeComponentInstance<P>(out)) {
-        const inst = out
-        if (owner) inst[GEA_PARENT_COMPONENT] = owner
-        disposer.add(() => inst.dispose())
-        inst[GEA_SET_PROPS]?.(props)
-        if (!inst.rendered) inst.render(parent)
-        if (anchor && inst.el && anchor.parentNode === parent) {
-          parent.insertBefore(inst.el, anchor)
-          if (anchor.parentNode) anchor.parentNode.removeChild(anchor)
-        }
-        return inst
-      }
-      // Node check by nodeType (1=Element, 11=DocumentFragment, 8=Comment, 3=Text)
-      if (typeof out.nodeType === 'number') {
-        const node: Node = out
-        if (anchor && anchor.parentNode === parent) {
-          parent.insertBefore(node, anchor)
-          anchor.parentNode.removeChild(anchor)
-        } else {
-          parent.appendChild(node)
-        }
-        disposer.add(() => {
-          if (node.parentNode) node.parentNode.removeChild(node)
-        })
-        return null
-      }
-    }
-    return null
+  // Node check by nodeType (1=Element, 11=DocumentFragment, 8=Comment, 3=Text)
+  const node = out as Node
+  if (typeof node.nodeType === 'number') {
+    if (anchor && anchor.parentNode === parent) parent.replaceChild(node, anchor)
+    else parent.appendChild(node)
+    disposer.add(() => {
+      node.parentNode?.removeChild(node)
+    })
   }
-
   return null
 }
 
@@ -188,7 +166,7 @@ export function mount<P>(
   owner?: ComponentInstance<unknown>,
 ): MountResult<P> | PromiseLike<MountResult<P>> {
   // Lazy: a thenable/Promise resolves to a class or fn.
-  if (Ctor && typeof Ctor === 'object' && 'then' in Ctor && typeof Ctor.then === 'function') {
+  if (typeof Ctor === 'object' && typeof Ctor?.then === 'function') {
     return Ctor.then((resolved) => {
       const r: ComponentCtor<P> | null | undefined = isLazyModuleWrapper(resolved) ? resolved.default : resolved
       return mountResolved(r, parent, props, disposer, anchor, owner)

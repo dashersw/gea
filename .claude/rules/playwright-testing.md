@@ -27,6 +27,18 @@ For one example, set:
 E2E_PROJECT=sheet-editor npx playwright test --config=tests/e2e/playwright.config.ts --project=sheet-editor
 ```
 
+## What a release ships: `GEA_BUILT=1`
+
+The default run serves each example from a Vite dev server with `@geajs/core` and `@geajs/ui` aliased to their sources. It never loads the built packages, and a dev server never drops what an application does not use of the runtime. Before a release, run the projects on production builds from the built packages as well:
+
+```bash
+npm run build
+GEA_BUILT=1 E2E_PROJECT=todo npx playwright test --config=tests/e2e/playwright.config.ts --project=todo
+npm run test:e2e:built   # every project
+```
+
+With `GEA_BUILT=1` the aliases in `examples/shared/vite-config-base.ts` are off, every HTML page of the example is built for production (`tests/e2e/build-example.mjs`) and the build is served with `vite preview`. Projects marked `served` in `tests/e2e/examples.mjs` (SSR, no-build pages, the playground) keep their dev server and take the built packages.
+
 ## Workers (`E2E_WORKERS`)
 
 Default is **10** workers locally and **4** on GitHub Actions. Override: `E2E_WORKERS=16 npx playwright test --config=tests/e2e/playwright.config.ts`.

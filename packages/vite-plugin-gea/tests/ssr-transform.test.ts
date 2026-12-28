@@ -32,6 +32,7 @@ test('root component in .map() compiles into inline keyed-list mounting', () => 
   assert.doesNotMatch(output.code, /keyedList\(/)
   assert.doesNotMatch(output.code, /_rescue/)
   assert.match(output.code, /mount\(TodoItem/)
-  assert.doesNotMatch(output.code, /const __kl_key =/)
-  assert.match(output.code, /__kl_byKey\.get\(raw\[i\]\.id\)/)
+  // The list of the runtime whose rows follow their item shows it, by the key as it is written.
+  assert.match(output.code, /itemRows\(\w+, null, todoStore, "todos", \(todo, \w+\) => todo\.id, /)
+  assert.doesNotMatch(output.code, /__kl_/)
 })

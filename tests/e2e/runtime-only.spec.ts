@@ -146,3 +146,91 @@ test.describe('runtime-only todo app', () => {
     await expect(page.locator('.todo-item')).toHaveCount(2)
   })
 })
+
+test.describe('runtime-only router', () => {
+  test.beforeEach(async ({ page }) => {
+    await page.goto('/router.html')
+    await expect(page.locator('.routed')).toBeVisible()
+  })
+
+  test('shows the page of the path it was opened at', async ({ page }) => {
+    await expect(page.locator('main h2')).toHaveText('Home')
+    await expect(page.locator('.where')).toHaveText('/')
+    await expect(page.locator('nav a.active')).toHaveText('Home')
+  })
+
+  test('a handler passed to observe is called when the path changes', async ({ page }) => {
+    await page.locator('nav a', { hasText: 'About' }).click()
+    await expect(page.locator('main h2')).toHaveText('About')
+    await expect(page.locator('.where')).toHaveText('/about')
+    await expect(page.locator('nav a.active')).toHaveText('About')
+    expect(new URL(page.url()).pathname).toBe('/router.html/about')
+  })
+
+  test('a path with a parameter, and one with no page', async ({ page }) => {
+    await page.locator('nav a', { hasText: 'User 7' }).click()
+    await expect(page.locator('main h2')).toHaveText('User 7')
+    await page.locator('nav a', { hasText: 'Nowhere' }).click()
+    await expect(page.locator('main h2')).toHaveText('Not found')
+    await expect(page.locator('nav a.active')).toHaveText('Nowhere')
+  })
+
+  test('back and forward', async ({ page }) => {
+    await page.locator('nav a', { hasText: 'About' }).click()
+    await page.locator('nav a', { hasText: 'User 7' }).click()
+    await expect(page.locator('main h2')).toHaveText('User 7')
+    await page.goBack()
+    await expect(page.locator('main h2')).toHaveText('About')
+    await page.goForward()
+    await expect(page.locator('main h2')).toHaveText('User 7')
+    await expect(page.locator('.where')).toHaveText('/users/7')
+  })
+
+  // The router file brings no runtime of its own: its view and its links
+  // are components of the runtime the page loaded, and follow its stores.
+  test('the view and the links of the router file follow the stores of the page', async ({ page }) => {
+    await page.evaluate(() => {
+      const { Component, Store } = (window as any).gea
+      const { RouterView, Link } = (window as any).geaRouter
+      const setProps = Symbol.for('gea.component.setProps')
+      const mount = (Tag: any, id: string, props: Record<string, () => unknown>) => {
+        const host = document.body.appendChild(document.createElement('div'))
+        host.id = id
+        const component = new Tag()
+        component[setProps](props)
+        component.render(host)
+      }
+      class Home extends Component {
+        template() {
+          return `<b id="${this.id}">home view</b>`
+        }
+      }
+      class About extends Component {
+        template() {
+          return `<b id="${this.id}">about view</b>`
+        }
+      }
+      const labels = new Store({ about: 'About' })
+      ;(window as any).labels = labels
+      mount(RouterView, 'view', { routes: () => ({ '/': Home, '/about': About }) })
+      mount(Link, 'links', { to: () => '/about', label: () => labels.about, class: () => 'plain' })
+      mount(Link, 'links-home', { to: () => '/', label: () => 'Home', exact: () => true })
+    })
+    await expect(page.locator('#view')).toHaveText('home view')
+    await expect(page.locator('#links a')).toHaveText('About')
+    await expect(page.locator('#links a')).toHaveAttribute('class', 'plain')
+    await expect(page.locator('#links-home a')).toHaveAttribute('class', 'active')
+
+    await page.locator('#links a').click()
+    await expect(page.locator('#view')).toHaveText('about view')
+    await expect(page.locator('#links a')).toHaveAttribute('class', 'plain active')
+    await expect(page.locator('#links-home a')).not.toHaveAttribute('class', 'active')
+    // The component of the page was told through `observe`, by the same router.
+    await expect(page.locator('.where')).toHaveText('/about')
+
+    await page.evaluate(() => {
+      ;(window as any).labels.about = 'About us'
+    })
+    await expect(page.locator('#links a')).toHaveText('About us')
+  })
+})

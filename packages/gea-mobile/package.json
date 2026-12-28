@@ -42,6 +42,7 @@
   "license": "MIT",
   "sideEffects": [
     "*.css",
+    "./src/index.ts",
     "./src/setup.ts"
   ],
   "exports": {

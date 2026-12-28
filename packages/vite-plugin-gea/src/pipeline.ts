@@ -71,6 +71,8 @@ export interface CompilerContext {
   isFunctionComponentModule: (filePath: string) => boolean
   resolveImportPath: (importer: string, source: string) => string | null
   resolveClassModule?: ResolveClassModule
+  /** The list field of the file `source` names, as `importer` imports it, when it is written out as a list store. */
+  listStoreField?: (importer: string, source: string) => string | undefined
   registerStoreModule: (filePath: string) => void
   registerComponentModule: (filePath: string) => void
 }
@@ -230,6 +232,7 @@ export function transform(
         directClassComponents: knownClassComponentImports,
         directFactoryComponents: knownFactoryComponentImports,
         resolveClassModule: ctx.resolveClassModule,
+        listStoreField: ctx.listStoreField && ((from: string) => ctx.listStoreField!(sourceFile, from)),
         enableTinyReactiveComponents: !isServe,
         embedded: ctx.embedded,
         sourceMaps: true,

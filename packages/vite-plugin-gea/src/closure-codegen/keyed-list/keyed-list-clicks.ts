@@ -1,6 +1,7 @@
 import { t } from '../../utils/babel-interop.ts'
 import { walkJsxToTemplate, type Slot } from '../generator.ts'
-import type { CachedTemplate } from '../emit/template-decl.ts'
+import { templateWrapper, type CachedTemplate } from '../emit/template-decl.ts'
+import { placeSlots } from '../emit/template-positions.ts'
 import type { EmitContext } from '../emit/emit-context.ts'
 import type { SharedRowHandler } from './keyed-list-shared-handlers.ts'
 
@@ -27,12 +28,15 @@ export function planRowClicks(
   }
   // Clone the marker with its element. Re-walking child indices at click
   // time would silently redirect actions after a sibling was inserted.
-  const { html } = walkJsxToTemplate(row, {
+  const marked = walkJsxToTemplate(row, {
     emitEventDataAttr: true,
     directFnComponents: ctx.directFnComponents,
     bindings: ctx.bindings,
+    web: ctx.web,
   })
-  template.parse.arguments[0] = t.stringLiteral(html)
+  // The same markup as the row's template, so the same places.
+  if (marked.probe !== undefined) placeSlots(marked, marked.probe, templateWrapper(marked.html), false, row)
+  template.parse.arguments[0] = t.stringLiteral(marked.html)
   ctx.importsNeeded.add('rowClickHandler')
   return captures
 }

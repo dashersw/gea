@@ -68,7 +68,26 @@ function installSelectValue(): void {
   })
 }
 
+/** linkedom keeps the text on each side of a character reference apart:
+ *  `a &amp; b` is three text nodes there and one in a browser. A compiled
+ *  template finds its nodes by their position among their siblings, so text
+ *  that a browser would read as one node is merged after each parse. */
+function installTextMerging(): void {
+  let proto = Object.getPrototypeOf(parseHTML('<template></template>').document.querySelector('template'))
+  while (proto && !Object.getOwnPropertyDescriptor(proto, 'innerHTML')) proto = Object.getPrototypeOf(proto)
+  const inner = proto && Object.getOwnPropertyDescriptor(proto, 'innerHTML')
+  if (!inner?.set || (inner.set as { merges?: boolean }).merges) return
+  const set = function (this: Element, markup: string): void {
+    inner.set!.call(this, markup)
+    this.normalize()
+    ;(this as Partial<HTMLTemplateElement>).content?.normalize()
+  }
+  ;(set as { merges?: boolean }).merges = true
+  Object.defineProperty(proto, 'innerHTML', { ...inner, set })
+}
+
 installSelectValue()
+installTextMerging()
 
 // Install DOM globals at module import so user modules loaded via
 // `ssrLoadModule` after this module see `document` at template-eval time.

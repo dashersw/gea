@@ -10,6 +10,7 @@ import type {
 import { readFileSync } from 'node:fs'
 import { dirname, relative } from 'node:path'
 
+import { listStoreFieldOf } from './list-store-imports.ts'
 import { propWrites } from './prop-writes.ts'
 import { parseModule } from '../../parse/parser.ts'
 import { generate, t, traverse } from '../../utils/babel-interop.ts'
@@ -23,7 +24,12 @@ import {
 import { parameterNames } from '../emit/emit-context.ts'
 import { extractTemplateJsx, findTemplateMethod } from '../generator.ts'
 import { extractPrecedingStatements, foldEarlyReturnGuards } from './transform-template-methods.ts'
-import { collectDirectFnComponentParams, collectDirectFnComponents, collectDirectFnStringProps } from '../transform.ts'
+import {
+  collectDirectFnComponentParams,
+  collectDirectFnComponents,
+  collectDirectFnStringProps,
+  listStoreImportsOf,
+} from '../transform.ts'
 import {
   assertNoReassignedTemplateLocals,
   canUseStaticCompiledComponent,
@@ -66,6 +72,7 @@ export function transformStaticRootMount(
   source: string,
   filePath: string,
   resolveImportPath: (importer: string, source: string) => string | null,
+  web = true,
 ): StaticRootMountTransformResult | null {
   if (!source.includes('.render') || !source.includes('new ')) return null
 
@@ -90,7 +97,7 @@ export function transformStaticRootMount(
 
   let factory: StaticTemplateFactory | null
   try {
-    factory = createStaticTemplateFactory(resolved, '__gea_root0', filePath, resolveImportPath)
+    factory = createStaticTemplateFactory(resolved, '__gea_root0', filePath, resolveImportPath, web)
   } catch {
     // Inlining is only an optimization. Without it the root component goes
     // through the pipeline on its own, which reports any compile error
@@ -182,6 +189,7 @@ function createStaticTemplateFactory(
   tplName: string,
   mountFilePath: string,
   resolveImportPath: (importer: string, source: string) => string | null,
+  web: boolean,
 ): StaticTemplateFactory | null {
   let source: string
   try {
@@ -220,6 +228,7 @@ function createStaticTemplateFactory(
   }
 
   const ctx = createEmitContext()
+  ctx.web = web
   const watchFiles = new Set<string>()
   ctx.directFnComponents = collectDirectFnComponents(ast)
   ctx.directFnComponentParams = collectDirectFnComponentParams(ast, ctx.directFnComponents)
@@ -227,6 +236,15 @@ function createStaticTemplateFactory(
   ctx.directFnFactoryAliases = new Map()
   ctx.directClassComponents = new Set()
   ctx.directFactoryComponents = new Set()
+  // A function component from another file shows no list here: it has no cleanup to hand one.
+  if (web) {
+    ctx.listStoreImports = listStoreImportsOf(ast, (from) => {
+      const file = from.startsWith('.') ? resolveImportPath(componentPath, from) : null
+      if (!file) return
+      watchFiles.add(file)
+      return listStoreFieldOf(file, resolveImportPath)
+    })
+  }
 
   const importedFns: ImportedStaticFunction[] = []
   if (!collectImportedStaticFunctionComponents(ast, componentPath, resolveImportPath, ctx, importedFns, watchFiles)) {

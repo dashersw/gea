@@ -47,6 +47,8 @@ The `key` prop is **required** for efficient list diffing. Gea uses `applyListCh
 
 Only the DOM nodes that actually changed are touched — unchanged items stay in place.
 
+Give each row a key of its own where you can. Two rows with one key, the same object twice in the array or two objects with one id, are each shown and kept, but such a list is compared row by row at every change. A class that a row takes from its key, as in `class={{ on: store.selected === item.id }}`, is given to every row that has the key. A write to the field a key comes from is followed: the row is shown under its new key, with the classes and the content a fresh render would give it.
+
 The `key` value defaults to `item.id` when present. You can use any property as the key:
 
 ```jsx

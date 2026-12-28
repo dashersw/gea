@@ -8,9 +8,10 @@ const __dirname = dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = resolve(__dirname, '../..')
 
 /**
- * Serves `/vendor/gea-runtime.js` from `packages/gea/dist/gea-runtime.js` and
- * `/vendor/babel.min.js` from `tests/e2e/vendor/babel.min.js` so runtime-only
- * examples avoid CDN fetches during dev and e2e.
+ * Serves `/vendor/gea-runtime.js` and `/vendor/gea-router.js` from
+ * `packages/gea/dist` and `/vendor/babel.min.js` from
+ * `tests/e2e/vendor/babel.min.js` so runtime-only examples avoid CDN fetches
+ * during dev and e2e.
  */
 export function runtimeOnlyVendorPlugin(): Plugin {
   return {
@@ -18,15 +19,16 @@ export function runtimeOnlyVendorPlugin(): Plugin {
     configureServer(server) {
       server.middlewares.use((req, res, next) => {
         const pathname = req.url?.split('?')[0] ?? ''
-        if (pathname === '/vendor/gea-runtime.js') {
+        if (pathname === '/vendor/gea-runtime.js' || pathname === '/vendor/gea-router.js') {
+          const file = `packages/gea/dist/${pathname.slice('/vendor/'.length)}`
           try {
-            const buf = readFileSync(resolve(REPO_ROOT, 'packages/gea/dist/gea-runtime.js'))
+            const buf = readFileSync(resolve(REPO_ROOT, file))
             res.setHeader('Content-Type', 'application/javascript; charset=utf-8')
             res.end(buf)
           } catch {
             res.statusCode = 404
             res.setHeader('Content-Type', 'text/plain; charset=utf-8')
-            res.end('packages/gea/dist/gea-runtime.js not found — run: npm run build -w @geajs/core')
+            res.end(`${file} not found — run: npm run build -w @geajs/core`)
           }
           return
         }

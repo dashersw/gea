@@ -8,11 +8,11 @@ Vite plugin that powers [Gea](https://www.npmjs.com/package/@geajs/core)'s compi
 ## Installation
 
 ```bash
-npm install @geajs/core@^1.5.4
-npm install -D @geajs/vite-plugin@^1.5.4 vite@^8
+npm install @geajs/core@^1.5.5
+npm install -D @geajs/vite-plugin@^1.5.5 vite@^8
 ```
 
-Upgrade the plugin and core together. The plugin generates imports from `@geajs/core/compiler-runtime` that require core 1.5.4 or later in the 1.x series. Projects that supply core through a Vite alias can omit the npm peer.
+Upgrade the plugin and core together. The plugin generates imports from `@geajs/core/compiler-runtime` that require core 1.5.5 or later in the 1.x series. Projects that supply core through a Vite alias can omit the npm peer.
 
 ## Configuration
 
@@ -27,6 +27,14 @@ export default defineConfig({
 ```
 
 That's it. No configuration options are needed — the plugin handles everything automatically.
+
+### `runtime`
+
+Six parts of the store runtime are included in a build only when they are used: `observe` (`store.observe(path, handler)` on a compiled store), `collections` (a `Map`, `Set` or `Date` in a store), `frozen` (frozen or sealed objects, and keys defined with `Object.defineProperty`), `silent` (`store.silent(fn)`), `methods` (a method that changes or searches an array in a store, such as `push`, `splice`, `sort` or `indexOf`) and `keys` (`delete` of a key of an object in a store, and `Object.hasOwn`, `hasOwnProperty` or `Object.getOwnPropertyDescriptor` asked of one). The plugin adds a part for every module it compiles that names what the part is for. Pass `geaPlugin({ runtime: ['observe'] })`, or `runtime: 'all'`, when only code the plugin does not compile needs a part, such as a script loaded apart from the bundle or a dependency that receives your store. A page that needs a part its build left out throws an error that names the part and this option.
+
+### Component libraries
+
+Build a library of Gea components with `@geajs/core` and its subpaths external. The compiled components import the runtime helpers from `@geajs/core/compiler-runtime`, so the application supplies the one copy of the runtime. The library needs a `@geajs/core` at least as new as the plugin that compiled it.
 
 ## What It Does
 

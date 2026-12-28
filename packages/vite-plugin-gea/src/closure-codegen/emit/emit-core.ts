@@ -6,7 +6,14 @@ import { emitWalkExpr } from '../utils/dom-walk.ts'
 import type { EmitContext } from './emit-context.ts'
 import { emitEventInstall } from './emit-event-install.ts'
 import { emitSlot } from './emit-slot.ts'
-import { buildTemplateClone, canShareTemplateParser, emitTemplateDecl, type CachedTemplate } from './template-decl.ts'
+import {
+  buildTemplateClone,
+  canShareTemplateParser,
+  emitTemplateDecl,
+  templateWrapper,
+  type CachedTemplate,
+} from './template-decl.ts'
+import { placeSlots } from './template-positions.ts'
 import { normalizeEventAttrName, walkJsxToTemplate, type Slot, type TemplateSpec } from '../generator.ts'
 import { templateSpecToIr } from '../ir.ts'
 
@@ -35,6 +42,7 @@ export function compileJsxToBlockWithSlots(
     emitEventDataAttr: false,
     directFnComponents: ctx.directFnComponents,
     bindings: ctx.bindings,
+    web: ctx.web,
   })
   const isFragment = t.isJSXFragment(jsxRoot)
   // Two kinds of wrap:
@@ -42,11 +50,14 @@ export function compileJsxToBlockWithSlots(
   //      missing element; after wrap they need +[0] to descend into the span.
   //  (b) Fragment root: walks are ALREADY relative to the fragment's children,
   //      which become the span's children. No shift needed.
-  if (isFragment) {
+  const wrapped = isFragment || !spec.html.startsWith('<') || spec.html.startsWith('<!--')
+  if (wrapped) {
     spec.html = '<span style="display:contents">' + spec.html + '</span>'
-  } else if (!spec.html.startsWith('<') || spec.html.startsWith('<!--')) {
-    spec.html = '<span style="display:contents">' + spec.html + '</span>'
-    for (const slot of spec.slots) slot.walk = [0, ...slot.walk]
+    if (!isFragment) for (const slot of spec.slots) slot.walk = [0, ...slot.walk]
+  }
+  if (spec.probe !== undefined) {
+    const probe = wrapped ? '<span style="display:contents">' + spec.probe + '</span>' : spec.probe
+    placeSlots(spec, probe, templateWrapper(spec.html), wrapped, jsxRoot)
   }
   if (ctx.irTemplates && ctx.currentIrComponent && ctx.currentIrRuntimeBase) {
     ctx.irTemplates.push({
@@ -67,7 +78,9 @@ export function compileJsxToBlockWithSlots(
   // conditional, mount) mutate the parent's childNodes list and would shift
   // literal-index walks for subsequent slots.
   const walkCache = new Map<string, string>()
-  for (const slot of spec.slots) emitWalkCapture(slot, stmts, false, walkCache)
+  // A row is written again from its walks: they stay whole there.
+  const short = !!ctx.web && (!ctx._inKeyedListRow || !!ctx.oneShotProps)
+  for (const slot of spec.slots) emitWalkCapture(slot, stmts, false, walkCache, short)
   // Start each compileJsxToBlock with a fresh pending-events bucket so
   // nested templates don't leak events into the parent's delegateEvent calls.
   const savedPending = ctx._pendingEvents
@@ -77,7 +90,16 @@ export function compileJsxToBlockWithSlots(
   ctx._inputValueExprByEventSlot = findInputValueReconciliations(spec)
   ctx._documentClickDelegateInstalled = false
   // ── Phase 2: emit slot wiring using hoisted captures ──
-  for (const slot of spec.slots) emitSlot(slot, stmts, ctx)
+  // The value of a <select> is applied after everything inside it: which
+  // option it selects depends on the options there are.
+  const held: Slot[] = []
+  const inside = (outer: number[], inner: number[]) => outer.every((step, i) => inner[i] === step)
+  for (const slot of spec.slots) {
+    while (held.length && !inside(held[held.length - 1].walk, slot.walk)) emitSlot(held.pop()!, stmts, ctx)
+    if (ctx.web && slot.kind === 'value' && slot.payload?.tag === 'select') held.push(slot)
+    else emitSlot(slot, stmts, ctx)
+  }
+  while (held.length) emitSlot(held.pop()!, stmts, ctx)
   // Phase 3: write delegated handlers directly onto the DOM nodes.
   // Keyed lists install each event type once outside the row factory.
   let clickInstalls: Set<Statement> | undefined
@@ -147,8 +169,11 @@ export function compileJsxToBlockWithSlots(
   ctx._pendingEvents = savedPending
   ctx._documentClickDelegateInstalled = savedDocumentClickDelegateInstalled
   stmts.push(t.returnStatement(t.identifier('root')))
+  const block = t.blockStatement(stmts)
+  // A row is tidied when the list is done with it.
+  if (short) tidyBlock(block)
   return {
-    block: t.blockStatement(stmts),
+    block,
     slots: spec.slots,
     clickInstalls,
     template: template && { ...template, declaration: declarations[0] },
@@ -181,6 +206,8 @@ export function emitWalkCapture(
   stmts: Statement[],
   skipEventWalks = false,
   walkCache?: Map<string, string>,
+  /** Start from the nearest node that is captured already. */
+  short = false,
 ): void {
   // Skip event-walk decls when the container-scoped dispatcher is active —
   // nothing reads `evtN` if per-row `el.__on_type = handler` writes are
@@ -214,11 +241,7 @@ export function emitWalkCapture(
       t.variableDeclaration('const', [
         t.variableDeclarator(
           t.identifier(name),
-          emitWalkExpr(
-            t.identifier('root'),
-            slot.payload.appendOnly.parentWalk,
-            slot.payload.appendOnly.parentWalkKinds,
-          ),
+          walkFrom(slot.payload.appendOnly.parentWalk, slot.payload.appendOnly.parentWalkKinds, short, walkCache),
         ),
       ]),
     )
@@ -243,10 +266,27 @@ export function emitWalkCapture(
   }
   stmts.push(
     t.variableDeclaration('const', [
-      t.variableDeclarator(t.identifier(name), emitWalkExpr(t.identifier('root'), walk, walkKinds)),
+      t.variableDeclarator(t.identifier(name), walkFrom(walk, walkKinds, short, walkCache)),
     ]),
   )
   walkCache?.set(key, name)
+}
+
+// Every walk is captured before anything is put into the template, so the
+// nodes stand to each other as the walks say.
+function walkFrom(walk: number[], walkKinds: any, short: boolean, captured?: Map<string, string>): Expression {
+  if (short && captured) {
+    const at = (path: number[]): string | undefined =>
+      [...captured].find(([key]) => key.startsWith(`[${JSON.stringify(path)},`))?.[1]
+    const last = walk[walk.length - 1]
+    const before = last > 0 ? at([...walk.slice(0, -1), last - 1]) : undefined
+    if (before) return t.memberExpression(t.identifier(before), t.identifier('nextSibling'))
+    for (let i = walk.length - 1; i > 0; i--) {
+      const parent = at(walk.slice(0, i))
+      if (parent) return emitWalkExpr(t.identifier(parent), walk.slice(i))
+    }
+  }
+  return emitWalkExpr(t.identifier('root'), walk, walkKinds)
 }
 
 function walkCacheKey(walk: number[], walkKinds?: unknown[]): string {
@@ -255,4 +295,88 @@ function walkCacheKey(walk: number[], walkKinds?: unknown[]): string {
 
 function emitWalkAlias(name: string, existing: string, stmts: Statement[]): void {
   stmts.push(t.variableDeclaration('const', [t.variableDeclarator(t.identifier(name), t.identifier(existing))]))
+}
+
+// The emitters name every node and every handler of a template apart, so
+// each can go on without knowing of the others. What is left of that in a
+// finished block is taken out here: a second name for one node, and a name
+// for a handler that is put on its element once.
+
+const NODE = /^(?:el|evt|marker|anchor|parent|t)\d+$/
+const HANDLER = /^h\d+$/
+
+/** Visits each reference to `name` in `node`, with a way to put another node there. Names a property has are none. */
+function references(node: t.Node, name: string, visit: (put: (to: Expression) => void, inner: boolean) => void): void {
+  const walk = (parent: any, inner: boolean): void => {
+    for (const key of t.VISITOR_KEYS[parent.type] ?? []) {
+      if (
+        key === 'property' &&
+        (t.isMemberExpression(parent) || t.isOptionalMemberExpression(parent)) &&
+        !parent.computed
+      )
+        continue
+      if (key === 'key' && !parent.computed) continue
+      const value = parent[key]
+      const step = (child: any, put: (to: Expression) => void): void => {
+        if (!child) return
+        if (t.isIdentifier(child, { name })) visit(put, inner)
+        else if (!t.isFunction(child)) walk(child, inner)
+        // A branch has templates of its own, which name their nodes alike.
+        else if (!declares(child, name)) walk(child, true)
+      }
+      if (Array.isArray(value)) value.forEach((child, i) => step(child, (to) => (value[i] = to)))
+      else
+        step(value, (to) => {
+          if (t.isObjectProperty(parent)) parent.shorthand = false
+          parent[key] = to
+        })
+    }
+  }
+  walk(node, false)
+}
+
+function declares(node: t.Node, name: string): boolean {
+  let found = false
+  t.traverseFast(node, (child) => {
+    if (t.isVariableDeclarator(child) || t.isFunctionDeclaration(child) || t.isClassDeclaration(child))
+      found ||= !!child.id && name in t.getBindingIdentifiers(child.id)
+    if (t.isFunction(child)) found ||= child.params.some((param) => name in t.getBindingIdentifiers(param))
+  })
+  return found
+}
+
+function lone(stmt: Statement): { name: string; init: Expression } | null {
+  if (!t.isVariableDeclaration(stmt, { kind: 'const' }) || stmt.declarations.length !== 1) return null
+  const { id, init } = stmt.declarations[0]
+  return t.isIdentifier(id) && init ? { name: id.name, init } : null
+}
+
+export function tidyBlock(block: BlockStatement): void {
+  const body = block.body
+  for (let i = 0; i < body.length; i++) {
+    const found = lone(body[i])
+    if (!found) continue
+    const { name, init } = found
+    const alias = NODE.test(name) && t.isIdentifier(init) && (NODE.test(init.name) || init.name === 'root')
+    const handler = HANDLER.test(name) && (t.isArrowFunctionExpression(init) || t.isFunctionExpression(init))
+    if (!alias && !handler) continue
+    const uses: { put: (to: Expression) => void; inner: boolean; stmt: Statement }[] = []
+    for (const stmt of body) {
+      if (stmt !== body[i]) references(stmt, name, (put, inner) => uses.push({ put, inner, stmt }))
+    }
+    // A closure can stand where the other name is another node.
+    if (uses.some((use) => use.inner)) continue
+    if (handler && !(uses.length === 1 && isInstall(uses[0].stmt, name))) continue
+    for (const { put } of uses) put(handler ? init : t.cloneNode(init, true))
+    body.splice(i--, 1)
+  }
+}
+
+/** `node.key = name` */
+function isInstall(stmt: Statement, name: string): boolean {
+  return (
+    t.isExpressionStatement(stmt) &&
+    t.isAssignmentExpression(stmt.expression, { operator: '=' }) &&
+    t.isIdentifier(stmt.expression.right, { name })
+  )
 }

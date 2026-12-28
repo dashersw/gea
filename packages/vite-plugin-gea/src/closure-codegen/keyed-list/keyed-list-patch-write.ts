@@ -2,6 +2,8 @@ import type { Expression, IfStatement, Statement } from '@babel/types'
 
 import { t } from '../../utils/babel-interop.ts'
 
+import { attrWrite } from '../utils/attr-write.ts'
+import { textWrite } from '../utils/child-text.ts'
 import { emitWalkExpr } from '../utils/dom-walk.ts'
 import type { WalkKind } from './keyed-list-walks.ts'
 
@@ -10,7 +12,15 @@ type PatchKind = 'text' | 'attr' | 'value'
 export type PatchWriteResult =
   | { kind: 'keep' }
   | { kind: 'drop' }
-  | { kind: 'write'; field: string; patchStmt: IfStatement; initStmt: Statement; deadBindings: string[] }
+  | {
+      kind: 'write'
+      field: string
+      patchStmt: IfStatement
+      initStmt: Statement
+      deadBindings: string[]
+      /** Runtime helpers the write calls: the caller imports them. */
+      helpers: string[]
+    }
 
 export interface PatchWriteInput {
   kind: PatchKind
@@ -24,6 +34,8 @@ export interface PatchWriteInput {
   nonDirectTextWalks: Set<string>
   stashSlots: Map<string, number>
   capturePatchTargets: boolean
+  /** A browser build: a boolean shows nothing as text. */
+  web: boolean
 }
 
 export function buildPatchWrite(input: PatchWriteInput): PatchWriteResult {
@@ -37,6 +49,11 @@ export function buildPatchWrite(input: PatchWriteInput): PatchWriteResult {
       : body
   const itemPath = extractItemPath(value, input.itemName)
   if (!itemPath || itemPath.length === 0) return { kind: 'keep' }
+  // In a browser build a read of several steps stays a binding of its own:
+  // it follows every slot on the way, `row.owner` and `owner.name`, and a
+  // write to either reaches it. Only a field of the row itself is written
+  // from the row's patch, which the list calls when that field was written.
+  if (input.web && itemPath.length > 1) return { kind: 'keep' }
   // Non-identifier string keys must retain their exact bracket notation.
   if (itemPath.some((key) => !t.isValidIdentifier(key, false) && !/^(0|[1-9]\d*)$/.test(key))) return { kind: 'keep' }
 
@@ -70,10 +87,10 @@ export function buildPatchWrite(input: PatchWriteInput): PatchWriteResult {
       : (cachedNode ?? t.cloneNode(nodeWalk))
 
   const patchStmt = withDirtyPropGuard(
-    buildPatchStatement(input.kind, input.args, patchNodeExpr, itemAccess, itemPath),
+    buildPatchStatement(input.kind, input.args, patchNodeExpr, itemAccess, itemPath, input.web),
     itemPath,
   )
-  const initStmt = buildInitStatement(input.kind, input.args, initNodeExpr, itemPath)
+  const initStmt = buildInitStatement(input.kind, input.args, initNodeExpr, itemPath, input.web)
   // A comment marker must still be replaced with a Text node before the first write.
   const deadBindings =
     input.capturePatchTargets || (input.kind === 'text' && !isDirectText)
@@ -81,7 +98,14 @@ export function buildPatchWrite(input: PatchWriteInput): PatchWriteResult {
       : input.kind === 'text'
         ? [input.targetName, input.walkName]
         : [input.targetName]
-  return { kind: 'write', field: itemPath[0], patchStmt, initStmt, deadBindings }
+  return {
+    kind: 'write',
+    field: itemPath[0],
+    patchStmt,
+    initStmt,
+    deadBindings,
+    helpers: input.web && input.kind === 'value' ? ['rowValue'] : [],
+  }
 }
 
 function getStashSlot(stashSlots: Map<string, number>, walk: number[]): number {
@@ -99,20 +123,27 @@ function buildPatchStatement(
   lazyCacheExpr: Expression,
   itemAccess: Expression,
   itemPath: string[],
+  web: boolean,
 ): Statement {
   const n = t.identifier('__n')
   if (kind === 'text') {
     return t.blockStatement([
       t.variableDeclaration('const', [t.variableDeclarator(n, lazyCacheExpr)]),
-      t.expressionStatement(
-        t.assignmentExpression('=', t.memberExpression(n, t.identifier('nodeValue')), textValueExpression(itemAccess)),
-      ),
+      ...textWrite(n, itemAccess, web),
     ])
   }
   if (kind === 'value') {
     return t.blockStatement([
       t.variableDeclaration('const', [t.variableDeclarator(n, lazyCacheExpr)]),
-      t.expressionStatement(t.assignmentExpression('=', t.memberExpression(n, t.identifier('value')), itemAccess)),
+      web
+        ? t.expressionStatement(t.callExpression(t.identifier('rowValue'), [n, itemAccess]))
+        : t.expressionStatement(t.assignmentExpression('=', t.memberExpression(n, t.identifier('value')), itemAccess)),
+    ])
+  }
+  if (web) {
+    return t.blockStatement([
+      t.variableDeclaration('const', [t.variableDeclarator(n, lazyCacheExpr)]),
+      ...attrWrite(n, (args[3] as any).value, buildItemAccess(t.identifier('item'), itemPath)),
     ])
   }
   return t.blockStatement([
@@ -137,30 +168,39 @@ function withDirtyPropGuard(stmt: Statement, itemPath: string[]): IfStatement {
   return t.ifStatement(shouldPatch, t.isBlockStatement(stmt) ? stmt : t.blockStatement([stmt]))
 }
 
-function buildInitStatement(kind: PatchKind, args: any[], initNodeExpr: Expression, itemPath: string[]): Statement {
+function buildInitStatement(
+  kind: PatchKind,
+  args: any[],
+  initNodeExpr: Expression,
+  itemPath: string[],
+  web: boolean,
+): Statement {
   const itemParam = t.identifier('item')
   if (kind === 'text') {
     const n = t.identifier('__n')
     return t.blockStatement([
       t.variableDeclaration('const', [t.variableDeclarator(n, initNodeExpr)]),
-      t.expressionStatement(
-        t.assignmentExpression(
-          '=',
-          t.memberExpression(n, t.identifier('nodeValue')),
-          textValueExpression(buildItemAccess(itemParam, itemPath)),
-        ),
-      ),
+      ...textWrite(n, buildItemAccess(itemParam, itemPath), web),
     ])
   }
   if (kind === 'value') {
     return t.blockStatement([
       t.expressionStatement(
-        t.assignmentExpression(
-          '=',
-          t.memberExpression(initNodeExpr, t.identifier('value')),
-          buildItemAccess(itemParam, itemPath),
-        ),
+        web
+          ? t.callExpression(t.identifier('rowValue'), [initNodeExpr, buildItemAccess(itemParam, itemPath)])
+          : t.assignmentExpression(
+              '=',
+              t.memberExpression(initNodeExpr, t.identifier('value')),
+              buildItemAccess(itemParam, itemPath),
+            ),
       ),
+    ])
+  }
+  if (web) {
+    const n = t.identifier('__n')
+    return t.blockStatement([
+      t.variableDeclaration('const', [t.variableDeclarator(n, initNodeExpr)]),
+      ...attrWrite(n, (args[3] as any).value, buildItemAccess(itemParam, itemPath)),
     ])
   }
   return t.blockStatement([
@@ -171,13 +211,6 @@ function buildInitStatement(kind: PatchKind, args: any[], initNodeExpr: Expressi
       ]),
     ),
   ])
-}
-
-function textValueExpression(value: Expression): Expression {
-  return t.templateLiteral(
-    [t.templateElement({ raw: '', cooked: '' }, false), t.templateElement({ raw: '', cooked: '' }, true)],
-    [t.logicalExpression('??', value, t.stringLiteral(''))],
-  )
 }
 
 function buildItemAccess(base: any, itemPath: string[]): Expression {

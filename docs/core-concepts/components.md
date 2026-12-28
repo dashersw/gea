@@ -191,7 +191,9 @@ export default class VideoPlayer extends Component {
 }
 ```
 
-The element is assigned to the component property after render. Use `onAfterRender()` for initialization that needs the DOM node. For the component's root element, use `this.el` instead.
+The element is assigned to the component property after render. Use `onAfterRender()` for initialization that needs the DOM node. For the component's root element, use `this.el` instead. A ref inside a condition is `null` while its element is not in the page.
+
+`onAfterRender()` runs once the component's element is in the page, for a child component as well as for the one `render()` was called on: the element can be measured there. A child is told before the component around it.
 
 ## Rendering
 
@@ -292,6 +294,21 @@ Gea's props follow standard JavaScript semantics. There are no framework-invente
 
 When a parent passes a reactive object or array as a prop, the child receives the parent's proxy directly. Any mutation the child makes is visible to the parent — and to every other component observing that data.
 
+The object a child receives is the value the store has for it, so the child can compare it and look it up:
+
+```jsx
+class TodoRow extends Component {
+  template({ todo }) {
+    return (
+      <li class={{ current: store.selected === todo }}>
+        {todo.title}
+        <button click={() => store.todos.splice(store.todos.indexOf(this.props.todo), 1)}>Remove</button>
+      </li>
+    )
+  }
+}
+```
+
 ```jsx
 // parent.tsx
 import { Component } from '@geajs/core'
@@ -358,6 +375,8 @@ export default class CounterDisplay extends Component {
 If a parent passes `count={this.count}` and the child does `this.props.count = 99`, the child's DOM updates to show `99`, but the parent's state is unchanged. This is standard pass-by-value behavior — the same thing that happens when you reassign a function parameter in plain JavaScript.
 
 When the parent later updates `this.count`, the new value flows down to the child, overwriting the child's local reassignment.
+
+The same holds when the parent builds the value where it passes it, as in `options={{ label: this.label }}` or `rows={this.rows.filter(shown)}`: the child keeps what it assigned until something the parent read to build the value changes.
 
 ### Deep Nesting
 

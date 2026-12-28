@@ -12,6 +12,7 @@ import type {
 
 import { t } from '../../utils/babel-interop.ts'
 import { compilerError } from '../../utils/compile-error.ts'
+import { eventTypeOf } from '../../utils/events.ts'
 
 import {
   canOmitAttrQuotes,
@@ -22,7 +23,8 @@ import {
   normalizeEventAttrName,
   VOID_TAGS,
 } from './generator-attrs.ts'
-import { isJsxOrNullish, isMapWithJsxBody } from './generator-jsx-helpers.ts'
+import { isJsxOrNullish, isListTernary, isMapWithJsxBody } from './generator-jsx-helpers.ts'
+import { PROBE_ATTRIBUTE } from './generator-types.ts'
 import type { Slot, TemplateSpec, WalkOptions } from './generator-types.ts'
 
 export type { Slot, TemplateSpec, WalkOptions } from './generator-types.ts'
@@ -41,9 +43,41 @@ const TERMINAL_CLOSE_UNSAFE_TAGS = new Set([
   'optgroup',
 ])
 
+// An HTML parser reads the content of these elements as text: a comment
+// marker inside one would be shown, not found. The first two decode
+// character references.
+const TEXT_ONLY_TAGS = new Set([
+  'textarea',
+  'title',
+  'style',
+  'script',
+  'xmp',
+  'iframe',
+  'noembed',
+  'noframes',
+  'noscript',
+  'plaintext',
+])
+const ESCAPED_TEXT_TAGS = new Set(['textarea', 'title'])
+
+// Stands after a tag name until the walk is done, with the element's number.
+// U+0000 is not valid in HTML, so no static text or attribute can hold one.
+const MARK = '\0'
+const MARKS = /\0(\d+)\0/g
+
+function escapeText(s: string): string {
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;')
+}
+
 export function walkJsxToTemplate(root: JSXElement | JSXFragment, options: WalkOptions = {}): TemplateSpec {
   const slots: Slot[] = []
   let nextSlot = 0
+  let nextElement = 0
+  /** The numbered elements around the one being emitted, and each one's parent. */
+  const around: number[] = []
+  const parents: number[] = []
+  const web = options.web === true
+  const staticText = (v: string) => (web ? escapeText(v.replace(/\0/g, '')) : v)
 
   /**
    * Recursively emit HTML for a node. `walk` accumulates the childNodes-index
@@ -66,14 +100,17 @@ export function walkJsxToTemplate(root: JSXElement | JSXFragment, options: WalkO
       // reactive slots don't collapse.
       const v = node.value
       if (v.trim() === '' && /\n/.test(v)) return ''
-      return normalizeMultilineJsxText(v)
+      return staticText(normalizeMultilineJsxText(v))
     }
     if (t.isJSXExpressionContainer(node)) {
       const inner = node.expression
       // {} or {/* comment */} — empty slot, emit nothing.
       if (t.isJSXEmptyExpression(inner)) return ''
-      // Conditional: cond ? <A/> : <B/>
-      if (t.isConditionalExpression(inner) && (isJsxOrNullish(inner.consequent) || isJsxOrNullish(inner.alternate))) {
+      // Conditional: cond ? <A/> : <B/>, or cond ? xs.map(...) : ys.map(...)
+      if (
+        t.isConditionalExpression(inner) &&
+        (isJsxOrNullish(inner.consequent) || isJsxOrNullish(inner.alternate) || isListTernary(inner))
+      ) {
         const slot: Slot = {
           index: nextSlot++,
           walk: walk.slice(),
@@ -146,32 +183,59 @@ export function walkJsxToTemplate(root: JSXElement | JSXFragment, options: WalkO
       return emitElement(node, walk, walkKinds, terminal, nextSiblingTag)
     }
     if (t.isJSXFragment(node)) {
-      // Fragment: emit children at current walk
-      const children = node.children as any[]
-      const kept = children.filter(
-        (c) =>
-          !(t.isJSXText(c) && c.value.trim() === '') &&
-          !(t.isJSXExpressionContainer(c) && t.isJSXEmptyExpression(c.expression)),
-      )
-      let out = ''
-      let childIdx = 0
-      let elemIdx = 0
-      for (let i = 0; i < kept.length; i++) {
-        const c = kept[i]
-        const k = computeChildKind(c, elemIdx, childIdx)
-        out += emitNode(
-          c,
-          walk.concat(childIdx),
-          walkKinds.concat(k),
-          terminal && i === kept.length - 1,
-          getStaticTagName(kept[i + 1]),
-        )
-        if ('elem' in k) elemIdx++
-        childIdx++
-      }
-      return out
+      // The root fragment: its children stand at the current walk.
+      const blank = (c: any) => t.isJSXText(c) && c.value.trim() === ''
+      return emitChildren(keptChildren(node.children as any[], blank), walk, walkKinds, terminal)
     }
     return ''
+  }
+
+  /**
+   * The children that reach the template. A fragment below the root adds no
+   * node of its own: its children take its place among their parent's.
+   */
+  function keptChildren(children: any[], blank: (c: any) => boolean): any[] {
+    const kept: any[] = []
+    for (const c of children) {
+      if (blank(c)) continue
+      if (t.isJSXExpressionContainer(c) && t.isJSXEmptyExpression(c.expression)) continue
+      if (t.isJSXFragment(c)) kept.push(...keptChildren(c.children as any[], blank))
+      else kept.push(c)
+    }
+    return kept
+  }
+
+  /** Emit siblings, each at the index its node has among them in the DOM. */
+  function emitChildren(
+    kept: any[],
+    walk: number[],
+    walkKinds: Array<{ elem: number } | { child: number }>,
+    terminal: boolean,
+  ): string {
+    let out = ''
+    let childIdx = 0
+    let elemIdx = 0
+    let afterText = false
+    for (let i = 0; i < kept.length; i++) {
+      const c = kept[i]
+      const k = computeChildKind(c, elemIdx, childIdx)
+      const piece = emitNode(
+        c,
+        walk.concat(childIdx),
+        walkKinds.concat(k),
+        terminal && i === kept.length - 1,
+        getStaticTagName(kept[i + 1]),
+      )
+      out += piece
+      // Text after text is one node in the DOM, and no text is no node.
+      if (t.isJSXText(c)) {
+        if (afterText || piece === '') continue
+        afterText = true
+      } else afterText = false
+      if ('elem' in k) elemIdx++
+      childIdx++
+    }
+    return out
   }
 
   /**
@@ -241,7 +305,27 @@ export function walkJsxToTemplate(root: JSXElement | JSXFragment, options: WalkO
       return `<!--${slot.index}-->`
     }
     // Plain HTML element
-    let html = '<' + tagName
+    const element = nextElement++
+    parents[element] = around.length ? around[around.length - 1] : -1
+    around.push(element)
+    try {
+      return emitHtmlElement(el, element, walk, walkKinds, terminal, nextSiblingTag)
+    } finally {
+      around.pop()
+    }
+  }
+
+  function emitHtmlElement(
+    el: JSXElement,
+    element: number,
+    walk: number[],
+    walkKinds: Array<{ elem: number } | { child: number }>,
+    terminal: boolean,
+    nextSiblingTag: string | null,
+  ): string {
+    const opening = el.openingElement
+    const tagName = (opening.name as JSXIdentifier).name
+    let html = '<' + tagName + (web ? MARK + element + MARK : '')
     // `{...obj}`: one slot applies the spreads at runtime, together with the
     // attributes written before the last spread, which a spread can override.
     // The ones after it always win, so they stay ordinary attributes.
@@ -254,6 +338,7 @@ export function walkJsxToTemplate(root: JSXElement | JSXFragment, options: WalkO
         index: nextSlot++,
         walk: walk.slice(),
         walkKinds: walkKinds.slice(),
+        element,
         kind: 'spread',
         ...spreadSlotSources(opening.attributes, lastSpread, tagName),
       })
@@ -268,11 +353,11 @@ export function walkJsxToTemplate(root: JSXElement | JSXFragment, options: WalkO
           html += ' ' + attrName
         } else if (t.isStringLiteral(attr.value)) {
           // Static attribute — bake into template
-          html += formatStaticAttr(attrName, attr.value.value)
+          html += formatStaticAttr(attrName, web ? attr.value.value.replace(/\0/g, '') : attr.value.value)
         } else if (t.isJSXExpressionContainer(attr.value)) {
           // Shared row actions can identify a target on the event path
           // from a cloned attribute instead of walking every new row.
-          const kind = classifyAttrKind(rawAttrName)
+          const kind = classifyAttrKind(rawAttrName, web)
           const slotIndex = nextSlot++
           if (kind === 'event' && options.emitEventDataAttr) {
             const evType = normalizeEventAttrName(rawAttrName)
@@ -282,8 +367,9 @@ export function walkJsxToTemplate(root: JSXElement | JSXFragment, options: WalkO
             index: slotIndex,
             walk: walk.slice(),
             walkKinds: walkKinds.slice(),
+            element,
             kind,
-            payload: { attrName },
+            payload: web ? { attrName, tag: tagName } : { attrName },
             expr: attr.value.expression,
           })
         }
@@ -303,12 +389,15 @@ export function walkJsxToTemplate(root: JSXElement | JSXFragment, options: WalkO
       return html
     }
     html += '>'
-    const children = el.children as any[]
-    const kept: any[] = []
-    for (const c of children) {
-      if (isWhitespaceOnlyJsxText(c)) continue
-      if (t.isJSXExpressionContainer(c) && t.isJSXEmptyExpression(c.expression)) continue
-      kept.push(c)
+    let kept = keptChildren(el.children as any[], isWhitespaceOnlyJsxText)
+    if (web && TEXT_ONLY_TAGS.has(tagName)) {
+      const text = textOnlyContent(kept, tagName)
+      if (typeof text === 'string') {
+        html += text
+        if (!canOmitEndTag(tagName, terminal, nextSiblingTag)) html += '</' + tagName + '>'
+        return html
+      }
+      kept = [text]
     }
     // Fast path: element contains exactly one reactive-text-producing
     // JSXExpressionContainer and no sibling content. Emit the slot's
@@ -326,6 +415,7 @@ export function walkJsxToTemplate(root: JSXElement | JSXFragment, options: WalkO
         // translates this to `.firstChild` on the parent element for fast
         // access. Matches v3's `f.firstChild.data = String(i)` pattern.
         walkKinds: walkKinds.concat([{ child: 0 }]),
+        element,
         kind: 'text',
         expr: inner,
         directText: true,
@@ -359,6 +449,7 @@ export function walkJsxToTemplate(root: JSXElement | JSXFragment, options: WalkO
               groupId,
               position: i,
               total: kept.length,
+              element,
               parentWalk: walk.slice(),
               parentWalkKinds: walkKinds.slice(),
             },
@@ -384,10 +475,11 @@ export function walkJsxToTemplate(root: JSXElement | JSXFragment, options: WalkO
         expr: inner.callee.object,
         payload: {
           mapCallback: inner.arguments[0],
-          anchorless: {
-            parentWalk: walk.slice(),
-            parentWalkKinds: walkKinds.slice(),
-          },
+          // The payload is written into the IR of a native build as it is,
+          // and the element's number is for the browser only.
+          anchorless: web
+            ? { element, parentWalk: walk.slice(), parentWalkKinds: walkKinds.slice() }
+            : { parentWalk: walk.slice(), parentWalkKinds: walkKinds.slice() },
         },
       }
       slots.push(slot)
@@ -395,23 +487,49 @@ export function walkJsxToTemplate(root: JSXElement | JSXFragment, options: WalkO
       return html
     }
 
-    let childIdx = 0
-    let elemIdx = 0
-    for (let i = 0; i < kept.length; i++) {
-      const c = kept[i]
-      const k = computeChildKind(c, elemIdx, childIdx)
-      html += emitNode(
-        c,
-        walk.concat(childIdx),
-        walkKinds.concat(k),
-        terminal && i === kept.length - 1,
-        getStaticTagName(kept[i + 1]),
-      )
-      if ('elem' in k) elemIdx++
-      childIdx++
-    }
+    html += emitChildren(kept, walk, walkKinds, terminal)
     if (!canOmitEndTag(tagName, terminal, nextSiblingTag)) html += '</' + tagName + '>'
     return html
+  }
+
+  /**
+   * The content of an element that holds text only: static text as it goes
+   * into the template, or one expression for all of it when a part is dynamic.
+   */
+  function textOnlyContent(kept: any[], tagName: string): string | any {
+    let dynamic = false
+    for (const c of kept) {
+      if (t.isJSXText(c)) continue
+      if (!t.isJSXExpressionContainer(c)) {
+        throw compilerError(
+          `<${tagName}> holds text only, so an element inside it cannot be rendered.`,
+          c,
+          `Move the element out of <${tagName}>.`,
+        )
+      }
+      dynamic = true
+    }
+    const text = (c: any) => normalizeMultilineJsxText(c.value)
+    if (!dynamic) {
+      const all = kept.map(text).join('').replace(/\0/g, '')
+      return ESCAPED_TEXT_TAGS.has(tagName) ? escapeText(all) : all
+    }
+    if (kept.length === 1) {
+      if (isPlainTextSlotExpression(kept[0])) return kept[0]
+      throw compilerError(
+        `<${tagName}> holds text only, so an element inside it cannot be rendered.`,
+        kept[0],
+        `Give <${tagName}> a text value.`,
+      )
+    }
+    let value: Expression = t.stringLiteral('')
+    for (const c of kept) {
+      const part = t.isJSXText(c)
+        ? t.stringLiteral(text(c))
+        : t.logicalExpression('??', c.expression as Expression, t.stringLiteral(''))
+      value = t.binaryExpression('+', value, part)
+    }
+    return t.jsxExpressionContainer(value)
   }
 
   /**
@@ -423,7 +541,10 @@ export function walkJsxToTemplate(root: JSXElement | JSXFragment, options: WalkO
     if (!t.isJSXExpressionContainer(node)) return false
     const inner = node.expression
     if (t.isJSXEmptyExpression(inner)) return false
-    if (t.isConditionalExpression(inner) && (isJsxOrNullish(inner.consequent) || isJsxOrNullish(inner.alternate)))
+    if (
+      t.isConditionalExpression(inner) &&
+      (isJsxOrNullish(inner.consequent) || isJsxOrNullish(inner.alternate) || isListTernary(inner))
+    )
       return false
     if (
       t.isLogicalExpression(inner) &&
@@ -503,7 +624,8 @@ export function walkJsxToTemplate(root: JSXElement | JSXFragment, options: WalkO
   }
 
   const html = emitNode(root, [], [], true, null)
-  return { html, slots }
+  if (!web) return { html, slots }
+  return { html: html.replace(MARKS, ''), probe: html.replace(MARKS, ` ${PROBE_ATTRIBUTE}=$1`), parents, slots }
 }
 
 /** JSX attribute names that are not attributes of the element: a spread
@@ -589,7 +711,7 @@ function spreadSlotSources(
  * spread skips the spread's `onClick`. */
 export function spreadAttrName(name: string): string | null {
   if (NOT_SPREAD_ATTRIBUTES.has(name)) return null
-  if (/^on./i.test(name)) return 'on:' + name.slice(2).toLowerCase()
+  if (/^on./i.test(name)) return 'on:' + eventTypeOf(name.slice(2).toLowerCase())
   if (classifyAttrKind(name) === 'event') return 'on:' + normalizeEventAttrName(name)
   return normalizeAttrName(name)
 }

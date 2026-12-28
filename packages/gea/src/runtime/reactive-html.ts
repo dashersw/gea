@@ -21,7 +21,7 @@ export function reactiveHtml(
 ): void {
   let prev: unknown = undefined
   bind(d, root, pathOrGetter, (v) => {
-    if (v === prev) return
+    if (v === prev && (v === null || typeof v !== 'object')) return
     const s = v == null ? '' : String(v)
     if ((el as any).innerHTML !== s) (el as any).innerHTML = s
     prev = v

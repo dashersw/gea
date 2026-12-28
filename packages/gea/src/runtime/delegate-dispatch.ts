@@ -1,3 +1,11 @@
+import { links } from './links'
+import { PAGE } from './page'
+
+// See `page`: the compiler puts the answer in place of the name, so it is named where it is asked.
+declare const __GEA_LIST_STORES__: unknown
+// The same for `rowClickHandler`: 0 in a build where no list has rows that share a click handler.
+declare const __GEA_ROW_CLICKS__: unknown
+declare const __GEA_SLOTS__: unknown
 import { GEA_DOM_ITEM } from './keyed-list-symbols'
 
 /**
@@ -16,6 +24,21 @@ import { GEA_DOM_ITEM } from './keyed-list-symbols'
  * `stopPropagation()`. Non-bubbling types only run the target's own handler,
  * just as a listener on that element would.
  *
+ * An event that does not bubble never reaches the document on its way up, so
+ * it is heard on its way down, in the capture phase. Which listeners a type
+ * gets is decided by its name:
+ *
+ * - `_NON_BUBBLING`: the browser never sends it bubbling. One listener, on
+ *   the way down.
+ * - `_bubbling()`: the browser always sends it bubbling. One listener, on the
+ *   way up, so a click costs one call at the document and not two. An event
+ *   of these types that a page makes itself without `bubbles: true`
+ *   (`new Event('click')`) is not heard, as it is not by a listener on any
+ *   element above its target.
+ * - Every other type (`load`, `toggle`, the media events, a page's own
+ *   events) is listened to both ways and each event says which of the two
+ *   it is.
+ *
  * Although the real DOM listener is on the document, `__onct_*` handlers see
  * element-local semantics: while one runs, `e.currentTarget` is the element
  * that owns it. The other slots hold handlers the compiler proved never read
@@ -26,7 +49,75 @@ type Handler = (e: Event) => void
 
 // A Set keeps the membership test native under geatsc; a Record<string, true>
 // computed access has no native plan and trips the boxed-equality guard.
-const _NON_BUBBLING = new Set<string>(['blur', 'focus', 'mouseenter', 'mouseleave', 'scroll'])
+export const _NON_BUBBLING = new Set<string>([
+  'blur',
+  'focus',
+  'mouseenter',
+  'mouseleave',
+  'scroll',
+  'pointerenter',
+  'pointerleave',
+])
+
+let bubbling: Set<string> | undefined
+
+/**
+ * The types the browser always sends bubbling, whatever element they are for.
+ * Made when it is first asked for, and inside a function: a list this long is
+ * written as one string that is split when the package is built, which a
+ * bundler keeps in every application if it stands at the top of the module.
+ */
+export const _bubbling = (): Set<string> =>
+  (bubbling ||= new Set<string>([
+    'click',
+    'dblclick',
+    'auxclick',
+    'contextmenu',
+    'mousedown',
+    'mouseup',
+    'mousemove',
+    'mouseover',
+    'mouseout',
+    'wheel',
+    'keydown',
+    'keyup',
+    'keypress',
+    'input',
+    'beforeinput',
+    'change',
+    'submit',
+    'reset',
+    'focusin',
+    'focusout',
+    'pointerdown',
+    'pointerup',
+    'pointermove',
+    'pointerover',
+    'pointerout',
+    'pointercancel',
+    'touchstart',
+    'touchmove',
+    'touchend',
+    'touchcancel',
+    'dragstart',
+    'drag',
+    'dragend',
+    'dragenter',
+    'dragleave',
+    'dragover',
+    'drop',
+    'copy',
+    'cut',
+    'paste',
+  ]))
+
+// How a type is heard at the document: on its way up, on its way down, or both.
+const UP = 0
+const DOWN = 1
+const BOTH = 2
+
+const documentOf = (root: Element): Document =>
+  typeof document !== 'undefined' ? document : (root.ownerDocument as Document)
 
 // Every key is built at runtime, never written as a literal `.__gc` expando:
 // geatsc would collect an anonymous record whose field is callable, which it
@@ -161,9 +252,8 @@ export function rowClickHandler(actions: Record<number, (event: Event, row: Node
 }
 
 let batching = false
-let firstFlush: Flush | undefined
-let pending: Flush[] | undefined
-let endBatch: (() => void) | undefined
+// What list stores asked to have run when the event that is dispatched is over.
+let waiting: Flush[] | undefined
 
 function finish(flush: Flush): void {
   try {
@@ -175,56 +265,65 @@ function finish(flush: Flush): void {
   }
 }
 
-function flushBatch(): void {
-  const first = firstFlush!
-  const rest = pending
-  endBatch = firstFlush = pending = undefined
-  finish(first)
-  if (rest) for (let i = 0; i < rest.length; i++) finish(rest[i])
-}
-
-// The first store needs no queue. Keep the end hook separate so apps that
-// never schedule a flush can omit the queue and its error handling.
+// A build without a list store carries none of this: see `install`.
 export function scheduleEventFlush(flush: Flush): void {
-  if (!batching) queueMicrotask(flush)
-  else if (firstFlush) (pending ??= []).push(flush)
-  else {
-    firstFlush = flush
-    endBatch = flushBatch
-  }
+  if (batching) (waiting ??= []).push(flush)
+  else queueMicrotask(flush)
 }
 
 export function ensureClickDelegate(root: Element): void {
   install(root, 'click')
 }
 
+/** For a type that is known only when the page runs: a handler that came in a spread. */
 export function ensureDelegate(root: Element, type: string): void {
-  const route = install(root, type, _NON_BUBBLING.has(type))
+  delegateOn(root, type, _NON_BUBBLING.has(type) ? DOWN : _bubbling().has(type) ? UP : BOTH)
+}
+
+/**
+ * The compiler knows the type of an event it writes a handler for, and how
+ * it is heard: nothing for a type that always bubbles, 1 for one that never
+ * does, 2 for any other. A build whose handlers are all written out so
+ * carries neither list of types, and a page whose handlers are all clicks
+ * carries no listener for the way down.
+ */
+export function delegateOn(root: Element, type: string, how?: number): void {
+  const route = install(root, type, how === DOWN)
   // Older runtimes marked a fully installed delegate with the number 1.
   if (typeof route !== 'object' || route.dispatch) return
   const click = type === 'click'
   const on = '__on_' + type
   const ct = '__onct_' + type
   const fast = '__onf_' + type
-  route.dispatch = (node, e) => runNode(node, e, click, on, ct, fast)
+  const dispatch: Dispatch = (route.dispatch = (node, e) => runNode(node, e, click, on, ct, fast))
+  if (!how) return
+  // On its way down an event runs the handler of its target and no other.
+  const rt = documentOf(root)
+  rt.addEventListener(
+    type,
+    (e: Event) => {
+      // Of a type heard both ways, an event that bubbles is heard on its way up.
+      if (how === BOTH && e.bubbles !== false) return
+      const node = e.target as Node | null
+      if (node && node !== rt) dispatch(node, e)
+    },
+    true,
+  )
 }
 
-function install(root: Element, type: string, capture = false): Route {
-  const rt: Document = typeof document !== 'undefined' ? document : (root.ownerDocument as Document)
+/** The route of a type, with its listener for the way up unless the type is only heard on its way `down`. */
+function install(root: Element, type: string, down?: boolean): Route {
+  const rt = documentOf(root)
   const flag = _INSTALLED + type
   const routes = rt as unknown as FlagStash
   const prior = routes[flag]
   if (prior) return prior
   const route: Route = {}
   routes[flag] = route
+  if (down) return route
   rt.addEventListener(
     type,
     (e: Event) => {
-      if (capture) {
-        const node = e.target as Node | null
-        if (node && node !== rt) route.dispatch!(node, e)
-        return
-      }
       // Snapshot the path before running anything, as the DOM does: a handler
       // that detaches its row must not hide the row's ancestors from the walk.
       let path = e.composedPath?.() as Node[] | undefined
@@ -235,19 +334,26 @@ function install(root: Element, type: string, capture = false): Route {
       // Nested events share the outer batch. Keep the original bubble path.
       // A programmatic dispatch can return to application code that makes
       // further writes in this turn. Preserve its microtask boundary.
+      // What `rowClickHandler` goes by: only a build that has one keeps it.
+      const rows = typeof __GEA_ROW_CLICKS__ === 'undefined' || !!__GEA_ROW_CLICKS__
       const previousEvent = bubblingEvent
       const previousPath = eventPath
       const previousOwner = ownerIndex
-      bubblingEvent = e
-      eventPath = path
-      const start = !batching && e.isTrusted
+      if (rows) {
+        bubblingEvent = e
+        eventPath = path
+      }
+      // Only a list store has anything wait for the end of the event.
+      const start =
+        !PAGE && (typeof __GEA_LIST_STORES__ === 'undefined' || !!__GEA_LIST_STORES__) && !batching && e.isTrusted
       if (start) batching = true
       try {
         for (let i = 0; i < path.length && path[i] !== rt; i++) {
-          ownerIndex = i
+          if (rows) ownerIndex = i
           if (route.dispatch) {
             if (route.dispatch(path[i], e) && e.cancelBubble) return
           } else {
+            // A route that only ever saw clicks reads the one slot a click is kept in.
             const handler = clickHandler(path[i])
             if (!handler) continue
             handler(e)
@@ -255,16 +361,23 @@ function install(root: Element, type: string, capture = false): Route {
           }
         }
       } finally {
-        bubblingEvent = previousEvent
-        eventPath = previousPath
-        ownerIndex = previousOwner
+        if (rows) {
+          bubblingEvent = previousEvent
+          eventPath = previousPath
+          ownerIndex = previousOwner
+        }
         if (start) {
           batching = false
-          endBatch?.()
+          const told = waiting
+          waiting = undefined
+          told?.forEach(finish)
+          // What the rest of the runtime was told is run here on some pages: see `slots`.
+          const end = (typeof __GEA_SLOTS__ === 'undefined' || !!__GEA_SLOTS__) && links.eventEnd
+          if (end) finish(end)
         }
       }
     },
-    capture,
+    false,
   )
   return route
 }

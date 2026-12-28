@@ -1,4 +1,4 @@
-import { Store } from '../store'
+import { StoreBase } from '../runtime/store-base'
 import type { RouteMap, RouterOptions, NavigationTarget, RouteComponent, ResolvedRoute } from './types'
 import { resolveRoute } from './resolve'
 import { runGuards } from './guard'
@@ -6,76 +6,58 @@ import { resolveLazy } from './lazy'
 import { parseQuery } from './query'
 import { clearDefaultRouter, getSSRRouterResolver, setDefaultRouter, setSSRRouterResolver } from './context'
 
-function stripQueryHash(path: string): string {
-  const q = path.indexOf('?')
-  if (q !== -1) path = path.slice(0, q)
-  const h = path.indexOf('#')
-  if (h !== -1) path = path.slice(0, h)
-  return path
+/** A path without its query and hash. */
+function pathOnly(path: string): string {
+  return path.split(/[?#]/)[0]
 }
 
-function buildUrl(target: string | NavigationTarget): { path: string; search: string; hash: string } {
-  if (typeof target === 'string') {
-    let path = target
-    let search = ''
-    let hash = ''
+function buildUrl(target: string | NavigationTarget): string {
+  if (typeof target === 'string') return target
 
-    const hashIdx = path.indexOf('#')
-    if (hashIdx !== -1) {
-      hash = path.slice(hashIdx)
-      path = path.slice(0, hashIdx)
-    }
-
-    const qIdx = path.indexOf('?')
-    if (qIdx !== -1) {
-      search = path.slice(qIdx)
-      path = path.slice(0, qIdx)
-    }
-
-    return { path, search, hash }
-  }
-
+  const { path, query, hash } = target
   let search = ''
-  if (target.query) {
-    const parts: string[] = []
-    for (const [key, val] of Object.entries(target.query)) {
-      if (Array.isArray(val)) {
-        for (const v of val) {
-          parts.push(`${encodeURIComponent(key)}=${encodeURIComponent(v)}`)
-        }
-      } else {
-        parts.push(`${encodeURIComponent(key)}=${encodeURIComponent(val)}`)
+  if (query) {
+    for (const [key, val] of Object.entries(query)) {
+      for (const v of Array.isArray(val) ? val : [val]) {
+        search += `${search ? '&' : '?'}${encodeURIComponent(key)}=${encodeURIComponent(v)}`
       }
     }
-    if (parts.length > 0) search = '?' + parts.join('&')
   }
+  return path + search + (hash ? (hash.startsWith('#') ? hash : '#' + hash) : '')
+}
 
-  const hash = target.hash ? (target.hash.startsWith('#') ? target.hash : '#' + target.hash) : ''
-
-  return { path: target.path, search, hash }
+function hasWindow(): boolean {
+  return typeof window !== 'undefined'
 }
 
 interface RouterPrivate {
   routes: RouteMap
-  options: { base: string; scroll: boolean }
-  currentComponent: any
-  guardComponent: any
-  guardProceed: (() => void) | null
-  popstateHandler: ((e: PopStateEvent) => void) | null
-  clickHandler: ((e: MouseEvent) => void) | null
-  scrollPositions: Map<number, { x: number; y: number }>
-  historyIndex: number
-  queryModes: Map<number, any>
+  base: string
+  scroll?: boolean
+  /** The page of the route, and what a guard shows in its place. */
+  page: any
+  guard: any
+  /** The layouts around the page, and the query mode of each that has one. */
   layouts: any[]
+  modes: ResolvedRoute['queryModes']
+  /** How many entries this router pushed. Kept in the state of each. */
+  index: number
+  onPop: () => void
+  onClick: (e: MouseEvent) => void
 }
 
-const ROUTER_PRIVATE = Symbol('gea.router.private')
+const ROUTER_PRIVATE = Symbol()
 
 function rp(router: Router): RouterPrivate {
   return (router as any)[ROUTER_PRIVATE]
 }
 
-export class Router<T extends RouteMap = RouteMap> extends Store {
+/** What is shown inside the layouts. */
+function pageOf(p: RouterPrivate): any {
+  return p.guard ?? p.page
+}
+
+export class Router<T extends RouteMap = RouteMap> extends StoreBase {
   static get _ssrRouterResolver(): (() => object | null) | null {
     return getSSRRouterResolver()
   }
@@ -100,39 +82,32 @@ export class Router<T extends RouteMap = RouteMap> extends Store {
 
     const p: RouterPrivate = {
       routes: routes ?? {},
-      options: { base: options?.base ?? '', scroll: options?.scroll ?? false },
-      currentComponent: null,
-      guardComponent: null,
-      guardProceed: null,
-      popstateHandler: null,
-      clickHandler: null,
-      scrollPositions: new Map(),
-      historyIndex: 0,
-      queryModes: new Map(),
+      base: options?.base ?? '',
+      scroll: options?.scroll,
+      page: null,
+      guard: null,
       layouts: [],
+      modes: new Map(),
+      index: 0,
+      onPop: () => _resolve(this),
+      onClick: (e) => {
+        if (e.defaultPrevented) return
+        const anchor = (e.target as HTMLElement)?.closest?.('a[href]')
+        const href = anchor?.getAttribute('href')
+        // Another site, a download, another window: the browser's to follow.
+        if (!href || /^(https?:)?\/\//.test(href)) return
+        if (anchor!.hasAttribute('download') || anchor!.getAttribute('target') === '_blank') return
+        if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return
+
+        e.preventDefault()
+        this.push(href)
+      },
     }
     ;(this as any)[ROUTER_PRIVATE] = p
     setDefaultRouter(this)
 
-    p.popstateHandler = (_e: PopStateEvent) => {
-      _resolve(this)
-    }
-    window.addEventListener('popstate', p.popstateHandler)
-
-    p.clickHandler = (e: MouseEvent) => {
-      if (e.defaultPrevented) return
-      const anchor = (e.target as HTMLElement)?.closest?.('a[href]') as HTMLAnchorElement | null
-      if (!anchor) return
-      const href = anchor.getAttribute('href')
-      if (!href) return
-      if (href.startsWith('http://') || href.startsWith('https://') || href.startsWith('//')) return
-      if (anchor.hasAttribute('download') || anchor.getAttribute('target') === '_blank') return
-      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return
-
-      e.preventDefault()
-      this.push(href)
-    }
-    document.addEventListener('click', p.clickHandler)
+    window.addEventListener('popstate', p.onPop)
+    document.addEventListener('click', p.onClick)
 
     _resolve(this)
   }
@@ -140,12 +115,11 @@ export class Router<T extends RouteMap = RouteMap> extends Store {
   setRoutes(routes: RouteMap): void {
     rp(this).routes = routes
     ;(this as any).routeConfig = routes
-    if (typeof window !== 'undefined') _resolve(this)
+    _resolve(this)
   }
 
   get page(): any {
-    const p = rp(this)
-    return p.guardComponent ?? p.currentComponent
+    return pageOf(rp(this))
   }
 
   push(target: string | NavigationTarget): void {
@@ -161,15 +135,15 @@ export class Router<T extends RouteMap = RouteMap> extends Store {
   }
 
   back(): void {
-    if (typeof window !== 'undefined') window.history.back()
+    if (hasWindow()) window.history.back()
   }
 
   forward(): void {
-    if (typeof window !== 'undefined') window.history.forward()
+    if (hasWindow()) window.history.forward()
   }
 
   go(delta: number): void {
-    if (typeof window !== 'undefined') window.history.go(delta)
+    if (hasWindow()) window.history.go(delta)
   }
 
   get layoutCount(): number {
@@ -178,196 +152,115 @@ export class Router<T extends RouteMap = RouteMap> extends Store {
 
   getComponentAtDepth(depth: number): { component: any; props: Record<string, any>; cacheKey: string | null } | null {
     const p = rp(this)
-    if (depth < p.layouts.length) {
-      const layout = p.layouts[depth]
-      const props: Record<string, any> = { ...this.params }
+    const { layouts } = p
+    const isLayout = depth < layouts.length
+    const component = isLayout ? layouts[depth] : depth === layouts.length ? pageOf(p) : null
+    if (!isLayout && !component) return null
+
+    const props: Record<string, any> = { ...this.params }
+    let cacheKey: string | null = null
+    if (isLayout) {
       props.route = this.route
+      props.page = layouts[depth + 1] ?? pageOf(p)
 
-      const nextDepth = depth + 1
-      if (nextDepth < p.layouts.length) {
-        props.page = p.layouts[nextDepth]
-      } else {
-        props.page = p.guardComponent ?? p.currentComponent
-      }
-
-      let cacheKey: string | null = null
-      const modeInfo = p.queryModes.get(depth)
-      if (modeInfo) {
-        props.activeKey = modeInfo.activeKey
-        props.keys = modeInfo.keys
+      const mode = p.modes.get(depth)
+      if (mode) {
+        props.activeKey = cacheKey = mode.activeKey
+        props.keys = mode.keys
         props.navigate = (key: string) => {
           const sp = new URLSearchParams(window.location.search)
-          sp.set(modeInfo.param, key)
+          sp.set(mode.param, key)
           this.replace({ path: this.path, query: Object.fromEntries(sp) })
         }
-        cacheKey = modeInfo.activeKey
       }
-      return { component: layout, props, cacheKey }
     }
-    if (depth === p.layouts.length) {
-      const comp = p.guardComponent ?? p.currentComponent
-      return comp ? { component: comp, props: { ...this.params }, cacheKey: null } : null
-    }
-    return null
+    return { component, props, cacheKey }
   }
 
   isActive(path: string): boolean {
-    const p = stripQueryHash(path)
+    const p = pathOnly(path)
     if (p === '/') return this.path === '/'
     return this.path === p || this.path.startsWith(p + '/')
   }
 
   isExact(path: string): boolean {
-    return this.path === stripQueryHash(path)
+    return this.path === pathOnly(path)
   }
 
   dispose(): void {
-    if (typeof window !== 'undefined') {
+    if (hasWindow()) {
       const p = rp(this)
-      if (p.popstateHandler) {
-        window.removeEventListener('popstate', p.popstateHandler)
-        p.popstateHandler = null
-      }
-      if (p.clickHandler) {
-        document.removeEventListener('click', p.clickHandler)
-        p.clickHandler = null
-      }
+      window.removeEventListener('popstate', p.onPop)
+      document.removeEventListener('click', p.onClick)
     }
     clearDefaultRouter(this)
   }
 }
 
-function _navigate(router: Router, target: string | NavigationTarget, method: 'push' | 'replace'): void {
-  if (typeof window === 'undefined') return
+function _navigate(router: Router, target: string | NavigationTarget, method?: 'push' | 'replace'): void {
+  if (!hasWindow()) return
   const p = rp(router)
-  const { path, search, hash } = buildUrl(target)
+  const url = p.base + buildUrl(target)
+  const push = method === 'push'
+  const { history, location } = window
 
-  const base = p.options.base
-  const fullPath = base + path + search + hash
-
-  if (method === 'push') {
-    const currentFull = window.location.pathname + window.location.search + window.location.hash
-    if (currentFull === fullPath) return
+  if (push) {
+    if (location.pathname + location.search + location.hash === url) return
+    p.index++
   }
-
-  if (p.options.scroll && method === 'push') {
-    p.scrollPositions.set(p.historyIndex, {
-      x: window.scrollX ?? 0,
-      y: window.scrollY ?? 0,
-    })
-  }
-
-  if (method === 'push') {
-    p.historyIndex++
-    window.history.pushState({ index: p.historyIndex }, '', fullPath)
-  } else {
-    window.history.replaceState({ index: p.historyIndex }, '', fullPath)
-  }
+  history[push ? 'pushState' : 'replaceState']({ index: p.index }, '', url)
 
   _resolve(router)
 
-  if (p.options.scroll && method === 'push') {
-    window.scrollTo(0, 0)
-  }
+  if (p.scroll && push) window.scrollTo(0, 0)
 }
 
 function _resolve(router: Router): void {
-  if (typeof window === 'undefined') return
+  if (!hasWindow()) return
   const p = rp(router)
-  const base = p.options.base
-  let currentPath = window.location.pathname
-  const currentSearch = window.location.search
-  const currentHash = window.location.hash
+  const { base } = p
+  const { search, hash, pathname } = window.location
+  const path = base && pathname.startsWith(base) ? pathname.slice(base.length) || '/' : pathname
 
-  if (base && currentPath.startsWith(base)) {
-    currentPath = currentPath.slice(base.length) || '/'
+  const resolved = resolveRoute(p.routes, path, search)
+
+  /** The fields of the router say where the page is. */
+  const locate = (): void => {
+    router.path = path
+    router.route = resolved.pattern
+    router.params = resolved.params
+    router.query = parseQuery(search)
+    router.hash = hash
+    router.matches = resolved.matches
+  }
+  const show = (): void => {
+    p.guard = null
+    p.page = resolved.component
+    p.layouts = resolved.layouts
+    p.modes = resolved.queryModes
+    router.error = null
+    locate()
   }
 
-  const resolved: ResolvedRoute = resolveRoute(p.routes, currentPath, currentSearch)
+  if (resolved.redirect) return _navigate(router, resolved.redirect, resolved.redirectMethod)
 
-  if (resolved.redirect) {
-    const redirectMethod = resolved.redirectMethod ?? 'replace'
-    _navigate(router, resolved.redirect, redirectMethod)
-    return
-  }
-
-  if (resolved.guards.length > 0) {
-    const guardResult = runGuards(resolved.guards)
-
-    if (guardResult !== true) {
-      if (typeof guardResult === 'string') {
-        _navigate(router, guardResult, 'replace')
-        return
-      }
-
-      p.guardComponent = guardResult
-      p.guardProceed = () => {
-        p.guardComponent = null
-        p.guardProceed = null
-        _applyResolved(router, resolved, currentPath, currentSearch, currentHash)
-      }
-
-      router.path = currentPath
-      router.route = resolved.pattern
-      router.params = resolved.params
-      router.query = parseQuery(currentSearch)
-      router.hash = currentHash
-      router.matches = resolved.matches
-      return
-    }
-  }
-
-  if (resolved.isLazy && resolved.lazyLoader) {
-    const loader = resolved.lazyLoader
-    resolveLazy(loader)
+  const guardResult = runGuards(resolved.guards)
+  if (guardResult !== true) {
+    if (typeof guardResult === 'string') return _navigate(router, guardResult)
+    p.guard = guardResult
+  } else if (resolved.lazyLoader) {
+    resolveLazy(resolved.lazyLoader)
       .then((component: RouteComponent) => {
         resolved.component = component
-        _applyResolved(router, resolved, currentPath, currentSearch, currentHash)
+        show()
       })
       .catch((err: Error) => {
         router.error = err?.message ?? 'Failed to load route component'
-        p.currentComponent = null
-        p.guardComponent = null
-        router.path = currentPath
-        router.route = resolved.pattern
-        router.params = resolved.params
-        router.query = parseQuery(currentSearch)
-        router.hash = currentHash
-        router.matches = resolved.matches
+        p.page = p.guard = null
+        locate()
       })
-
-    router.path = currentPath
-    router.route = resolved.pattern
-    router.params = resolved.params
-    router.query = parseQuery(currentSearch)
-    router.hash = currentHash
-    router.matches = resolved.matches
-    return
-  }
-
-  _applyResolved(router, resolved, currentPath, currentSearch, currentHash)
-}
-
-function _applyResolved(
-  router: Router,
-  resolved: ResolvedRoute,
-  currentPath: string,
-  currentSearch: string,
-  currentHash: string,
-): void {
-  const p = rp(router)
-  p.guardComponent = null
-  p.currentComponent = resolved.component
-  p.layouts = resolved.layouts
-  p.queryModes = resolved.queryModes
-  router.error = null
-
-  router.path = currentPath
-  router.route = resolved.pattern
-  router.params = resolved.params
-  router.query = parseQuery(currentSearch)
-  router.hash = currentHash
-  router.matches = resolved.matches
+  } else return show()
+  locate()
 }
 
 /** @deprecated Use Router instead */

@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Runtime-Only Router - Gea</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="stylesheet" href="./styles.css" />
+    <script src="/vendor/gea-runtime.js"></script>
+    <script src="/vendor/gea-router.js"></script>
+  </head>
+  <body>
+    <div id="app"></div>
+
+    <script>
+      const { Component, GEA_OBSERVER_REMOVERS } = gea
+      const { createRouter, matchRoute } = geaRouter
+
+      // This file is the page, so its own path is where the routes begin.
+      const router = createRouter({}, { base: location.pathname.replace(/\.html.*$/, '.html') })
+
+      // --- Pages ---
+
+      const pages = {
+        '/': () => '<h2>Home</h2>',
+        '/about': () => '<h2>About</h2>',
+        '/users/:id': ({ id }) => `<h2>User ${id}</h2>`,
+      }
+
+      function page(path) {
+        for (const pattern in pages) {
+          const match = matchRoute(pattern, path)
+          if (match) return pages[pattern](match.params)
+        }
+        return '<h2>Not found</h2>'
+      }
+
+      const links = [
+        ['/', 'Home'],
+        ['/about', 'About'],
+        ['/users/7', 'User 7'],
+        ['/nowhere', 'Nowhere'],
+      ]
+
+      // --- Component ---
+
+      class RoutedApp extends Component {
+        template() {
+          return `
+            <div class="routed" id="${this.id}">
+              <nav>${this.renderLinks()}</nav>
+              <main>${page(router.path)}</main>
+              <p class="where">${router.path}</p>
+            </div>
+          `
+        }
+
+        renderLinks() {
+          return links
+            .map(([to, label]) => `<a href="${to}" class="${router.isExact(to) ? 'active' : ''}">${label}</a>`)
+            .join('')
+        }
+
+        createdHooks() {
+          this[GEA_OBSERVER_REMOVERS].push(
+            router.observe('path', (path) => {
+              this.$('nav').innerHTML = this.renderLinks()
+              this.$('main').innerHTML = page(path)
+              this.$('.where').textContent = path
+            }),
+          )
+        }
+
+        get events() {
+          return {
+            click: {
+              'nav a': (e) => {
+                e.preventDefault()
+                router.navigate(e.target.getAttribute('href'))
+              },
+            },
+          }
+        }
+      }
+
+      new RoutedApp().render(document.getElementById('app'))
+    </script>
+  </body>
+</html>

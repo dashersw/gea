@@ -60,10 +60,52 @@ export function createItemBodyReferencesItemInReactiveGetter(fn: any, itemName: 
     }
   }
 
+  // A function kept by the row runs after the row was built, when the row
+  // may stand for another object with the same key.
+  const inFunctions = (e: any): void => {
+    if (found || !e || typeof e !== 'object') return
+    if (t.isFunction(e)) return walkExpr(e.body)
+    for (const k of Object.keys(e)) {
+      if (k === 'loc' || k === 'start' || k === 'end') continue
+      const v = (e as any)[k]
+      if (Array.isArray(v)) {
+        for (const n of v) inFunctions(n)
+      } else if (v && typeof v === 'object' && typeof v.type === 'string') inFunctions(v)
+    }
+  }
+
   for (const stmt of fn.body.body) {
-    if (!t.isExpressionStatement(stmt) || !t.isCallExpression(stmt.expression)) continue
+    if (t.isVariableDeclaration(stmt)) {
+      // A handler given as an expression reads the row when it is read again.
+      for (const d of stmt.declarations) {
+        if (t.isCallExpression(d.init) && t.isIdentifier(d.init.callee, { name: 'reactiveHandler' })) {
+          for (const arg of d.init.arguments) inFunctions(arg)
+        }
+      }
+      if (found) return true
+      continue
+    }
+    if (!t.isExpressionStatement(stmt)) continue
+    if (!t.isCallExpression(stmt.expression)) {
+      // A handler set on an element.
+      inFunctions(stmt.expression)
+      if (found) return true
+      continue
+    }
     const call = stmt.expression
-    if (!t.isIdentifier(call.callee) || !reactiveCallees.has(call.callee.name)) continue
+    const callee = t.isIdentifier(call.callee) ? call.callee.name : ''
+    // A list inside the row reads its array from the row each time it runs.
+    if (callee === 'keyedList') {
+      walkExpr(call.arguments[0])
+      if (found) return true
+      continue
+    }
+    if (!reactiveCallees.has(callee)) {
+      // A condition and its branches, the props of a component, a cleanup.
+      for (const arg of call.arguments) inFunctions(arg)
+      if (found) return true
+      continue
+    }
     const last = call.arguments[call.arguments.length - 1]
     if (t.isArrowFunctionExpression(last) || t.isFunctionExpression(last)) {
       walkExpr((last as any).body)

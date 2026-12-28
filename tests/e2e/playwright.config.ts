@@ -223,8 +223,18 @@ export default defineConfig({
   }),
   webServer: activeExamples.map((e, i) => {
     const port = ports[i]!
+    const at = `--host 127.0.0.1 --port ${port} --strictPort`
+    // GEA_BUILT=1: what a release ships. The example is built for production
+    // from the built packages (`examples/shared/vite-config-base.ts`) and that
+    // build is served: the bundler has dropped what the application does not
+    // use of the runtime, which a dev server never does.
+    const builtApp = process.env.GEA_BUILT === '1' && !e.served && !e.command
     return {
-      command: e.command ? e.command(port) : `npx vite dev --host 127.0.0.1 --port ${port} --strictPort`,
+      command: e.command
+        ? e.command(port)
+        : builtApp
+          ? `node ${resolve(__dirname, 'build-example.mjs')} && npx vite preview ${at}`
+          : `npx vite dev ${at}`,
       cwd: e.cwd ?? resolve(EXAMPLES_ROOT, e.dir ?? e.name),
       url: `http://127.0.0.1:${port}`,
       // Reuse a running dev server locally (fast iteration). CI (GitHub Actions) always starts fresh.

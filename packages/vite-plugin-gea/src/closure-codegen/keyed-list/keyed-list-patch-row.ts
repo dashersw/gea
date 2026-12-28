@@ -13,8 +13,9 @@ export function extractPatchRowFromBlock(
   block: BlockStatement,
   itemName: string,
   capturePatchTargets: boolean,
-): { patch: Expression | null; init: Statement[]; writes: Map<IfStatement, string> } {
-  const plan = collectPatchRowPlan(block, itemName, capturePatchTargets)
-  if (!plan.writes.size) return { patch: null, init: [], writes: plan.writes }
-  return { ...applyPatchRowPlan(block, plan, itemName), writes: plan.writes }
+  web: boolean,
+): { patch: Expression | null; init: Statement[]; writes: Map<IfStatement, string>; helpers: Set<string> } {
+  const plan = collectPatchRowPlan(block, itemName, capturePatchTargets, web)
+  if (!plan.writes.size) return { patch: null, init: [], writes: plan.writes, helpers: plan.helpers }
+  return { ...applyPatchRowPlan(block, plan, itemName), writes: plan.writes, helpers: plan.helpers }
 }

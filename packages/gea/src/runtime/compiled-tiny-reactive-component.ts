@@ -1,9 +1,13 @@
 import { classWriter, createComponentProps } from './component-props'
 import { GEA_CREATE_TEMPLATE, GEA_DOM_COMPONENT, GEA_ELEMENT } from './symbols'
-import { GEA_DISPOSER, GEA_OBSERVE_DIRECT, GEA_SET_PROPS } from './internal-symbols'
+import { GEA_DISPOSER, GEA_SET_PROPS } from './internal-symbols'
 import { createDisposer, type Disposer } from './disposer'
-import { createLeanProxy, leanObserve, leanObserveDirect } from './compiled-lean-store'
+import { createLeanProxy, leanGone, leanObserve } from './compiled-lean-store'
 import type { Change } from '../store'
+import { beginMount, endMount, failMount } from './mounts'
+
+// See `page`: the compiler puts the answer in place of the name.
+declare const __GEA_AFTER_RENDER__: unknown
 
 /** Same observer shape as the compiled stores; see `compiled-store.ts`. */
 type Handler = (value: unknown, changes: Change[]) => void
@@ -42,31 +46,37 @@ export class CompiledTinyReactiveComponent<P extends Record<string, any> = Recor
   }
 
   [GEA_SET_PROPS](thunks: PropThunks<P>): void {
-    this.props = createComponentProps<P>(thunks, classWriter(this))
+    this.props = createComponentProps<P>(thunks, classWriter(this), this[GEA_DISPOSER])
   }
 
   render(parent: Node, _index?: number): void {
-    const node = this[GEA_CREATE_TEMPLATE](this[GEA_DISPOSER])
-    parent.appendChild(node)
-    if (node.nodeType === 11) this[GEA_ELEMENT] = ((parent as Element).lastElementChild as HTMLElement | null) ?? null
-    else if (node.nodeType === 1) this[GEA_ELEMENT] = node as HTMLElement
-    const el = this[GEA_ELEMENT]
-    if (el) (el as HTMLElement & { [GEA_DOM_COMPONENT]?: unknown })[GEA_DOM_COMPONENT] = this
-    this.rendered = true
+    // The children of this template are told that they rendered once it is
+    // in place: see `after-render`.
+    if (typeof __GEA_AFTER_RENDER__ === 'undefined' || !!__GEA_AFTER_RENDER__) beginMount()
+    try {
+      const node = this[GEA_CREATE_TEMPLATE](this[GEA_DISPOSER])
+      parent.appendChild(node)
+      if (node.nodeType === 11) this[GEA_ELEMENT] = (parent as Element).lastElementChild as HTMLElement | null
+      else if (node.nodeType === 1) this[GEA_ELEMENT] = node as HTMLElement
+      const el = this[GEA_ELEMENT]
+      if (el) (el as HTMLElement & { [GEA_DOM_COMPONENT]?: unknown })[GEA_DOM_COMPONENT] = this
+      this.rendered = true
+    } catch (error) {
+      if (typeof __GEA_AFTER_RENDER__ === 'undefined' || !!__GEA_AFTER_RENDER__) failMount()
+      throw error
+    }
+    if (typeof __GEA_AFTER_RENDER__ === 'undefined' || !!__GEA_AFTER_RENDER__) endMount()
   }
 
-  observe(pathOrProp: string | readonly string[], handler: Handler): () => void {
-    return leanObserve(this, pathOrProp, handler)
-  }
-
-  [GEA_OBSERVE_DIRECT](prop: string, handler: (value: unknown) => void): () => void {
-    return leanObserveDirect(this, prop, handler)
+  observe(pathOrProp: string | readonly string[], handler: Handler, internal?: symbol): () => void {
+    return leanObserve(this, pathOrProp, handler, internal)
   }
 
   dispose(): void {
     this[GEA_DISPOSER].dispose()
     this[GEA_ELEMENT]?.remove()
     this[GEA_ELEMENT] = null
+    leanGone(this)
   }
 
   $(sel: string): Element | null {
@@ -74,16 +84,15 @@ export class CompiledTinyReactiveComponent<P extends Record<string, any> = Recor
   }
 
   $$(sel: string): Element[] {
-    return Array.from(this[GEA_ELEMENT]?.querySelectorAll(sel) ?? [])
+    return [...(this[GEA_ELEMENT]?.querySelectorAll(sel) ?? [])]
   }
 
   created(_props?: P): void {
     /* no-op */
   }
 
-  onAfterRender(): void {
-    /* no-op */
-  }
+  // Nothing in it, not a comment either: a build goes by that. See `BUILD_FLAGS` in the plugin.
+  onAfterRender(): void {}
 }
 
 export default CompiledTinyReactiveComponent

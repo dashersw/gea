@@ -13,6 +13,21 @@ import {
 import type { Router } from './router'
 import type { RouteMap } from './types'
 
+/**
+ * The router of `view`, which was given the routes that the view has, once.
+ * `eager`: a router that takes no routes is left alone.
+ */
+function applyRoutes(view: RouterView, eager?: boolean): Router | null {
+  const router = view.props?.router ?? view[GEA_ROUTER_REF] ?? getDefaultRouter()
+  const routes = router && view.props?.routes
+  const state = routeHostState(view)
+  if (routes && !state.routed && (!eager || typeof router.setRoutes === 'function')) {
+    router.setRoutes(routes)
+    state.routed = true
+  }
+  return router
+}
+
 export default class RouterView extends Component<{ router?: Router; routes?: RouteMap }> {
   [GEA_ROUTER_DEPTH]: number = 0;
   [GEA_ROUTER_REF]: Router | null = null
@@ -20,29 +35,18 @@ export default class RouterView extends Component<{ router?: Router; routes?: Ro
   _createRouteHostTemplate() {
     // Apply routes eagerly so nested route hosts can read the route tree before
     // onAfterRender runs.
-    const router = this.props?.router ?? this[GEA_ROUTER_REF] ?? getDefaultRouter()
-    if (router && this.props?.routes && typeof router.setRoutes === 'function') {
-      const state = routeHostState(this)
-      if (!state.routesApplied) {
-        router.setRoutes(this.props.routes)
-        state.routesApplied = true
-      }
-    }
+    applyRoutes(this, true)
     return createRouteHostElement(this)
   }
 
   onAfterRender() {
-    const state = routeHostState(this)
-    const router = this.props?.router ?? this[GEA_ROUTER_REF] ?? getDefaultRouter()
+    const router = applyRoutes(this)
     if (!router) return
 
-    if (this.props?.routes && !state.routesApplied) {
-      router.setRoutes(this.props.routes)
-      state.routesApplied = true
-    }
-
-    bindRouteHost(this, state, router, () => updateRootRouteHost(this, routeHostState(this)))
-    updateRootRouteHost(this, state)
+    const state = routeHostState(this)
+    const update = () => updateRootRouteHost(this, state)
+    bindRouteHost(this, state, router, update)
+    update()
   }
 
   dispose() {

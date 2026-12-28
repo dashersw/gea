@@ -73,7 +73,7 @@ export function bindListView(handlers: SharedRowHandler[], view: t.Identifier, k
   for (const { node, index, usesIndex, item, original, block, prefix, statements } of handlers) {
     const reactive = item && !onlyReadsKey(original, item.name, key.name)
     if (!reactive && !usesIndex) continue
-    const offset = t.callExpression(t.memberExpression(t.cloneNode(view), t.identifier('index')), [rowItem(node)])
+    const offset = t.callExpression(t.memberExpression(t.cloneNode(view), t.identifier('i')), [rowItem(node)])
     const bindings = [
       declare(index, offset),
       t.ifStatement(t.binaryExpression('<', t.cloneNode(index), t.numericLiteral(0)), t.returnStatement()),

@@ -60,9 +60,70 @@ const SVG_TEMPLATE_ROOT_TAGS = new Set([
   'use',
 ])
 
-function isSvgTemplateHtml(html: string): boolean {
+// MathML elements that only exist inside a `<math>`. A template that begins
+// with one, a branch or a list row inside a formula, is parsed inside a
+// `<math>`: an HTML parser on its own makes unknown HTML elements of them.
+const MATHML_TEMPLATE_ROOT_TAGS = new Set([
+  'annotation',
+  'annotation-xml',
+  'maction',
+  'menclose',
+  'merror',
+  'mfenced',
+  'mfrac',
+  'mi',
+  'mmultiscripts',
+  'mn',
+  'mo',
+  'mover',
+  'mpadded',
+  'mphantom',
+  'mprescripts',
+  'mroot',
+  'mrow',
+  'ms',
+  'mspace',
+  'msqrt',
+  'mstyle',
+  'msub',
+  'msubsup',
+  'msup',
+  'mtable',
+  'mtd',
+  'mtext',
+  'mtr',
+  'munder',
+  'munderover',
+  'semantics',
+])
+
+const NAMESPACES = { svg: 'http://www.w3.org/2000/svg', math: 'http://www.w3.org/1998/Math/MathML' }
+
+/** The element a template is parsed inside, when its root is not an HTML element. */
+export type TemplateWrapper = 'svg' | 'math'
+
+function rootTag(html: string): string | null {
   const match = /^<([A-Za-z][\w:-]*)[\s/>]/.exec(html.trimStart())
-  return !!match && SVG_TEMPLATE_ROOT_TAGS.has(match[1].toLowerCase())
+  return match ? match[1].toLowerCase() : null
+}
+
+export function templateWrapper(html: string): TemplateWrapper | undefined {
+  const tag = rootTag(html)
+  if (!tag) return undefined
+  if (SVG_TEMPLATE_ROOT_TAGS.has(tag)) return 'svg'
+  if (MATHML_TEMPLATE_ROOT_TAGS.has(tag)) return 'math'
+  return undefined
+}
+
+function tagWrapper(tag: string): TemplateWrapper | undefined {
+  const lower = tag.toLowerCase()
+  if (SVG_TEMPLATE_ROOT_TAGS.has(lower)) return 'svg'
+  if (MATHML_TEMPLATE_ROOT_TAGS.has(lower)) return 'math'
+  return undefined
+}
+
+export function isSvgTemplateHtml(html: string): boolean {
+  return templateWrapper(html) === 'svg'
 }
 
 function parseTinyTextElementHtml(html: string): { tag: string; text: string } | null {
@@ -74,7 +135,7 @@ function parseTinyTextElementHtml(html: string): { tag: string; text: string } |
 // Keep tiny elements on createElement and SVG roots in their own namespace.
 // Other DOM templates can share one parser across all compiled modules.
 export function canShareTemplateParser(html: string): boolean {
-  return !parseTinyTextElementHtml(html) && !isSvgTemplateHtml(html)
+  return !parseTinyTextElementHtml(html) && !templateWrapper(html)
 }
 
 /**
@@ -94,9 +155,10 @@ export function emitTemplateDecl(html: string, tplName: string, shared = false):
     // An SVG element with only dynamic attributes (e.g. `<circle cx={..} r={..} />`
     // in a list) reaches here as a bare `<circle>`; createElement would make an
     // HTMLUnknownElement that never paints, so SVG tags take the SVG namespace.
-    const create = SVG_TEMPLATE_ROOT_TAGS.has(tiny.tag.toLowerCase())
+    const foreign = tagWrapper(tiny.tag)
+    const create = foreign
       ? t.callExpression(t.memberExpression(t.identifier('document'), t.identifier('createElementNS')), [
-          t.stringLiteral('http://www.w3.org/2000/svg'),
+          t.stringLiteral(NAMESPACES[foreign]),
           t.stringLiteral(tiny.tag),
         ])
       : t.callExpression(t.memberExpression(t.identifier('document'), t.identifier('createElement')), [
@@ -131,15 +193,16 @@ export function emitTemplateDecl(html: string, tplName: string, shared = false):
       ),
     ]),
   ]
-  if (isSvgTemplateHtml(html)) {
+  const wrapper = templateWrapper(html)
+  if (wrapper) {
     const svg = t.identifier('s')
     statements.push(
       t.variableDeclaration('const', [
         t.variableDeclarator(
           svg,
           t.callExpression(t.memberExpression(t.identifier('document'), t.identifier('createElementNS')), [
-            t.stringLiteral('http://www.w3.org/2000/svg'),
-            t.stringLiteral('svg'),
+            t.stringLiteral(NAMESPACES[wrapper]),
+            t.stringLiteral(wrapper),
           ]),
         ),
       ]),

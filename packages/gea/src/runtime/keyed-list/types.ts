@@ -19,8 +19,8 @@ export interface ListState {
  */
 export interface ItemObservable<T> {
   current: T
-  observe: (path: string | string[], fn: () => void) => () => void
-  _fire: () => void
+  /** `was`: the object behind `current`, when the caller has it. */
+  _fire: (was?: unknown) => void
 }
 
 export interface Entry<T> {
@@ -29,4 +29,6 @@ export interface Entry<T> {
   element: Element
   disposer: Disposer
   obs: ItemObservable<T>
+  /** The row's index, for a row that shows it. */
+  position?: ItemObservable<number>
 }

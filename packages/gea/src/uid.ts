@@ -7,10 +7,8 @@ let uidProvider: (() => string | null) | null = null
 let resetProvider: ((seed: number) => boolean) | null = null
 
 function getUid(): string {
-  if (uidProvider) {
-    const id = uidProvider()
-    if (id !== null) return id
-  }
+  const id = uidProvider?.()
+  if (id != null) return id
   counter ??= Math.floor(Math.random() * 2147483648)
   return (counter++).toString(36)
 }
@@ -18,7 +16,7 @@ function getUid(): string {
 /** Reset the UID counter to a deterministic seed. Used by SSR to ensure
  *  server and client produce matching component IDs. */
 export function resetUidCounter(seed: number = 0): void {
-  if (resetProvider && resetProvider(seed)) return
+  if (resetProvider?.(seed)) return
   counter = seed
 }
 

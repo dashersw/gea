@@ -1,7 +1,15 @@
+/** The attribute that numbers the elements of a template's probe. */
+export const PROBE_ATTRIBUTE = 'data-gea-at'
+
 export interface WalkOptions {
   emitEventDataAttr?: boolean
   directFnComponents?: Set<string>
   bindings?: Map<string, any>
+  /**
+   * A browser parses the template. Static text is escaped, the content of a
+   * text-only element is one value, and the result carries `probe`.
+   */
+  web?: boolean
 }
 
 /** A reactive slot discovered during template walk. */
@@ -20,6 +28,12 @@ export interface Slot {
    * traversal, no NodeList iteration or index bounds checks.
    */
   walkKinds?: Array<{ elem: number } | { child: number }>
+  /**
+   * The element the slot is on, as `probe` numbers it: the element of an
+   * attribute, the parent of a direct text or of a list without an anchor.
+   * A slot without one stands at the comment that carries its index.
+   */
+  element?: number
   /** What reactive helper to call. */
   kind:
     | 'text'
@@ -57,4 +71,11 @@ export interface TemplateSpec {
   html: string
   /** Reactive slots with DOM-walk paths. */
   slots: Slot[]
+  /**
+   * `html` with every element numbered in `data-gea-at`. Parsing it shows
+   * where an HTML parser really puts each slot (see template-positions.ts).
+   */
+  probe?: string
+  /** With `probe`: for each element by its number, the number of the element it is written in, or -1. */
+  parents?: number[]
 }

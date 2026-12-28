@@ -1,6 +1,6 @@
 import type { Disposer } from './disposer'
 import { bind } from './bind'
-import { patch } from './patch'
+import { patchAttr } from './patch'
 
 export function reactiveAttr(
   el: Element,
@@ -11,6 +11,6 @@ export function reactiveAttr(
 ): void {
   let prev: unknown = undefined
   bind(d, root, pathOrGetter, (v) => {
-    prev = patch(el, 'attr', prev, v, attrName)
+    prev = patchAttr(el, prev, v, attrName)
   })
 }

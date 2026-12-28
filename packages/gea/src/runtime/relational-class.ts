@@ -11,13 +11,20 @@
  * we look up the previously-selected row and the newly-selected row in the
  * map and toggle one class on each — two DOM ops, no per-row observers.
  *
+ * It has to mark the rows that one binding a row would mark. So the browser
+ * compiler takes this way only where rows are compared by their key, which
+ * a row keeps for as long as it is shown, and the list's own index is what
+ * is looked up: where two rows have one key, the row under the key names
+ * the others (`classOfRows`).
+ *
  * The compiler emits the registration, initial-class application, and the
  * list-level subscribe directly; this helper just packages the subscribe +
  * toggle logic to save bundle bytes.
  */
 
 import type { Disposer } from './disposer'
-import { GEA_OBSERVE_DIRECT } from './internal-symbols'
+import { observeDirect } from './compiled-lean-store'
+import { classOfRows } from './keyed-list/one-key'
 import { subscribe } from './subscribe'
 
 /**
@@ -39,11 +46,11 @@ export function relationalClass(
   d: Disposer,
   root: any,
   path: readonly string[],
-  map: Record<string, Element> | ((key: any) => Element | undefined),
+  map: Record<string, Element> | ((key: any) => unknown),
   cls: string,
   initial: unknown,
 ): void {
-  const lookup: (k: any) => Element | undefined =
+  const lookup: (k: any) => unknown =
     typeof map === 'function' ? (map as any) : (k) => (map as Record<string, Element>)[k]
   let prev: any = initial
   // Use `className=` instead of classList.remove/add: the compiler-stripped
@@ -54,10 +61,8 @@ export function relationalClass(
   // mutation records. Closes ~100μs on 04_select1k vs classList toggle.
   const flip = (val: unknown): void => {
     if (val === prev) return
-    const p = lookup(prev)
-    if (p) (p as any).className = ''
-    const n = lookup(val)
-    if (n) (n as any).className = cls
+    classOfRows(lookup(prev), '')
+    classOfRows(lookup(val), cls)
     prev = val
   }
   // Try the internal sync-direct observer when the path is a single root
@@ -65,12 +70,5 @@ export function relationalClass(
   // microtask, no change-record alloc). Falls back to the standard
   // batched subscribe otherwise (multi-segment paths, custom observe
   // shims). `relationalClass` only touches DOM classes; safe for sync.
-  const observeDirect = root?.[GEA_OBSERVE_DIRECT]
-  if (path.length === 1 && typeof observeDirect === 'function') {
-    const off = observeDirect.call(root, path[0], flip) as () => void
-    d.add(off)
-    return
-  }
-  const off = subscribe(root, path, (val: unknown) => flip(val))
-  d.add(off)
+  d.add((path.length === 1 && observeDirect(root, path[0], flip)) || subscribe(root, path, (val: unknown) => flip(val)))
 }

@@ -40,7 +40,12 @@ export interface RelationalClassMatch {
  * createItem body), so nested elements wouldn't match. Also, applying the
  * optimization to nested elements would require extra ref captures.
  */
-export function detectAndStripRelationalClass(jsxEl: any, itemName: string, ctx: EmitContext): RelationalClassMatch[] {
+export function detectAndStripRelationalClass(
+  jsxEl: any,
+  itemName: string,
+  ctx: EmitContext,
+  keyProp?: string | null,
+): RelationalClassMatch[] {
   const open = jsxEl.openingElement
   if (!open || !Array.isArray(open.attributes)) return []
   // A spread writes `class` itself, merged in source order with the class
@@ -81,6 +86,12 @@ export function detectAndStripRelationalClass(jsxEl: any, itemName: string, ctx:
       keep.push(attr)
       continue
     }
+    // Rows compared by another field than their key: two rows can have one
+    // value of it, and a row can be given another. Each row gets its binding.
+    if (ctx.web && parts.itemProp !== keyProp) {
+      keep.push(attr)
+      continue
+    }
     // Substitute bindings into the store expression AT DETECTION TIME — once
     // stripped, the normal slot-emission path won't do it for us.
     const storeExpr = substituteBindings(parts.storeExpr, ctx.bindings)
@@ -111,7 +122,9 @@ export function detectAndStripRelationalClass(jsxEl: any, itemName: string, ctx:
       itemKeyProp: parts.itemProp,
       cls,
     })
-    // Drop this attribute — the optimized path handles it.
+    // The optimized path handles this attribute. A row that is not the one
+    // chosen has no class attribute, when it is made and when it stops being
+    // the one: `classOfRows` takes the attribute away again.
   }
   if (matches.length > 0) open.attributes = keep
   return matches
@@ -217,7 +230,10 @@ export function emitRelationalClassSetup(
   m: RelationalClassMatch,
   stmts: Statement[],
   ctx: EmitContext,
-  options: { inlineDirectProp?: boolean } = {},
+  options: {
+    inlineDirectProp?: boolean
+    /** The index the list has, where it is one variable from the start. */ byKey?: t.Identifier
+  } = {},
 ): void {
   const helperName = m.storePath.length === 1 ? 'relationalClassProp' : 'relationalClass'
   const direct = options.inlineDirectProp && m.useByKey && helperName === 'relationalClassProp'
@@ -233,10 +249,14 @@ export function emitRelationalClassSetup(
     // lookup function `(k) => __byKey_<id>.get(String(k))?.element` to
     // relationalClass — no per-row `__rowEls[k] = root` write, no
     // onRemove cleanup. Saves per-row create + per-row clear overhead.
-    const byKeyId = t.identifier('__byKey_' + m.id)
-    stmts.push(t.variableDeclaration('let', [t.variableDeclarator(byKeyId, t.nullLiteral())]))
+    const byKeyId = options.byKey ?? t.identifier('__byKey_' + m.id)
+    if (!options.byKey) stmts.push(t.variableDeclaration('let', [t.variableDeclarator(byKeyId, t.nullLiteral())]))
+    const rowOf = (key: Expression): Expression => {
+      const get = t.callExpression(t.memberExpression(t.cloneNode(byKeyId), t.identifier('get')), [key])
+      return options.byKey ? get : t.logicalExpression('&&', t.cloneNode(byKeyId), get)
+    }
     if (direct) {
-      emitDirectByKeyRelationalClassProp(m, byKeyId, stmts, ctx)
+      emitDirectByKeyRelationalClassProp(m, rowOf, stmts, ctx)
       return
     }
     // (k) => __byKey_<id> && __byKey_<id>.get(k)?.element
@@ -251,12 +271,16 @@ export function emitRelationalClassSetup(
     // detection gates on `item.<Y>` equaling the key expression).
     const kArg = t.identifier('k')
     const get = t.callExpression(t.memberExpression(t.cloneNode(byKeyId), t.identifier('get')), [kArg])
+    // What the index has under the key is handed over as it is: the helper
+    // goes from it to every row that has the key.
     const lookupArrow = t.arrowFunctionExpression(
       [kArg],
       t.logicalExpression(
         '&&',
         t.cloneNode(byKeyId),
-        options.inlineDirectProp ? get : t.optionalMemberExpression(get, t.identifier('element'), false, true),
+        options.inlineDirectProp || ctx.web
+          ? get
+          : t.optionalMemberExpression(get, t.identifier('element'), false, true),
       ),
     )
     stmts.push(
@@ -291,16 +315,26 @@ export function emitRelationalClassSetup(
 
 function emitDirectByKeyRelationalClassProp(
   m: RelationalClassMatch,
-  byKeyId: Expression,
+  rowOf: (key: Expression) => Expression,
   stmts: Statement[],
   ctx: EmitContext,
 ): void {
-  ctx.importsNeeded.add('GEA_OBSERVE_DIRECT')
+  // A store the compiler wrote out as a list store hears its own writes:
+  // the list asks it. Any other is asked through the runtime, and where
+  // that cannot hear it so, through its own `observe`.
+  const root = m.storeRoot
+  const own = !ctx.web || (t.isIdentifier(root) && !!ctx.listStoreImports?.has(root.name))
+  ctx.importsNeeded.add(own ? 'GEA_OBSERVE_DIRECT' : 'observeDirect')
+  const heard = (target: Expression): Expression => t.callExpression(target, hearArgs())
+  const hearArgs = (): Expression[] => [t.stringLiteral(m.storePath[0]), t.cloneNode(updateId)]
+  const viaObserve = (): Expression => heard(t.memberExpression(t.cloneNode(root), t.identifier('observe')))
   const currentId = t.identifier('__rel_' + m.id)
   const updateId = t.identifier('__relUpdate_' + m.id)
   const nextId = t.identifier('v')
-  const prevEntryId = t.identifier('__prev_' + m.id)
-  const nextEntryId = t.identifier('__next_' + m.id)
+  // classOfRows(__byKey.get(key), cls): every row that has the key.
+  ctx.importsNeeded.add('classOfRows')
+  const rows = (key: Expression, cls: string): Statement =>
+    t.expressionStatement(t.callExpression(t.identifier('classOfRows'), [rowOf(key), t.stringLiteral(cls)]))
   stmts.push(
     t.variableDeclaration('let', [t.variableDeclarator(currentId, t.cloneNode(m.storeExpr))]),
     t.variableDeclaration('const', [
@@ -310,50 +344,8 @@ function emitDirectByKeyRelationalClassProp(
           [nextId],
           t.blockStatement([
             t.ifStatement(t.binaryExpression('===', t.cloneNode(nextId), t.cloneNode(currentId)), t.returnStatement()),
-            t.variableDeclaration('const', [
-              t.variableDeclarator(
-                prevEntryId,
-                t.logicalExpression(
-                  '&&',
-                  t.cloneNode(byKeyId),
-                  t.callExpression(t.memberExpression(t.cloneNode(byKeyId), t.identifier('get')), [
-                    t.cloneNode(currentId),
-                  ]),
-                ),
-              ),
-            ]),
-            t.ifStatement(
-              t.cloneNode(prevEntryId),
-              t.expressionStatement(
-                t.assignmentExpression(
-                  '=',
-                  t.memberExpression(t.cloneNode(prevEntryId), t.identifier('className')),
-                  t.stringLiteral(''),
-                ),
-              ),
-            ),
-            t.variableDeclaration('const', [
-              t.variableDeclarator(
-                nextEntryId,
-                t.logicalExpression(
-                  '&&',
-                  t.cloneNode(byKeyId),
-                  t.callExpression(t.memberExpression(t.cloneNode(byKeyId), t.identifier('get')), [
-                    t.cloneNode(nextId),
-                  ]),
-                ),
-              ),
-            ]),
-            t.ifStatement(
-              t.cloneNode(nextEntryId),
-              t.expressionStatement(
-                t.assignmentExpression(
-                  '=',
-                  t.memberExpression(t.cloneNode(nextEntryId), t.identifier('className')),
-                  t.stringLiteral(m.cls),
-                ),
-              ),
-            ),
+            rows(t.cloneNode(currentId), ''),
+            rows(t.cloneNode(nextId), m.cls),
             t.expressionStatement(t.assignmentExpression('=', t.cloneNode(currentId), t.cloneNode(nextId))),
           ]),
         ),
@@ -361,17 +353,25 @@ function emitDirectByKeyRelationalClassProp(
     ]),
     t.expressionStatement(
       t.callExpression(t.memberExpression(t.identifier(ctx.names.disposer), t.identifier('add')), [
-        t.callExpression(
-          t.memberExpression(
-            t.logicalExpression(
-              '||',
-              t.memberExpression(t.cloneNode(m.storeRoot), t.identifier('GEA_OBSERVE_DIRECT'), true),
-              t.memberExpression(t.cloneNode(m.storeRoot), t.identifier('observe')),
-            ),
-            t.identifier('call'),
-          ),
-          [t.cloneNode(m.storeRoot), t.stringLiteral(m.storePath[0]), t.cloneNode(updateId)],
-        ),
+        !ctx.web
+          ? t.callExpression(
+              t.memberExpression(
+                t.logicalExpression(
+                  '||',
+                  t.memberExpression(t.cloneNode(root), t.identifier('GEA_OBSERVE_DIRECT'), true),
+                  t.memberExpression(t.cloneNode(root), t.identifier('observe')),
+                ),
+                t.identifier('call'),
+              ),
+              [t.cloneNode(root), ...hearArgs()],
+            )
+          : own
+            ? heard(t.memberExpression(t.cloneNode(root), t.identifier('GEA_OBSERVE_DIRECT'), true))
+            : t.logicalExpression(
+                '||',
+                t.callExpression(t.identifier('observeDirect'), [t.cloneNode(root), ...hearArgs()]),
+                viaObserve(),
+              ),
       ]),
     ),
   )

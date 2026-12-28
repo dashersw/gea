@@ -14,7 +14,6 @@ import {
   type GeaIrConstant,
   type GeaIrStore,
 } from '../ir.ts'
-import { addGetterDependencies } from './getter-dependencies.ts'
 import { lowerListSearches, lowerRowAssignments } from './list-search.ts'
 import { isScalarType, lowerListWrites, replaceLeanPlaceholders } from './list-store-codegen.ts'
 import { classHasDecorators } from './transform-components.ts'
@@ -29,6 +28,11 @@ export interface StoreTransformResult {
   // all of them must reach the IR or the geatsc backend loses the typed
   // compiled-store lowering for every store in the module.
   irs?: GeaIrStore[]
+  /**
+   * The module was written out as a list store, one that keeps its fields,
+   * its list and the handlers of its value itself: the field that has the list.
+   */
+  listStore?: string
 }
 
 export type ResolveImportPath = (importer: string, source: string) => string | null
@@ -87,10 +91,9 @@ export function transformCompiledStoreModule(
   // Keep the original application methods in the IR. Only the executable
   // web module uses direct lookups, regardless of the selected store base.
   const storeBases = classDecls.map((classDecl) => (canUseLeanStore(classDecl) ? 'CompiledLeanStore' : 'CompiledStore'))
-  const filtered = !embedded && addGetterDependencies(ast, classDecls)
   const searches = embedded ? [] : lowerListSearches(ast, new Map(classDecls.map((decl, i) => [decl, storeBases[i]])))
   if (classDecls.length === 1) {
-    const leanResult = transformLeanListStore(ast, classDecls[0], imported, fallbackIrs[0], searches)
+    const leanResult = transformLeanListStore(ast, classDecls[0], imported, fallbackIrs[0], searches, embedded)
     if (leanResult) return leanResult
   }
 
@@ -112,7 +115,6 @@ export function transformCompiledStoreModule(
     return imported.importDecl.specifiers.length > 0
   })
   const helpers = new Set<string>([...storeBases, ...searches])
-  if (filtered) helpers.add('GEA_GETTER_DEPS')
   for (const helper of helpers) {
     ast.program.body.unshift(
       t.importDeclaration(
@@ -137,7 +139,9 @@ export function transformCompiledStoreModule(
   }
 }
 
-const LEAN_LIST_STORE_SOURCE = `
+// The list store of a native build, as released: that build takes its
+// stores from the IR, and what is written out for it does not change.
+const EMBEDDED_LIST_STORE_SOURCE = `
 let __rowProxy;
 let __data = __DATA_INIT__;
 let __dataProxy = null;
@@ -341,12 +345,269 @@ const __store = {
 export default __store;
 `
 
+// What a list store asks the build, as the runtime does: see `BUILD_FLAGS`
+// in the plugin, which puts the answer in place of each name once every
+// module of the build is rendered. `SLOTS`: the page has more of the store
+// runtime than list stores. `TOLD`: it has that, or another list store, so
+// someone hears what this store writes. `OBSERVE`: a handler an application
+// passed to `observe` can wait to be called.
+const asks = (name: string): string => `(typeof __GEA_${name}__ === "undefined" || !!__GEA_${name}__)`
+const ASKS = { SLOTS: asks('SLOTS'), TOLD: asks('TOLD'), OBSERVE: asks('OBSERVE') }
+
+// The list store of a browser build. It keeps its fields, the lists that
+// show its array and the handlers of its one value itself: a page with
+// nothing else to follow carries no other part of the store runtime. Where
+// the page has more of it, the two tell each other of what they read and
+// write: see `links` in the runtime.
+const LEAN_LIST_STORE_SOURCE = `
+let __rowProxy;
+let __data = __DATA_INIT__;
+let __dataProxy;
+let __scalar = __VALUE_INIT__;
+// The lists that show the array, each with the view it works through, and
+// the handlers of the one value.
+const __views = new Map();
+const __direct = new Set();
+let __batch, __recs, __view;
+// While the store writes silently, nothing is shown. What was left behind
+// then is shown with the next write that is told: 1 the lists, 2 the value.
+let __quiet = 0, __behind = 0;
+const __raw = (v) => v && v[GEA_PROXY_RAW] || v;
+const __same = (a, b) => a === b || (a !== a && b !== b);
+// What a list is told of a change is what a list uses. A record without a
+// type is an update: of a field of a row, of a place, or of the whole array.
+const __reorder = { type: "reorder" };
+// A single compiled view accepts a deletion [index, row], or edits of one
+// field [field, row, old, next, ...]. Any other change is told as records.
+const __expand = batch => {
+  if (batch.length === 2) return __queue({ type: "remove", start: batch[0], previousValue: batch[1] });
+  // The patch reads the current field from each row. When every identity
+  // matches, one pass paints the final values.
+  const first = __batch;
+  if (first?.length === batch.length && first[0] === batch[0]) {
+    let i = 1;
+    while (i < batch.length && first[i] === batch[i]) i += 3;
+    if (i === batch.length) return (first.m ??= []).push(batch);
+  }
+  for (let i = 1; i < batch.length; i += 3) __queue({ row: batch[i], field: batch[0] });
+};
+const __promote = () => {
+  const batch = __batch;
+  if (batch) {
+    __batch = null;
+    __recs = [];
+    __expand(batch);
+    batch.m?.forEach(__expand);
+  }
+};
+// Registration, disposal or a second write may have promoted the batch.
+// Where a handler of the application waits to be called, it is called first.
+const __flush = (atEventEnd) => {
+  if (${ASKS.OBSERVE} && atEventEnd && __links.waits?.()) return queueMicrotask(__flush);
+  const batch = __batch, recs = __recs;
+  __batch = __recs = null;
+  if (batch) __view.p(__data, batch);
+  else if (recs) for (const h of __views.keys()) h(__data, recs);
+};
+const __catchUp = () => {
+  const behind = __behind;
+  __behind = 0;
+  if (behind & 2) for (const h of __direct) h(__scalar);
+  if (behind & 1) __queue(__reorder);
+};
+const __queue = rec => {
+  if (!__views.size);
+  else if (__quiet) __behind |= 1;
+  else {
+    if (__behind) __catchUp();
+    __promote();
+    if (!__recs) {
+      __recs = [];
+      scheduleEventFlush(__flush);
+    }
+    __recs.push(rec);
+  }
+};
+// A write made elsewhere, to the array or to a row a list of this store
+// shows: by another list store, or through the value the stores hand out.
+const __mine = (w, silent) => {
+  const obj = w.obj;
+  let rec;
+  // Any write that is told shows what the silent ones left behind.
+  if (!silent) __catchUp();
+  if (obj === __data) rec = (${ASKS.SLOTS} && __links.change?.(w)) || __reorder;
+  else for (const view of __views.values()) if (view.h?.(w)) rec = { row: obj, field: w.key };
+  if (rec) silent ? __behind |= 1 : __queue(rec);
+};
+// What this store writes is told to the other list stores of the page,
+// and to whoever read the slot where the page has more of the runtime.
+const __tell = w => {
+  for (const told of __lists) told !== __mine && told(w, __quiet);
+  if (${ASKS.SLOTS} && __links.wrote) {
+    __links.wrote(w);
+    // What was read through a value this store made itself read the field.
+    if (__dataProxy && w.obj !== __store) __links.wrote(__write(__store, __LIST_PROP__, __data, __data));
+  }
+};
+const __write = (obj, key, old, value, add) => ({ obj, key, old, value, add });
+const __push = (obj, ...args) => {
+  const before = obj.length;
+  const result = obj.push(...(args = args.map(__raw)));
+  if (result > before) {
+    if (obj === __data) __queue({ type: "append", count: result - before });
+    if (${ASKS.TOLD}) __tell({ obj, method: "push", before, after: result, args, result });
+  }
+  return result;
+};
+const __splice = (obj, ...args) => {
+  const start = args[0];
+  const before = obj.length;
+  const result = args.length === 2 ? obj.splice(start, args[1]) : obj.splice(...(args = args.map(__raw)));
+  if (obj.length !== before || result.length) {
+    if (obj === __data) {
+      if (args.length <= 2 && Number.isInteger(start) && start >= 0) {
+        if (result.length === 1) __commitRows(obj, [start, result[0]]);
+        else __queue({ type: "remove", start });
+      } else __queue(__reorder);
+    }
+    if (${ASKS.TOLD}) __tell({ obj, method: "splice", before, after: obj.length, args, result });
+  }
+  return result;
+};
+const __commitRows = (list, batch) => {
+  if (${ASKS.TOLD} && batch.length > 2 && ((${ASKS.SLOTS} && __links.wrote) || __lists.length > 1)) {
+    for (let i = 1; i < batch.length; i += 3) __tell(__write(batch[i], batch[0], batch[i + 1], batch[i + 2]));
+  }
+  if (list === __data && __view?.p && !(__batch || __recs || __quiet || __behind)) {
+    __batch = batch;
+    scheduleEventFlush(__flush);
+  } else __expand(batch);
+};
+// The values this store makes itself for the array and its rows, where the
+// page has no other part of the runtime to make them.
+const __rowHandler = {
+  get: (obj, prop) => prop === GEA_PROXY_RAW ? obj : obj[prop],
+  set: __setItem
+};
+const __wrapRow = (row) => {
+  let proxy = (__rowProxy ||= new WeakMap()).get(row);
+  if (!proxy) __rowProxy.set(row, proxy = new Proxy(row, __rowHandler));
+  return proxy;
+};
+// A proxy trap receives its handler as the receiver. Keep row edits
+// distinct from array writes even if the array has since been replaced.
+function __setItem(obj, prop, value) {
+  if (typeof prop === "symbol") obj[prop] = value;
+  else {
+    value = __raw(value);
+    const old = obj[prop];
+    const had = Object.hasOwn(obj, prop);
+    // What is written over itself is no change. NaN is NaN.
+    if (!had || !__same(old, value)) {
+      obj[prop] = value;
+      if (this === __rowHandler) __queue({ row: obj, field: prop });
+      else if (obj === __data) {
+        const idx = +prop;
+        __queue(idx === (idx | 0) ? { aipu: true, arix: idx, previousValue: old } : {});
+      }
+      if (${ASKS.TOLD}) __tell(__write(obj, prop, old, value, !had));
+    }
+  }
+  return true;
+}
+const __store = {
+  get __LIST_KEY__() {
+    if (${ASKS.SLOTS}) __links.read?.(__store, __LIST_PROP__);
+    return ${ASKS.SLOTS} && __links.out ? __links.out(__data) : __dataProxy ||= new Proxy(__data, {
+      get: (obj, prop) =>
+        prop === GEA_PROXY_RAW ? obj
+        : prop === "push" ? __push.bind(null, obj)
+        : prop === "splice" ? __splice.bind(null, obj)
+        : (prop = obj[prop]) && typeof prop === "object" ? __wrapRow(prop) : prop,
+      set: __setItem
+    });
+  },
+  set __LIST_KEY__(value) {
+    value = __raw(value);
+    const old = __data;
+    if (old !== value) {
+      // A filter or a slice of what was read gives an array of the values
+      // handed out for the rows. The array keeps the rows themselves.
+      if (Array.isArray(value) && value.some(row => row?.[GEA_PROXY_RAW])) value = value.map(__raw);
+      __data = value;
+      __dataProxy = null;
+      __queue({});
+      if (${ASKS.TOLD}) __tell(__write(__store, __LIST_PROP__, old, value));
+    }
+  },
+  get __VALUE_KEY__() {
+    if (${ASKS.SLOTS}) __links.read?.(__store, __VALUE_PROP__);
+    // A plain value is handed out as it is.
+    return ${ASKS.SLOTS} && __links.out ? __links.out(__scalar) : __scalar;
+  },
+  set __VALUE_KEY__(value) {
+    value = __raw(value);
+    const old = __scalar;
+    if (!__same(old, value)) {
+      __scalar = value;
+      if (__quiet) __behind |= 2;
+      else {
+        __behind &= 1;
+        __catchUp();
+        for (const h of __direct) h(value);
+      }
+      if (${ASKS.TOLD}) __tell(__write(__store, __VALUE_PROP__, old, value));
+    }
+  },
+  observe(prop, handler, internal, view) {
+    if (!view || internal !== GEA_PROXY_RAW || prop !== __LIST_PROP__) return __observe(__store, prop, handler, internal);
+    // A compiled list reads the array and finds a row in it here.
+    view.r = () => __data;
+    view.i = row => __data.indexOf(row);
+    __views.set(handler, view);
+    __only();
+    return () => {
+      if (__views.delete(handler)) __only();
+    };
+  },
+  silent(fn) {
+    __quiet++;
+    try {
+      // With nothing else of the runtime on the page, only this store is quiet.
+      ${ASKS.SLOTS} && __links.silent ? __links.silent(__store, fn) : ${ASKS.SLOTS} && __links.wrote ? __missing("silent") : fn();
+    } finally {
+      __quiet--;
+    }
+  },
+  flushSync() {
+    __flush();
+    if (${ASKS.SLOTS}) __links.flush?.(__store);
+  },
+  [GEA_OBSERVE_DIRECT](prop, handler) {
+    if (prop !== __VALUE_PROP__) return __observe(__store, prop, handler, GEA_OBSERVE_DIRECT);
+    __direct.add(handler);
+    return () => __direct.delete(handler);
+  }
+};
+// A list came or went. A batch is for the one list there is.
+const __only = () => {
+  const [view, other] = __views.values();
+  __promote();
+  __view = !other && view;
+};
+// Its fields are accessors: it is handed out as it is.
+Object.defineProperty(__store, GEA_LOOSE, { value: true });
+if (${ASKS.TOLD}) __lists.push(__mine);
+export default __store;
+`
+
 function transformLeanListStore(
   ast: File,
   classDecl: ClassDeclaration,
   imported: { importDecl: ImportDeclaration; localName: string },
   original: GeaIrStore,
   searches: string[],
+  embedded: boolean,
 ): StoreTransformResult | null {
   if (!classDecl.id) return null
   const classIndex = ast.program.body.indexOf(classDecl)
@@ -366,7 +627,7 @@ function transformLeanListStore(
 
   removeStoreSpecifier(imported.importDecl, imported.localName)
 
-  const helperAst = t.cloneNode(listStoreTemplate, true)
+  const helperAst = t.cloneNode(embedded ? embeddedListStoreTemplate : listStoreTemplate, true)
   if (methods.editor) helperAst.program.body.unshift(methods.editor)
   replaceLeanPlaceholders(helperAst, {
     __DATA_INIT__: fields.list.value,
@@ -385,10 +646,9 @@ function transformLeanListStore(
   ast.program.body.unshift(
     t.importDeclaration(
       [
-        t.importSpecifier(t.identifier('GEA_PROXY_RAW'), t.identifier('GEA_PROXY_RAW')),
-        t.importSpecifier(t.identifier('scheduleEventFlush'), t.identifier('scheduleEventFlush')),
-        t.importSpecifier(t.identifier('GEA_DIRTY'), t.identifier('GEA_DIRTY')),
-        t.importSpecifier(t.identifier('GEA_OBSERVE_DIRECT'), t.identifier('GEA_OBSERVE_DIRECT')),
+        ...(embedded ? EMBEDDED_LIST_STORE_IMPORTS : LIST_STORE_IMPORTS).map(([local, imported]) =>
+          t.importSpecifier(t.identifier(local), t.identifier(imported)),
+        ),
         ...searches.map((name) => t.importSpecifier(t.identifier(name), t.identifier(name))),
       ],
       t.stringLiteral(COMPILER_RUNTIME_ID),
@@ -405,6 +665,7 @@ function transformLeanListStore(
     changed: true,
     ir: storeIr,
     irs: [storeIr],
+    listStore: fields.list.key.name,
   }
 }
 
@@ -615,13 +876,35 @@ function collectLeanStoreFields(classDecl: ClassDeclaration, ast: File) {
 const listStoreTemplate = parse(LEAN_LIST_STORE_SOURCE, {
   sourceType: 'module',
 })
+const embeddedListStoreTemplate = parse(EMBEDDED_LIST_STORE_SOURCE, {
+  sourceType: 'module',
+})
+// What each list store takes from the runtime: the name it uses, and the
+// name the runtime exports.
+const LIST_STORE_IMPORTS: [local: string, imported: string][] = [
+  ['GEA_PROXY_RAW', 'GEA_PROXY_RAW'],
+  ['GEA_OBSERVE_DIRECT', 'GEA_OBSERVE_DIRECT'],
+  ['GEA_LOOSE', 'GEA_LOOSE'],
+  ['scheduleEventFlush', 'scheduleEventFlush'],
+  ['__links', 'links'],
+  ['__lists', 'listStores'],
+  ['__observe', 'listStoreObserve'],
+  ['__missing', 'missing'],
+]
+const EMBEDDED_LIST_STORE_IMPORTS: [local: string, imported: string][] = [
+  ['GEA_PROXY_RAW', 'GEA_PROXY_RAW'],
+  ['scheduleEventFlush', 'scheduleEventFlush'],
+  ['GEA_DIRTY', 'GEA_DIRTY'],
+  ['GEA_OBSERVE_DIRECT', 'GEA_OBSERVE_DIRECT'],
+]
+// The inlined helper shares module scope with user code: no name of either
+// list store may be one the module uses.
 const listHelperNames = new Set([
   '__editRows',
-  ...listStoreTemplate.program.body.flatMap((node) => Object.keys(t.getOuterBindingIdentifiers(node))),
-  'GEA_PROXY_RAW',
-  'GEA_DIRTY',
-  'GEA_OBSERVE_DIRECT',
-  'scheduleEventFlush',
+  ...[listStoreTemplate, embeddedListStoreTemplate].flatMap((template) =>
+    template.program.body.flatMap((node) => Object.keys(t.getOuterBindingIdentifiers(node))),
+  ),
+  ...[...LIST_STORE_IMPORTS, ...EMBEDDED_LIST_STORE_IMPORTS].map(([local]) => local),
 ])
 
 function hasListStoreConflict(ast: File, classDecl: ClassDeclaration, defaultExportIndex: number): boolean {

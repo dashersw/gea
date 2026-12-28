@@ -1,4 +1,4 @@
-import { Component } from '../runtime/component'
+import type { Component } from '../runtime/component'
 import { GEA_SET_PROPS } from '../runtime/internal-symbols'
 import {
   GEA_CHILD_COMPONENTS,
@@ -10,34 +10,27 @@ import {
   GEA_ROUTER_DEPTH,
   GEA_ROUTER_REF,
 } from '../symbols'
+import { subscribe } from '../runtime/subscribe'
 import { getDefaultRouter } from './context'
 import type { Router } from './router'
 
 export interface RouteHostState {
-  currentChild: Component | null
-  currentComponentClass: any
-  lastCacheKey: string | null
-  lastPath: string | undefined
-  observerRemovers: Array<() => void>
-  routesApplied: boolean
+  /** The page shown, and its class. */
+  child: Component | null
+  shown: any
+  /** What it was shown for: the cache key of its layout, and the path. */
+  key: string | null
+  path?: string
+  /** What stops following the router. */
+  off: Array<() => void>
+  /** The routes given to the host were given to the router. */
+  routed?: boolean
 }
 
-const ROUTE_HOST_STATE = Symbol('gea.routeHost.state')
+const ROUTE_HOST_STATE = Symbol()
 
 export function routeHostState(host: object): RouteHostState {
-  let state = (host as any)[ROUTE_HOST_STATE] as RouteHostState | undefined
-  if (!state) {
-    state = {
-      currentChild: null,
-      currentComponentClass: null,
-      lastCacheKey: null,
-      lastPath: undefined,
-      observerRemovers: [],
-      routesApplied: false,
-    }
-    ;(host as any)[ROUTE_HOST_STATE] = state
-  }
-  return state
+  return ((host as any)[ROUTE_HOST_STATE] ??= { child: null, shown: null, key: null, off: [] })
 }
 
 export function createRouteHostElement(host: Component): HTMLDivElement {
@@ -47,14 +40,9 @@ export function createRouteHostElement(host: Component): HTMLDivElement {
 }
 
 export function defineRouteHostPrototype(proto: object, templateMethod: string | symbol): void {
-  Object.defineProperty(proto, GEA_IS_ROUTER_OUTLET, {
-    value: true,
-    enumerable: false,
-    configurable: true,
-  })
+  Object.defineProperty(proto, GEA_IS_ROUTER_OUTLET, { value: true, configurable: true })
   Object.defineProperty(proto, templateMethod, {
     value: (proto as any)._createRouteHostTemplate,
-    enumerable: false,
     writable: true,
     configurable: true,
   })
@@ -76,68 +64,72 @@ export function resolveNestedRouteHost(host: Component): { depth: number; router
 }
 
 export function bindRouteHost(host: Component, state: RouteHostState, router: Router, update: () => void): void {
-  if (router === (host as any)[GEA_ROUTER_REF] && state.observerRemovers.length > 0) return
+  if (router === (host as any)[GEA_ROUTER_REF] && state.off.length) return
 
-  for (const remove of state.observerRemovers) remove()
-  state.observerRemovers = []
+  unbind(state)
   ;(host as any)[GEA_ROUTER_REF] = router
 
-  state.observerRemovers.push(
-    router.observe('path', update),
-    router.observe('error', update),
-    router.observe('query', update),
-  )
+  // The fields of the router are followed as any binding follows a store.
+  for (const field of ['path', 'error', 'query']) state.off.push(subscribe(router, [field], update))
+}
+
+function unbind(state: RouteHostState): void {
+  for (const remove of state.off) remove()
+  state.off = []
 }
 
 export function disposeRouteHost(host: Component, state: RouteHostState): void {
-  for (const remove of state.observerRemovers) remove()
-  state.observerRemovers = []
+  unbind(state)
   clearRouteHost(host, state)
   ;(host as any)[GEA_ROUTER_REF] = null
 }
 
-export function updateRootRouteHost(host: Component, state: RouteHostState): void {
-  const router = ((host as any)[GEA_ROUTER_REF] ?? host.props?.router ?? getDefaultRouter()) as Router | null
-  if (!router || !host.el) return
+/** The router that `host` shows a page of. None before the host is in place. */
+function routerOf(host: Component): Router | null {
+  const router = (host as any)[GEA_ROUTER_REF] ?? host.props?.router ?? getDefaultRouter()
+  return router && host.el ? router : null
+}
 
-  const item = routeItem(host, state, router, 0)
+export function updateRootRouteHost(host: Component, state: RouteHostState): void {
+  const router = routerOf(host)
+  const item = router && routeItem(host, state, router, 0)
   if (!item) return
 
-  const same = state.currentComponentClass === item.component
-  if (same && router.layoutCount > 0 && (item.cacheKey === null || item.cacheKey === state.lastCacheKey)) return
-  if (same && router.layoutCount === 0 && router.path === state.lastPath) return
+  if (
+    state.shown === item.component &&
+    (router.layoutCount > 0 ? item.cacheKey === null || item.cacheKey === state.key : router.path === state.path)
+  )
+    return
 
   clearRouteHost(host, state)
-  while (host.el.firstChild) host.el.removeChild(host.el.firstChild)
-  mountRouteChild(host, state, item, false)
+  const el = host.el!
+  while (el.firstChild) el.removeChild(el.firstChild)
+  mountRouteChild(host, state, item)
   rememberRoute(state, router, item)
 }
 
 export function updateNestedRouteHost(host: Component, state: RouteHostState): void {
-  const router = ((host as any)[GEA_ROUTER_REF] ?? host.props?.router ?? getDefaultRouter()) as Router | null
-  if (!router || !host.el) return
-
+  const router = routerOf(host)
   const depth = (host as any)[GEA_ROUTER_DEPTH] ?? 0
-  const item = routeItem(host, state, router, depth)
+  const item = router && routeItem(host, state, router, depth)
   if (!item) return
 
-  const same = state.currentComponentClass === item.component
-  const leaf = depth >= router.layoutCount
-  if (same && (!leaf ? item.cacheKey === null || item.cacheKey === state.lastCacheKey : true)) {
-    rememberRoute(state, router, item)
-    return
+  const same =
+    state.shown === item.component &&
+    (depth >= router.layoutCount || item.cacheKey === null || item.cacheKey === state.key)
+  if (!same) {
+    clearRouteHost(host, state)
+    const el = mountRouteChild(host, state, item)
+    if (el) (el as any)[GEA_DOM_COMPILED_CHILD_ROOT] = true
   }
-
-  clearRouteHost(host, state)
-  mountRouteChild(host, state, item, true)
   rememberRoute(state, router, item)
 }
 
-function routeItem(host: Component, state: RouteHostState, router: Router, depth: number) {
-  const currentChildEl = state.currentChild ? getComponentElement(state.currentChild) : null
-  if (state.currentChild && (!currentChildEl || !host.el!.contains(currentChildEl))) {
-    clearRouteHost(host, state)
-  }
+type RouteItem = NonNullable<ReturnType<Router['getComponentAtDepth']>>
+
+function routeItem(host: Component, state: RouteHostState, router: Router, depth: number): RouteItem | null {
+  // The page was taken out of the host by something else.
+  if (state.child && !host.el!.contains(getComponentElement(state.child))) clearRouteHost(host, state)
 
   const item = router.getComponentAtDepth(depth)
   if (!item) clearRouteHost(host, state)
@@ -145,71 +137,55 @@ function routeItem(host: Component, state: RouteHostState, router: Router, depth
 }
 
 function clearRouteHost(host: Component, state: RouteHostState): void {
-  if (state.currentChild) {
-    state.currentChild.dispose()
-    state.currentChild = null
+  if (state.child) {
+    state.child.dispose()
+    state.child = null
     ;(host as any)[GEA_CHILD_COMPONENTS] = []
   }
-  state.currentComponentClass = null
-  state.lastCacheKey = null
+  state.shown = state.key = null
 }
 
-function mountRouteChild(
-  host: Component,
-  state: RouteHostState,
-  item: NonNullable<ReturnType<Router['getComponentAtDepth']>>,
-  markCompiledRoot: boolean,
-): void {
-  if (!isClassComponent(item.component)) return
+/** Shows the page of `item`. Returns its element. */
+function mountRouteChild(host: Component, state: RouteHostState, item: RouteItem): Element | null {
+  const { component, props } = item
+  if (!isClassComponent(component)) return null
 
-  const child = new item.component()
+  const child = new component()
   // Tracked before it mounts: if `created()` or the template throws, the host
   // still disposes what the page built.
-  state.currentChild = child
-  ;(child as any)[GEA_PARENT_COMPONENT] = host
-  installRouteProps(child, item.props)
-  child.render(host.el!)
-  const childEl = getComponentElement(child)
-  if (markCompiledRoot && childEl) {
-    ;(childEl as any)[GEA_DOM_COMPILED_CHILD_ROOT] = true
-  }
-  state.currentComponentClass = item.component
-  ;(host as any)[GEA_CHILD_COMPONENTS] = [child]
-}
-
-function rememberRoute(
-  state: RouteHostState,
-  router: Router,
-  item: NonNullable<ReturnType<Router['getComponentAtDepth']>>,
-): void {
-  state.lastCacheKey = item.cacheKey
-  state.lastPath = router.path
-}
-
-function installRouteProps(child: Component, props: Record<string, any> | undefined): void {
-  if (!props) return
+  state.child = child
+  child[GEA_PARENT_COMPONENT] = host
   const thunks: Record<string, () => any> = {}
-  for (const k of Object.keys(props)) {
-    const v = props[k]
-    thunks[k] = () => v
+  for (const key of Object.keys(props)) {
+    const value = props[key]
+    thunks[key] = () => value
   }
-  const setProps = (child as any)[GEA_SET_PROPS]
-  if (typeof setProps === 'function') setProps.call(child, thunks)
+  child[GEA_SET_PROPS]?.(thunks)
+  child.render(host.el!)
+  state.shown = component
+  ;(host as any)[GEA_CHILD_COMPONENTS] = [child]
+  return getComponentElement(child)
 }
 
+function rememberRoute(state: RouteHostState, router: Router, item: RouteItem): void {
+  state.key = item.cacheKey
+  state.path = router.path
+}
+
+/** A class of components, whichever copy of the runtime it extends. */
 function isClassComponent(comp: any): boolean {
-  if (!comp || typeof comp !== 'function') return false
-  let proto = comp.prototype
-  while (proto) {
-    if (proto === Component.prototype) return true
-    if (proto.constructor && proto.constructor.name === 'Component') return true
-    if (typeof proto[GEA_CREATE_TEMPLATE] === 'function' && typeof proto.render === 'function') return true
-    if (typeof proto.render === 'function' && typeof proto.dispose === 'function') return true
-    proto = Object.getPrototypeOf(proto)
+  if (typeof comp !== 'function') return false
+  for (let proto = comp.prototype; proto; proto = Object.getPrototypeOf(proto)) {
+    if (
+      proto.constructor?.name === 'Component' ||
+      (typeof proto.render === 'function' &&
+        (typeof proto.dispose === 'function' || typeof proto[GEA_CREATE_TEMPLATE] === 'function'))
+    )
+      return true
   }
   return false
 }
 
 function getComponentElement(component: any): Element | null {
-  return (component && ((component as any)[GEA_ELEMENT] || component.el)) || null
+  return component[GEA_ELEMENT] || component.el || null
 }

@@ -3,6 +3,7 @@ import type { BlockStatement, Expression, Statement } from '@babel/types'
 import { t } from '../../utils/babel-interop.ts'
 
 import type { EmitContext } from './emit-context.ts'
+import { trackedThunk } from './emit-content.ts'
 import { compileJsxToBlock } from './emit-core.ts'
 import { substituteBindings } from './emit-substitution.ts'
 import { containsJsx, emitNodeFactoryCall, lowerJsxInExpression } from './emit-jsx-lowering.ts'
@@ -28,6 +29,12 @@ export function emitMountSlot(slot: Slot, stmts: Statement[], ctx: EmitContext):
         const childrenThunk = buildChildrenThunk(meaningful, ctx)
         if (childrenThunk) {
           ;(propsObj as any).properties.push(t.objectProperty(t.identifier('children'), childrenThunk))
+          // What stands between the tags comes after every `{...object}`.
+          for (const prop of (propsObj as any).properties) {
+            if (!prop.computed || !t.isIdentifier(prop.key, { name: 'GEA_SPREAD' })) continue
+            const list = t.isCallExpression(prop.value) ? prop.value.arguments[0] : prop.value
+            for (const spread of list.elements) spread.elements[1].elements.push(t.stringLiteral('children'))
+          }
         }
       }
     }
@@ -36,7 +43,9 @@ export function emitMountSlot(slot: Slot, stmts: Statement[], ctx: EmitContext):
     emitDirectClassMount(tag, anchorId, propsObj, stmts, ctx, slot.index)
     return
   }
-  if (ctx.directFactoryComponents?.has(tag)) {
+  // A component that is given `{...object}` gets its props from the runtime.
+  const spread = ctx.web && attrs.some((attr: any) => t.isJSXSpreadAttribute(attr))
+  if (ctx.directFactoryComponents?.has(tag) && !spread) {
     emitDirectFactoryMount(tag, anchorId, propsObj, attrs, stmts, ctx, slot.index)
     return
   }
@@ -63,12 +72,40 @@ function emitDirectClassMount(
   ctx: EmitContext,
   slotIndex: number,
 ): void {
+  if (ctx.web) {
+    // The runtime makes the component and puts it where the anchor stands.
+    ctx.importsNeeded.add('placeClass')
+    stmts.push(
+      t.expressionStatement(
+        t.callExpression(t.identifier('placeClass'), [
+          t.identifier(tag),
+          anchorId,
+          t.identifier(ctx.names.disposer),
+          t.thisExpression(),
+          propsObj,
+        ]),
+      ),
+    )
+    return
+  }
   ctx.importsNeeded.add('GEA_SET_PROPS')
   ctx.importsNeeded.add('GEA_PARENT_COMPONENT')
   const instId = t.identifier('__c' + slotIndex)
   const parentId = t.identifier('__p' + slotIndex)
   const setPropsId = t.identifier('__sp' + slotIndex)
   const elId = t.identifier('__el' + slotIndex)
+  const setPropsRead = t.memberExpression(instId, t.identifier('GEA_SET_PROPS'), true)
+  const setProps: Statement[] = ctx.web
+    ? [t.expressionStatement(t.optionalCallExpression(setPropsRead, [propsObj], true))]
+    : [
+        t.variableDeclaration('const', [t.variableDeclarator(setPropsId, setPropsRead)]),
+        t.ifStatement(
+          t.binaryExpression('===', t.unaryExpression('typeof', setPropsId), t.stringLiteral('function')),
+          t.expressionStatement(
+            t.callExpression(t.memberExpression(setPropsId, t.identifier('call')), [instId, propsObj]),
+          ),
+        ),
+      ]
 
   stmts.push(
     t.variableDeclaration('const', [
@@ -89,13 +126,7 @@ function emitDirectClassMount(
         t.arrowFunctionExpression([], t.callExpression(t.memberExpression(instId, t.identifier('dispose')), [])),
       ]),
     ),
-    t.variableDeclaration('const', [
-      t.variableDeclarator(setPropsId, t.memberExpression(instId, t.identifier('GEA_SET_PROPS'), true)),
-    ]),
-    t.ifStatement(
-      t.binaryExpression('===', t.unaryExpression('typeof', setPropsId), t.stringLiteral('function')),
-      t.expressionStatement(t.callExpression(t.memberExpression(setPropsId, t.identifier('call')), [instId, propsObj])),
-    ),
+    ...setProps,
     t.expressionStatement(t.callExpression(t.memberExpression(instId, t.identifier('render')), [parentId])),
     t.variableDeclaration('const', [t.variableDeclarator(elId, t.memberExpression(instId, t.identifier('el')))]),
     t.ifStatement(
@@ -108,15 +139,20 @@ function emitDirectClassMount(
         t.expressionStatement(
           t.callExpression(t.memberExpression(parentId, t.identifier('insertBefore')), [elId, anchorId]),
         ),
-        t.ifStatement(
-          t.memberExpression(anchorId, t.identifier('parentNode')),
-          t.expressionStatement(
-            t.callExpression(
-              t.memberExpression(t.memberExpression(anchorId, t.identifier('parentNode')), t.identifier('removeChild')),
-              [anchorId],
+        ctx.web
+          ? t.expressionStatement(t.callExpression(t.memberExpression(anchorId, t.identifier('remove')), []))
+          : t.ifStatement(
+              t.memberExpression(anchorId, t.identifier('parentNode')),
+              t.expressionStatement(
+                t.callExpression(
+                  t.memberExpression(
+                    t.memberExpression(anchorId, t.identifier('parentNode')),
+                    t.identifier('removeChild'),
+                  ),
+                  [anchorId],
+                ),
+              ),
             ),
-          ),
-        ),
       ]),
     ),
   )
@@ -177,7 +213,25 @@ function emitDirectFactoryMount(
     )
   }
 
-  if (!directProps && hasChildrenAttr(attrs)) emitChildrenMemoizer(thunksId, propsId, stmts, slotIndex)
+  if (!directProps && hasChildrenAttr(attrs) && !keepsOwnNodes(propsObj, 'children')) {
+    emitChildrenMemoizer(thunksId, propsId, stmts, slotIndex)
+  }
+
+  if (ctx.web) {
+    // The runtime calls the component and puts what it gives where the anchor stands.
+    ctx.importsNeeded.add('placeFn')
+    stmts.push(
+      t.expressionStatement(
+        t.callExpression(t.identifier('placeFn'), [
+          t.identifier(tag),
+          propsId,
+          t.identifier(ctx.names.disposer),
+          anchorId,
+        ]),
+      ),
+    )
+    return
+  }
 
   stmts.push(
     t.variableDeclaration('const', [
@@ -190,35 +244,40 @@ function emitDirectFactoryMount(
       t.variableDeclarator(outId, t.callExpression(t.identifier(tag), [propsId, disposerId])),
     ]),
     t.ifStatement(
-      t.logicalExpression(
-        '&&',
-        t.cloneNode(outId),
-        t.binaryExpression(
-          '===',
-          t.unaryExpression('typeof', t.memberExpression(outId, t.identifier('nodeType'))),
-          t.stringLiteral('number'),
-        ),
-      ),
+      ctx.web
+        ? t.optionalMemberExpression(t.cloneNode(outId), t.identifier('nodeType'), false, true)
+        : t.logicalExpression(
+            '&&',
+            t.cloneNode(outId),
+            t.binaryExpression(
+              '===',
+              t.unaryExpression('typeof', t.memberExpression(outId, t.identifier('nodeType'))),
+              t.stringLiteral('number'),
+            ),
+          ),
       t.blockStatement([
         t.expressionStatement(t.callExpression(t.memberExpression(anchorId, t.identifier('replaceWith')), [outId])),
         t.expressionStatement(
           t.callExpression(t.memberExpression(disposerId, t.identifier('add')), [
             t.arrowFunctionExpression(
               [],
-              t.blockStatement([
-                t.ifStatement(
-                  t.memberExpression(outId, t.identifier('parentNode')),
-                  t.expressionStatement(
-                    t.callExpression(
-                      t.memberExpression(
-                        t.memberExpression(outId, t.identifier('parentNode')),
-                        t.identifier('removeChild'),
+              // A fragment gave its nodes away: it has no place to leave.
+              ctx.web
+                ? t.optionalCallExpression(t.memberExpression(outId, t.identifier('remove')), [], true)
+                : t.blockStatement([
+                    t.ifStatement(
+                      t.memberExpression(outId, t.identifier('parentNode')),
+                      t.expressionStatement(
+                        t.callExpression(
+                          t.memberExpression(
+                            t.memberExpression(outId, t.identifier('parentNode')),
+                            t.identifier('removeChild'),
+                          ),
+                          [outId],
+                        ),
                       ),
-                      [outId],
                     ),
-                  ),
-                ),
-              ]),
+                  ]),
             ),
           ]),
         ),
@@ -252,6 +311,18 @@ function containsThisExpression(node: any): boolean {
     if (containsThisExpression(node[key])) return true
   }
   return false
+}
+
+/** True when the prop `name` is a thunk that builds its nodes again when what it read changes. */
+function keepsOwnNodes(propsObj: Expression, name: string): boolean {
+  if (!t.isObjectExpression(propsObj)) return false
+  return propsObj.properties.some(
+    (prop) =>
+      t.isObjectProperty(prop) &&
+      t.isIdentifier(prop.key, { name }) &&
+      t.isCallExpression(prop.value) &&
+      t.isIdentifier(prop.value.callee, { name: 'trackedValue' }),
+  )
 }
 
 function emitChildrenMemoizer(thunksId: Expression, propsId: Expression, stmts: Statement[], slotIndex: number): void {
@@ -352,6 +423,10 @@ function buildChildrenThunk(children: any[], ctx: EmitContext): Expression | nul
           return nodeChildrenThunk(branchFn.body, ctx)
         }
       }
+      // An expression that builds elements, such as `{on ? <b /> : <i />}`:
+      // a browser build builds them again when what it read changes, and
+      // tells the component that shows them, as for any other prop.
+      if (ctx.web && containsJsx(substituted)) return trackedThunk(substituted, ctx)
       // Otherwise lower any JSX inside the expression (arrow bodies, ternary, etc.).
       return t.arrowFunctionExpression([], lowerJsxInExpression(substituted, ctx) as Expression)
     }
@@ -403,7 +478,18 @@ function memoizedThunk(block: any): Expression {
  */
 function buildPropsObject(attrs: any[], ctx: EmitContext): Expression {
   const properties: any[] = []
+  // Each `{...object}`: how the object is read, and how many props stand before it.
+  const spreads: [read: Expression, at: number][] = []
+  const names: string[] = []
   for (const attr of attrs) {
+    if (t.isJSXSpreadAttribute(attr)) {
+      // A browser build looks a prop up in the object when the prop is read.
+      if (ctx.web) {
+        const sub = substituteBindings(attr.argument, ctx.bindings)
+        spreads.push([t.arrowFunctionExpression([], lowerJsxInExpression(sub, ctx) as Expression), names.length])
+      }
+      continue
+    }
     if (!t.isJSXAttribute(attr)) continue
     let name: string
     if (t.isJSXIdentifier(attr.name)) name = attr.name.name
@@ -412,6 +498,7 @@ function buildPropsObject(attrs: any[], ctx: EmitContext): Expression {
     if (name === 'key') continue // consumed by keyedList, not a component prop
     let value: Expression
     let wrapMemo = false
+    let tracked: Expression | null = null
     if (!attr.value) value = t.booleanLiteral(true)
     else if (t.isStringLiteral(attr.value)) value = t.stringLiteral(attr.value.value)
     else if (t.isJSXExpressionContainer(attr.value)) {
@@ -420,16 +507,40 @@ function buildPropsObject(attrs: any[], ctx: EmitContext): Expression {
       // the thunk builds Nodes and should memoize so repeat reads of the prop
       // don't reconstruct (breaks `items={[{content: <JSX/>}]}` patterns).
       wrapMemo = containsJsx(sub)
-      value = lowerJsxInExpression(sub, ctx) as Expression
+      // A browser build builds the nodes again when what the expression read
+      // changes, and tells whoever read the prop.
+      if (wrapMemo && ctx.web) tracked = trackedThunk(sub, ctx)
+      value = tracked ? t.nullLiteral() : (lowerJsxInExpression(sub, ctx) as Expression)
     } else continue
-    const thunk = wrapMemo
-      ? memoizedThunk(t.blockStatement([t.returnStatement(value)]))
-      : t.arrowFunctionExpression([], value)
+    const thunk = tracked
+      ? tracked
+      : wrapMemo
+        ? memoizedThunk(t.blockStatement([t.returnStatement(value)]))
+        : t.arrowFunctionExpression([], value)
     // Use a string-literal key for names that aren't valid JS identifiers
     // (e.g. `data-product-id`, `aria-label`, `xml:lang`).
     const isValidIdent = /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name)
     const keyNode = isValidIdent ? t.identifier(name) : t.stringLiteral(name)
     properties.push(t.objectProperty(keyNode, thunk, /* computed */ false))
+    names.push(name)
+  }
+  if (spreads.length) {
+    ctx.importsNeeded.add('GEA_SPREAD')
+    const list = t.arrayExpression(
+      spreads.map(([read, at]) =>
+        t.arrayExpression([read, t.arrayExpression(names.slice(at).map((name) => t.stringLiteral(name)))]),
+      ),
+    )
+    // In a browser the list comes with the code that reads it: a build with
+    // no `{...object}` on a component carries none of it.
+    if (ctx.web) ctx.importsNeeded.add('spreadProps')
+    properties.push(
+      t.objectProperty(
+        t.identifier('GEA_SPREAD'),
+        ctx.web ? t.callExpression(t.identifier('spreadProps'), [list]) : list,
+        /* computed */ true,
+      ),
+    )
   }
   return t.objectExpression(properties)
 }

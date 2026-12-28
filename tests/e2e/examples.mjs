@@ -14,6 +14,9 @@ const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
  * @property {(port: number) => string} [command] defaults to vite dev with dynamic port
  * @property {string} [cwd]                        absolute; defaults to resolve(EXAMPLES_ROOT, dir ?? name)
  * @property {number} [timeout]                    webServer ready wait; defaults to 120_000 (Vite cold start)
+ * @property {boolean} [served]                    its server does work a production build has no place for (a
+ *                                                 middleware, a server render): with GEA_BUILT=1 it still runs
+ *                                                 on the dev server
  */
 
 /** @type {ExampleDef[]} */
@@ -35,15 +38,16 @@ export const examples = [
   { name: 'forms' },
   { name: 'showcase' },
   { name: 'docs' },
-  { name: 'playground', cwd: resolve(REPO_ROOT, 'website') },
-  { name: 'runtime-only' },
-  { name: 'runtime-only-jsx' },
-  { name: 'ssr-router-simple', dir: 'ssr/router-simple' },
+  { name: 'playground', cwd: resolve(REPO_ROOT, 'website'), served: true },
+  { name: 'runtime-only', served: true },
+  { name: 'runtime-only-jsx', served: true },
+  { name: 'ssr-router-simple', dir: 'ssr/router-simple', served: true },
   { name: 'sheet-editor' },
   ...['advanced', 'flight-checkin', 'kanban', 'router-v2', 'todo'].map((name) => ({
     name: `ssr-${name}`,
     dir: `ssr/${name}`,
     testDir: resolve(REPO_ROOT, 'examples/ssr', name, 'tests'),
+    served: true,
   })),
 ]
 

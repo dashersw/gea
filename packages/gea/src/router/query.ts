@@ -9,24 +9,14 @@
 export function parseQuery(search: string): Record<string, string | string[]> {
   const result: Record<string, string | string[]> = {}
 
-  const raw = search.startsWith('?') ? search.slice(1) : search
-  if (!raw) return result
-
-  const pairs = raw.split('&')
-  for (const pair of pairs) {
+  for (const pair of search.replace(/^\?/, '').split('&')) {
     if (!pair) continue
-    const eqIndex = pair.indexOf('=')
-    const key = eqIndex === -1 ? decodeURIComponent(pair) : decodeURIComponent(pair.slice(0, eqIndex))
-    const value = eqIndex === -1 ? '' : decodeURIComponent(pair.slice(eqIndex + 1))
-
+    // Without a `=` the whole pair is the key.
+    const [, name, rest] = /([^=]*)=?([^]*)/.exec(pair)!
+    const key = decodeURIComponent(name)
+    const value = decodeURIComponent(rest)
     const existing = result[key]
-    if (existing === undefined) {
-      result[key] = value
-    } else if (Array.isArray(existing)) {
-      existing.push(value)
-    } else {
-      result[key] = [existing, value]
-    }
+    result[key] = existing === undefined ? value : [existing, value].flat()
   }
 
   return result

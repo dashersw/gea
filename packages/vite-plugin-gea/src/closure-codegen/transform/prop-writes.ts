@@ -80,6 +80,19 @@ export function propWrites(decl: ClassDeclaration | FunctionDeclaration): PropWr
       const parent = path.parentPath
       if ((parent.isMemberExpression() || parent.isOptionalMemberExpression()) && path.key === 'object') {
         if (keyName(parent.node.property, parent.node.computed) === 'props') inspect(parent)
+      } else if (
+        parent.isVariableDeclarator() &&
+        path.key === 'init' &&
+        t.isObjectPattern(parent.node.id) &&
+        parent.node.id.properties.every((prop) => t.isObjectProperty(prop) && keyName(prop.key, prop.computed))
+      ) {
+        // `const { editing, props } = this` takes fields out of the instance,
+        // which stays where it is. Only `props` is the bag.
+        for (const prop of parent.node.id.properties) {
+          if (t.isObjectProperty(prop) && keyName(prop.key, prop.computed) === 'props') {
+            pattern(prop.value, parent.scope)
+          }
+        }
       } else {
         // A retained instance (e.g. Child.instance = this) permits external writes.
         all = true

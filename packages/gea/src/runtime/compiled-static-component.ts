@@ -2,6 +2,10 @@ import { GEA_DOM_COMPONENT } from './symbols'
 import { GEA_CREATED_CALLED, GEA_DISPOSER } from './internal-symbols'
 import { GEA_STATIC_ELEMENT, GEA_STATIC_NODES, GEA_STATIC_TEMPLATE } from './compiled-static-symbols'
 import { createDisposer, type Disposer } from './disposer'
+import { beginMount, endMount, failMount } from './mounts'
+
+// See `page`: the compiler puts the answer in place of the name.
+declare const __GEA_AFTER_RENDER__: unknown
 
 export class CompiledStaticComponent {
   rendered = false;
@@ -11,7 +15,7 @@ export class CompiledStaticComponent {
   [GEA_CREATED_CALLED] = false
 
   get el(): HTMLElement | null {
-    return this[GEA_STATIC_ELEMENT] ?? null
+    return this[GEA_STATIC_ELEMENT]
   }
 
   [GEA_STATIC_TEMPLATE](_disposer: Disposer): Node {
@@ -27,18 +31,26 @@ export class CompiledStaticComponent {
       this[GEA_CREATED_CALLED] = true
       this.created()
     }
-    const node = this[GEA_STATIC_TEMPLATE](this[GEA_DISPOSER])
-    // Appending a fragment empties it, so capture its roots before insertion.
-    const roots = node.nodeType === 11 ? Array.from(node.childNodes) : [node]
-    this[GEA_STATIC_NODES].push(...roots)
-    this[GEA_STATIC_ELEMENT] = null
-    for (const root of roots) {
-      if (root.nodeType === 1) this[GEA_STATIC_ELEMENT] = root as HTMLElement
+    // The children of this template are told that they rendered once it is
+    // in place: see `after-render`.
+    if (typeof __GEA_AFTER_RENDER__ === 'undefined' || !!__GEA_AFTER_RENDER__) beginMount()
+    try {
+      const node = this[GEA_STATIC_TEMPLATE](this[GEA_DISPOSER])
+      let el: any = null
+      // Appending a fragment empties it, so capture its roots before insertion.
+      for (const root of node.nodeType === 11 ? node.childNodes : [node]) {
+        this[GEA_STATIC_NODES].push(root)
+        if (root.nodeType === 1) el = root
+      }
+      this[GEA_STATIC_ELEMENT] = el
+      parent.appendChild(node)
+      if (el) el[GEA_DOM_COMPONENT] = this
+      this.rendered = true
+    } catch (error) {
+      if (typeof __GEA_AFTER_RENDER__ === 'undefined' || !!__GEA_AFTER_RENDER__) failMount()
+      throw error
     }
-    parent.appendChild(node)
-    const el = this[GEA_STATIC_ELEMENT] as any
-    if (el) el[GEA_DOM_COMPONENT] = this
-    this.rendered = true
+    if (typeof __GEA_AFTER_RENDER__ === 'undefined' || !!__GEA_AFTER_RENDER__) endMount()
   }
 
   dispose(): void {

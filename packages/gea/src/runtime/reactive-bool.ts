@@ -1,6 +1,6 @@
 import type { Disposer } from './disposer'
 import { bind } from './bind'
-import { patch } from './patch'
+import { dropEmptyStyle, patchBool } from './patch'
 
 export function reactiveBoolAttr(
   el: Element,
@@ -11,7 +11,7 @@ export function reactiveBoolAttr(
 ): void {
   let prev: unknown = undefined
   bind(d, root, pathOrGetter, (v) => {
-    prev = patch(el, 'bool', prev, v, target)
+    prev = patchBool(el, prev, v, target)
   })
 }
 
@@ -32,6 +32,7 @@ export function reactiveBool(
     const b = !!v
     if (b === prev) return
     ;(el as HTMLElement).style.display = b ? '' : 'none'
+    if (b) dropEmptyStyle(el)
     prev = b
   })
 }

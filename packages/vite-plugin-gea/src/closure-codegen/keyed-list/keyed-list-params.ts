@@ -16,6 +16,8 @@ type RowParam = t.ArrowFunctionExpression['params'][number]
 export interface KeyedListParams {
   itemParam: RowParam
   idxParam: RowParam
+  /** The callback's third parameter, the array itself, when it is a name. */
+  arrayParam: string | null
   destructuredBindings: KeyedListBinding[]
   keyFn: Expression
   explicitKeyExpr: Expression | null
@@ -27,6 +29,8 @@ export interface KeyedListParams {
 export interface SavedBinding {
   name: string
   prev: Expression | undefined
+  /** The entry counts a row parameter instead of saving an alias. */
+  row?: boolean
 }
 
 // Row factories introduce DOM walk locals and shared handler temporaries.
@@ -51,6 +55,13 @@ export function prepareRowCallback(callback: t.ArrowFunctionExpression | t.Funct
   return copy
 }
 
+// `{ a, b: c }` reads straight from the row. A default, a rest element, a
+// nested or an array pattern stays a pattern: the row factory then reads its
+// names through the row's observable, with the pattern's own semantics.
+function isPlainProperty(prop: t.ObjectPattern['properties'][number]): boolean {
+  return t.isObjectProperty(prop) && !prop.computed && t.isIdentifier(prop.key) && t.isIdentifier(prop.value)
+}
+
 export function buildKeyedListParams(
   cb: { params: RowParam[]; body: t.Node },
   names: EmitContext['names'],
@@ -60,7 +71,7 @@ export function buildKeyedListParams(
 
   let itemParam: RowParam = rawItemParam
   const destructuredBindings: KeyedListBinding[] = []
-  if (t.isObjectPattern(rawItemParam)) {
+  if (t.isObjectPattern(rawItemParam) && rawItemParam.properties.every(isPlainProperty)) {
     const itemId = t.identifier(names.item)
     for (const prop of rawItemParam.properties) {
       if (!t.isObjectProperty(prop) || !t.isIdentifier(prop.key)) continue
@@ -108,6 +119,7 @@ export function buildKeyedListParams(
   return {
     itemParam,
     idxParam,
+    arrayParam: t.isIdentifier(cb?.params?.[2]) ? cb.params[2].name : null,
     destructuredBindings,
     keyFn,
     explicitKeyExpr,
@@ -117,7 +129,8 @@ export function buildKeyedListParams(
   }
 }
 
-export function installRowBindings(ctx: EmitContext, row: KeyedListParams): SavedBinding[] {
+/** `source` is the array the list shows: what the callback's third parameter reads. */
+export function installRowBindings(ctx: EmitContext, row: KeyedListParams, source?: Expression): SavedBinding[] {
   const saved: SavedBinding[] = []
   // A callback parameter shadows any same-named template alias.
   for (const name of [row.itemParam, row.idxParam].flatMap((param) => Object.keys(t.getBindingIdentifiers(param)))) {
@@ -129,12 +142,29 @@ export function installRowBindings(ctx: EmitContext, row: KeyedListParams): Save
     saved.push({ name: b.name, prev: ctx.bindings.get(b.name) })
     ctx.bindings.set(b.name, b.expr)
   }
+  if (row.arrayParam && source) {
+    saved.push({ name: row.arrayParam, prev: ctx.bindings.get(row.arrayParam) })
+    ctx.bindings.set(row.arrayParam, source)
+  }
+  const rows = (ctx.rowParams ??= new Map())
+  for (const name of rowNames(row)) {
+    rows.set(name, (rows.get(name) ?? 0) + 1)
+    saved.push({ name, prev: undefined, row: true })
+  }
   return saved
+}
+
+function rowNames(row: KeyedListParams): string[] {
+  return [row.itemParam, row.idxParam].flatMap((param) => Object.keys(t.getBindingIdentifiers(param)))
 }
 
 export function restoreBindings(ctx: EmitContext, saved: SavedBinding[]): void {
   for (const s of saved.reverse()) {
-    if (s.prev === undefined) ctx.bindings.delete(s.name)
+    if (s.row) {
+      const count = ctx.rowParams!.get(s.name)! - 1
+      if (count) ctx.rowParams!.set(s.name, count)
+      else ctx.rowParams!.delete(s.name)
+    } else if (s.prev === undefined) ctx.bindings.delete(s.name)
     else ctx.bindings.set(s.name, s.prev)
   }
 }

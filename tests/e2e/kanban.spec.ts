@@ -374,6 +374,47 @@ test.describe('kanban surgical DOM updates', () => {
       expect(targetTitles).toContain(cardTitle)
     })
 
+    // A drag as the browser runs it: the card's own dragstart handler writes
+    // the payload that the drop reads.
+    async function dragCard(page: any, title: string, targetColumnIndex: number) {
+      await page.evaluate(
+        ({ title, targetColIdx }: any) => {
+          const card = Array.from(document.querySelectorAll('.kanban-card')).find(
+            (el) => el.querySelector('.kanban-card-title')?.textContent === title,
+          ) as HTMLElement
+          if (!card) throw new Error('Card not found')
+          const target = document.querySelectorAll('.kanban-column')[targetColIdx] as HTMLElement
+          if (!target) throw new Error('Target column not found')
+          const dt = new DataTransfer()
+          card.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: dt }))
+          target.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }))
+        },
+        { title, targetColIdx: targetColumnIndex },
+      )
+    }
+
+    test('a card dragged to another column can be dragged on from there', async ({ page }) => {
+      const titles = (index: number) => page.locator('.kanban-column').nth(index).locator('.kanban-card-title')
+      const title = (await titles(0).first().textContent())!
+      const counts = await Promise.all([0, 1, 2, 3].map((index) => titles(index).count()))
+
+      await dragCard(page, title, 3)
+      await expect(titles(3)).toHaveCount(counts[3] + 1)
+      await expect(titles(0)).toHaveCount(counts[0] - 1)
+      expect(await titles(3).allTextContents()).toContain(title)
+
+      // The card names the column it is in now, not the one that first showed it.
+      await dragCard(page, title, 1)
+      await expect(titles(1)).toHaveCount(counts[1] + 1)
+      await expect(titles(3)).toHaveCount(counts[3])
+      expect(await titles(1).allTextContents()).toContain(title)
+
+      await dragCard(page, title, 0)
+      await expect(titles(0)).toHaveCount(counts[0])
+      await expect(titles(1)).toHaveCount(counts[1])
+      expect(await titles(0).allTextContents()).toContain(title)
+    })
+
     test('drag a card to a column that already has cards', async ({ page }) => {
       const sourceColumn = page.locator('.kanban-column').nth(0) // Backlog (3 cards)
       const targetColumn = page.locator('.kanban-column').nth(2) // In Progress (2 cards)

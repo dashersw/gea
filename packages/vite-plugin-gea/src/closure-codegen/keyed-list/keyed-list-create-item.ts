@@ -8,6 +8,7 @@ import { t } from '../../utils/babel-interop.ts'
 import { collectBindings, type EmitContext } from '../emit/emit-context.ts'
 import { compileJsxToBlock, compileJsxToBlockWithSlots } from '../emit/emit-core.ts'
 import { substituteBindings } from '../emit/emit-substitution.ts'
+import { buildGenericRow, rowIsOneElement } from './generic-row.ts'
 import {
   extractPatchRowFromBlock,
   extractSharedHandlersFromBlock,
@@ -21,6 +22,9 @@ import {
 
 export interface KeyedListCreateItemOptions {
   handlers?: SharedRowHandler[]
+  /** The callback as written, and the array: for a row that is not one element. */
+  callback?: any
+  source?: Expression
   cbBody: any
   itemParam: any
   idxParam: any
@@ -31,6 +35,8 @@ export interface KeyedListCreateItemOptions {
 
 export interface KeyedListCreateItemResult {
   createItem: Expression
+  /** The row factory takes its entry and keeps the entry's element current. */
+  generic?: boolean
   writes?: Map<IfStatement, string>
   patchRowExpr: Expression | null
   relMatches: RelationalClassMatch[]
@@ -73,6 +79,7 @@ function analyzeRowElements(row: t.Node) {
 export function buildKeyedListCreateItem(options: KeyedListCreateItemOptions): KeyedListCreateItemResult {
   const { cbBody, itemParam, idxParam, ctx, stmts, substitutedKeyExpr } = options
   let createItem: Expression
+  let generic = false
   let directMount = false
   let templateInit: RowTemplate | undefined
   let clicks: RowClicks | undefined
@@ -83,7 +90,7 @@ export function buildKeyedListCreateItem(options: KeyedListCreateItemOptions): K
   const rowFastEventTypes = new Set<string>()
 
   if (cbBody && (t.isJSXElement(cbBody) || t.isJSXFragment(cbBody))) {
-    relMatches = detectRelationalClasses(cbBody, itemParam, ctx)
+    relMatches = detectRelationalClasses(cbBody, itemParam, ctx, substitutedKeyExpr)
     const prevInRow = ctx._inKeyedListRow
     const prevRowTypes = ctx._rowEventTypes
     const prevRowFastTypes = ctx._rowFastEventTypes
@@ -110,7 +117,8 @@ export function buildKeyedListCreateItem(options: KeyedListCreateItemOptions): K
       const elements =
         !ctx.embedded && !capturePatchTargets && isLowercaseJsxTagRoot(cbBody) ? analyzeRowElements(cbBody) : null
       directMount = !!elements?.native
-      const result = extractPatchRowFromBlock(block, itemName, capturePatchTargets)
+      const result = extractPatchRowFromBlock(block, itemName, capturePatchTargets, !ctx.embedded)
+      for (const helper of result.helpers) ctx.importsNeeded.add(helper)
       if (template && elements?.native && elements.plain && canFillTemplate(slots, result.init)) {
         templateInit = { ...template, block, item: itemParam, init: result.init, conditions }
       }
@@ -139,6 +147,9 @@ export function buildKeyedListCreateItem(options: KeyedListCreateItemOptions): K
     }
 
     createItem = t.arrowFunctionExpression([itemParam, idxParam, t.identifier(ctx.names.disposer)], block)
+  } else if (ctx.web && options.callback && options.source && !rowIsOneElement(options.callback)) {
+    createItem = buildGenericRow(options.callback, itemParam, idxParam, options.source, ctx)
+    generic = true
   } else if (cbBody && (t.isConditionalExpression(cbBody) || t.isLogicalExpression(cbBody))) {
     createItem = buildConditionalCreateItem(cbBody, itemParam, idxParam, ctx)
   } else if (cbBody && t.isBlockStatement(cbBody)) {
@@ -152,6 +163,7 @@ export function buildKeyedListCreateItem(options: KeyedListCreateItemOptions): K
 
   return {
     createItem,
+    generic,
     directMount,
     templateInit,
     clicks,
@@ -163,10 +175,24 @@ export function buildKeyedListCreateItem(options: KeyedListCreateItemOptions): K
   }
 }
 
-function detectRelationalClasses(cbBody: any, itemParam: any, ctx: EmitContext): RelationalClassMatch[] {
+function detectRelationalClasses(
+  cbBody: any,
+  itemParam: any,
+  ctx: EmitContext,
+  keyExpr: Expression | null,
+): RelationalClassMatch[] {
   if (!cbBody || !t.isJSXElement(cbBody)) return []
   const itemName = t.isIdentifier(itemParam) ? itemParam.name : null
-  return itemName ? detectAndStripRelationalClass(cbBody, itemName, ctx) : []
+  // The field of the row that is its key, where the key is one: `row.id`.
+  const keyProp =
+    itemName &&
+    t.isMemberExpression(keyExpr) &&
+    !keyExpr.computed &&
+    t.isIdentifier(keyExpr.object, { name: itemName }) &&
+    t.isIdentifier(keyExpr.property)
+      ? keyExpr.property.name
+      : null
+  return itemName ? detectAndStripRelationalClass(cbBody, itemName, ctx, keyProp) : []
 }
 
 function markRelationalClassesUsingByKey(

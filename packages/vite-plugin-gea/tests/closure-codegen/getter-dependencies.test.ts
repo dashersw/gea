@@ -93,7 +93,8 @@ for (const mode of ['lean', 'compiled']) {
       project.draft = 'y'
       await flushMicrotasks()
       assert.deepEqual(lists, ['', 'a'])
-      assert.equal(totals.at(-1), 6)
+      // Nothing that `total` read was written.
+      assert.deepEqual(totals, [])
       assert.deepEqual(root, [['draft'], ['filter'], ['tasks', 'filter', 'draft']])
       assert.deepEqual(publicChanges, root)
     },
@@ -128,7 +129,7 @@ for (const mode of ['lean', 'compiled']) {
     d.dispose()
   })
 
-  test(mode + ' store restores filtering when mixed public and internal observers separate', async () => {
+  test(mode + ' store runs a binding on a getter for what the getter read, whoever else observes it', async () => {
     const Project = await fixture(program)
     const project = new Project()
     let count = 0
@@ -139,14 +140,14 @@ for (const mode of ['lean', 'compiled']) {
     a()
     project.draft = 'still public'
     await flushMicrotasks()
-    assert.equal(count, 1)
+    assert.equal(count, 0)
     b()
     project.draft = 'unrelated'
     await flushMicrotasks()
-    assert.equal(count, 1)
+    assert.equal(count, 0)
     project.tasks = [{ id: 'a', done: false, cost: 5 }]
     await flushMicrotasks()
-    assert.equal(count, 2)
+    assert.equal(count, 1)
     off()
   })
 
@@ -168,39 +169,12 @@ for (const mode of ['lean', 'compiled']) {
   })
 }
 
-test('dynamic reads, escaping this, impure methods, global inputs and cycles remain conservative', () => {
-  const header = `import {Store} from '@geajs/core'
-  let value = 0
-  class Project extends Store {
-    draft = ''
-    tasks: Task[] = []
-    matcher = {}
-    cost() { return this.tasks.length }
-    get a(){return this.b}
-    get b(){return this.a}
-    get derived() { `
-  for (const body of [
-    'return this[value]',
-    'return this.draft + value',
-    'return this.cost()',
-    'return String(this)',
-    'return ++this.tasks[0].cost',
-    'return this.tasks.reverse()',
-    'return this.a',
-    'const project=this;return project.draft',
-    'return this.tasks.filter(external)',
-    'return this.tasks.sort()',
-    'return this.matcher.filter(x=>x)',
-    'return this.matcher.trim()',
-    'return this.tasks.filter(this.matcher)',
-    'return this.tasks[0].filter(x=>x)',
-  ]) {
-    const result = transformCompiledStoreModule(header + body + '} } export default new Project()')
-    assert.doesNotMatch(result?.code ?? '', /GEA_GETTER_DEPS/, body)
+test('a store module carries no table of what its getters read', () => {
+  // A getter is code: a binding that reads it follows what it read while it ran.
+  for (const embedded of [false, true]) {
+    assert.doesNotMatch(
+      transformCompiledStoreModule(source, '/project.ts', undefined, embedded)!.code,
+      /GEA_GETTER_DEPS/,
+    )
   }
-  assert.doesNotMatch(transformCompiledStoreModule(source, '/project.ts', undefined, true)!.code, /GEA_GETTER_DEPS/)
-  assert.doesNotMatch(
-    transformCompiledStoreModule('const GEA_GETTER_DEPS=1;' + source)!.code,
-    /static \[GEA_GETTER_DEPS\]/,
-  )
 })

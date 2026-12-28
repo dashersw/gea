@@ -6,21 +6,20 @@ export function createRouter<T extends RouteMap>(routes: T, options?: RouterOpti
   return new Router<T>(routes, options)
 }
 
-let defaultSingleton: Router | null = null
+let defaultSingleton: Router | undefined
+
+/** The router of the request that a server renders, or the one of the page. */
+function current(): object {
+  return getSSRRouterResolver()?.() || (defaultSingleton ??= new Router())
+}
 
 /** Lazily-created singleton router — only instantiated on first access so
  *  projects that don't use the router pay zero cost. */
 export const router: Router = new Proxy({} as Router, {
   get(_target, prop, receiver) {
-    const ssrRouter = getSSRRouterResolver()?.()
-    if (ssrRouter) return Reflect.get(ssrRouter, prop, receiver)
-    if (!defaultSingleton) defaultSingleton = new Router()
-    return Reflect.get(defaultSingleton, prop, receiver)
+    return Reflect.get(current(), prop, receiver)
   },
   set(_target, prop, value) {
-    const ssrRouter = getSSRRouterResolver()?.()
-    if (ssrRouter) return Reflect.set(ssrRouter, prop, value)
-    if (!defaultSingleton) defaultSingleton = new Router()
-    return Reflect.set(defaultSingleton, prop, value)
+    return Reflect.set(current(), prop, value)
   },
 })

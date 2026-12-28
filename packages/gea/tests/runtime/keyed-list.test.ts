@@ -17,6 +17,7 @@ import { Store } from '../../src/store'
 import { createDisposer, type Disposer } from '../../src/runtime/disposer'
 import { keyedList } from '../../src/runtime/keyed-list'
 import { keyedListProp } from '../../src/runtime/keyed-list-prop'
+import { keyedListSimple } from '../../src/runtime/keyed-list-simple'
 import type { Entry } from '../../src/runtime/keyed-list/types'
 import { _deferBulk, _rescue } from '../../src/runtime/keyed-list/rescue'
 import { GEA_PROXY_RAW } from '../../src/runtime/symbols'
@@ -667,4 +668,192 @@ describe('keyedList', () => {
 
     assert.equal(createCalls, 1)
   })
+
+  // Two lists of one site, each in a component of its own, as the compiler
+  // sets them up for rows that read nothing from their component.
+  function twoOwners(groups: Record<string, Item[]>) {
+    const store = new Store({ groups }) as any
+    const pending = new Map<string, Entry>()
+    const disposed: string[] = []
+    const owner = (name: string) => {
+      const container = document.createElement('ul')
+      const anchor = document.createComment(name)
+      container.appendChild(anchor)
+      const disposer = createDisposer()
+      keyedList({
+        container,
+        anchor,
+        disposer,
+        root: store,
+        pending,
+        ownsRows: true,
+        path: () => store.groups[name] ?? [],
+        key: (item: Item) => item.id,
+        createEntry: (item: Item): Entry => {
+          const rescued = _rescue(pending, item.id, item)
+          if (rescued) return rescued
+          const d = createDisposer()
+          d.add(() => disposed.push(item.id))
+          return {
+            key: item.id,
+            item: (item as any)[GEA_PROXY_RAW] || item,
+            element: createLi(item),
+            disposer: d,
+            obs: null as any,
+          }
+        },
+        patchEntry: (entry: Entry, item: Item) => {
+          entry.item = (item as any)[GEA_PROXY_RAW] || item
+          entry.element.textContent = item.label ?? item.id
+        },
+      })
+      return { container, disposer }
+    }
+    return { store, disposed, left: owner('left'), right: owner('right') }
+  }
+
+  it('a list that owns its rows disposes the rows it holds when it is torn down', async () => {
+    const { disposed, left, right } = twoOwners({ left: [{ id: 'a' }, { id: 'b' }], right: [{ id: 'c' }] })
+
+    left.disposer.dispose()
+    await flush()
+    assert.deepEqual(disposed.sort(), ['a', 'b'])
+
+    right.disposer.dispose()
+    await flush()
+    assert.deepEqual(disposed.sort(), ['a', 'b', 'c'])
+  })
+
+  it('a row moved to another list lives on when the list that built it is torn down', async () => {
+    const { store, disposed, left, right } = twoOwners({ left: [{ id: 'a' }, { id: 'b' }], right: [] })
+    const row = left.container.children[0]
+
+    const [moved] = store.groups.left.splice(0, 1)
+    store.groups.right.push(moved)
+    await flush()
+    assert.equal(right.container.children[0], row, 'the row moved with its node')
+
+    left.disposer.dispose()
+    await flush()
+    assert.deepEqual(disposed, ['b'], 'only the row the first list still held')
+
+    right.disposer.dispose()
+    await flush()
+    assert.deepEqual(disposed, ['b', 'a'])
+  })
+
+  it('a row is kept when its first list is torn down in the update that moves it', async () => {
+    const { store, disposed, left, right } = twoOwners({ left: [{ id: 'a' }], right: [] })
+    const row = left.container.children[0]
+
+    await flush()
+
+    store.groups.right.push(store.groups.left[0])
+    store.groups.left = []
+    // The store has notified both lists by now. Their updates wait.
+    await Promise.resolve()
+    left.disposer.dispose()
+    await flush()
+
+    assert.equal(right.container.children[0], row)
+    assert.deepEqual(disposed, [])
+    right.disposer.dispose()
+    await flush()
+    assert.deepEqual(disposed, ['a'])
+  })
+
+  it('a list torn down before its queued update runs does not build rows', async () => {
+    const store = new Store({ items: [{ id: 'a' }] }) as any
+    const container = document.createElement('ul')
+    const anchor = document.createComment('end')
+    container.appendChild(anchor)
+    const disposer = createDisposer()
+    let created = 0
+    keyedList({
+      container,
+      anchor,
+      disposer,
+      root: store,
+      path: () => store.items,
+      key: (item: Item) => item.id,
+      createEntry: (item: Item): Entry => {
+        created++
+        return { key: item.id, item, element: createLi(item), disposer: disposer.child(), obs: null as any }
+      },
+      patchEntry: () => {},
+    })
+    assert.equal(created, 1)
+    await flush()
+
+    store.items.push({ id: 'b' })
+    // The list was told by now. Its update waits for the code that wrote to be done.
+    disposer.dispose()
+    await flush()
+
+    assert.equal(created, 1)
+    assert.equal(container.children.length, 1)
+  })
+
+  // A key can name the index of its row: `key={`${tag}-${i}`}`. A row that
+  // comes to stand at another index has another key then, and is another
+  // row: what was made for it with the old index does not stay.
+  for (const [name, list] of [
+    ['keyedList', keyedList],
+    ['keyedListSimple', keyedListSimple],
+  ] as const) {
+    it(`${name}: a row whose key names its index is made anew when the index changes`, async () => {
+      const store = new Store({ tags: ['a', 'b', 'c', 'd'] }) as any
+      const container = document.createElement('ul')
+      container.appendChild(document.createElement('li')).className = 'head'
+      const anchor = container.appendChild(document.createComment('end'))
+      const disposer = createDisposer()
+      const made: string[] = []
+      const texts = () => Array.from(container.querySelectorAll('li:not(.head)'), (li) => li.textContent)
+      const indexes = () => Array.from(container.querySelectorAll('li:not(.head)'), (li) => li.getAttribute('data-i'))
+      ;(list as typeof keyedListSimple)({
+        container,
+        anchor,
+        disposer,
+        root: store,
+        path: ['tags'],
+        key: (tag: string, i: number) => `${tag}-${i}`,
+        createEntry: (tag: string, i: number) => {
+          made.push(`${tag}-${i}`)
+          const element = document.createElement('li')
+          element.textContent = tag
+          element.setAttribute('data-i', String(i))
+          return { key: `${tag}-${i}`, item: tag, element, disposer: disposer.child(), obs: null as any }
+        },
+        patchEntry: () => {},
+      })
+      assert.deepEqual(made, ['a-0', 'b-1', 'c-2', 'd-3'])
+
+      // The first goes: every row after it stands one index lower.
+      store.tags = ['b', 'c', 'd']
+      await flush()
+      assert.deepEqual(texts(), ['b', 'c', 'd'])
+      assert.deepEqual(indexes(), ['0', '1', '2'])
+      // In whatever order the list makes them.
+      assert.deepEqual(made.slice(4).sort(), ['b-0', 'c-1', 'd-2'])
+
+      // One is put in at the end: the rows before it stay as they are.
+      store.tags = ['b', 'c', 'd', 'e']
+      await flush()
+      assert.deepEqual(indexes(), ['0', '1', '2', '3'])
+      assert.deepEqual(made.slice(7), ['e-3'])
+
+      // One goes from the middle: the rows before it stay, those after it are made anew.
+      store.tags = ['b', 'd', 'e']
+      await flush()
+      assert.deepEqual(texts(), ['b', 'd', 'e'])
+      assert.deepEqual(indexes(), ['0', '1', '2'])
+      assert.deepEqual(made.slice(8).sort(), ['d-1', 'e-2'])
+
+      store.tags = []
+      await flush()
+      assert.deepEqual(texts(), [])
+      assert.equal(container.querySelectorAll('.head').length, 1)
+      disposer.dispose()
+    })
+  }
 })

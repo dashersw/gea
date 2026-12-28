@@ -130,8 +130,9 @@ test('only the class inheriting the hook opts in, even with aliased imports and 
   })
   assert.deepEqual(errors, [])
   const [app, other] = compiledModules['App.tsx'].split('class Other')
-  assert.match(app, /this\.onItemSync\(["']L0["'], 0\)/)
+  // Each list of the class has the hook, under its own number.
+  assert.match(app, /withListSync\(this, 0\)/)
   assert.match(app, /withListSync\(this, 1,/)
   assert.ok(other)
-  assert.doesNotMatch(other, /onItemSync|withListSync/)
+  assert.doesNotMatch(other, /onItemSync|withListSync|listSync/)
 })

@@ -130,11 +130,11 @@ describe('components passed as non-children props (#107)', { concurrency: false 
       `,
       '/virtual/Helpers.tsx',
     )
-    assert.match(code, /reactiveText\(t0, d, this, \(\) => this\.props\.header\)/)
-    assert.match(code, /reactiveText\(t1, d, this, \(\) => this\.props\.footer\)/)
-    assert.match(code, /reactiveText\(t2, d, this, \(\) => this\.props\.header \|\| 'none'\)/)
-    assert.match(code, /reactiveTextValue\(t3, d, this, \["name"\]\)/)
-    assert.match(code, /reactiveTextValue\(t4, d, this, \(\) => this\.props\.header \+ 1\)/)
-    assert.match(code, /reactiveTextValue\(t5, d, this, \(\) => `\$\{this\.props\.header\}`\)/)
+    assert.match(code, /reactiveContent\(marker0, d, this, \(\) => this\.props\.header\)/)
+    assert.match(code, /reactiveContent\(marker1, d, this, \(\) => this\.props\.footer\)/)
+    assert.match(code, /reactiveContent\(marker2, d, this, \(\) => this\.props\.header \|\| 'none'\)/)
+    assert.match(code, /reactiveTextValue\(marker3, d, this, \["name"\]\)/)
+    assert.match(code, /reactiveTextValue\(marker4, d, this, \(\) => this\.props\.header \+ 1\)/)
+    assert.match(code, /reactiveTextValue\(marker5, d, this, \(\) => `\$\{this\.props\.header\}`\)/)
   })
 })

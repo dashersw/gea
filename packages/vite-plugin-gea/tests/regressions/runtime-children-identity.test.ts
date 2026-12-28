@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { flushMicrotasks, installDom } from '../../../../tests/helpers/jsdom-setup'
+import { keptOf } from '../../../gea/src/runtime/kept'
 import { compileJsxModule, loadComponentUnseeded } from '../helpers/compile'
 
 for (const receiver of ['props', 'this.props']) {
@@ -137,18 +138,25 @@ for (const layout of [
       Page: new () => InstanceType<typeof Component>
       ItemList: typeof Component
     }
-    const observe = t.mock.method(ItemList.prototype, 'observe')
+    const mounted = t.mock.method(ItemList.prototype, 'onAfterRender')
     const root = document.createElement('div')
     const page = new Page()
     t.after(() => page.dispose())
     page.render(root)
+    const list = root.querySelector('ul')
     await flushMicrotasks()
     assert.equal(root.querySelector('li')?.textContent, 'alpha')
-    // Only the list's own reconciliation should subscribe to the child.
+    // The write of the child ran its own list and nothing above it.
+    assert.equal(mounted.mock.callCount(), 1)
+    assert.equal(root.querySelector('ul'), list)
+    // Only the list of the child reads a field of the child.
+    const readers = [...keptOf(mounted.mock.calls[0].this as object)!.by!].filter(([, subs]) => subs)
     assert.deepEqual(
-      observe.mock.calls.map((call) => call.arguments[0]),
+      readers.map(([key]) => key),
       ['items'],
     )
+    // A slot with one reader has the reader itself, and a set only for more.
+    assert.ok(!(readers[0][1] instanceof Set), 'one reader of `items`')
   })
 }
 

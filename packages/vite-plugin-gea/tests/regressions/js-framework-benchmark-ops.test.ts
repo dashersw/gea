@@ -7,7 +7,13 @@ import {
   mergeEvalBindings,
   transformGeaSourceToEvalBody,
 } from '../helpers/compile'
-import { GEA_OBSERVE_DIRECT } from '../../../gea/src/runtime/internal-symbols'
+import {
+  getRootProxyHandlerFactory,
+  rootDeleteProperty,
+  rootGetValue,
+  rootSetValue,
+  setRootProxyHandlerFactory,
+} from '../../../gea/src/ssr'
 import { GEA_DOM_ITEM } from '../../../gea/src/runtime/keyed-list-symbols'
 import { GEA_PROXY_RAW } from '../../../gea/src/runtime/symbols'
 
@@ -502,7 +508,6 @@ function installStoreInstrumentation(
   const storeClass = Store as any
   const previousFactory = getRootProxyHandlerFactory()
   const previousObserve = storeClass.prototype.observe
-  const previousObserveDirect = storeClass.prototype[GEA_OBSERVE_DIRECT]
 
   setRootProxyHandlerFactory(() => {
     const base = previousFactory ? previousFactory() : getBrowserRootProxyHandler()
@@ -541,33 +546,27 @@ function installStoreInstrumentation(
   storeClass.prototype.observe = function benchmarkObserve(
     pathOrProp: string | readonly string[],
     handler: (value: unknown, changes?: Array<Record<string, any>>) => void,
+    // What names the caller as a list of the runtime stays with the call.
+    ...runtime: unknown[]
   ) {
-    return previousObserve.call(this, pathOrProp, (value: unknown, changes?: Array<Record<string, any>>) => {
-      if (activeBenchmarkCounters) {
-        bumpStoreCounter('flushes')
-        bumpStoreCounter('observerCallbacks')
-        countStoreChanges(changes)
-      }
-      return handler(value, changes)
-    })
-  }
-
-  if (typeof previousObserveDirect === 'function') {
-    storeClass.prototype[GEA_OBSERVE_DIRECT] = function benchmarkObserveDirect(
-      prop: string,
-      handler: (value: unknown) => void,
-    ) {
-      return previousObserveDirect.call(this, prop, (value: unknown) => {
-        bumpStoreCounter('directObserverNotifications')
-        return handler(value)
-      })
-    }
+    return previousObserve.call(
+      this,
+      pathOrProp,
+      (value: unknown, changes?: Array<Record<string, any>>) => {
+        if (activeBenchmarkCounters) {
+          bumpStoreCounter('flushes')
+          bumpStoreCounter('observerCallbacks')
+          countStoreChanges(changes)
+        }
+        return handler(value, changes)
+      },
+      ...runtime,
+    )
   }
 
   return () => {
     setRootProxyHandlerFactory(previousFactory)
     storeClass.prototype.observe = previousObserve
-    if (typeof previousObserveDirect === 'function') storeClass.prototype[GEA_OBSERVE_DIRECT] = previousObserveDirect
   }
 }
 
@@ -706,18 +705,13 @@ async function createHarness(scenarioId: string): Promise<Harness> {
   const seed = `js-framework-benchmark-${scenarioId}-${Date.now()}-${Math.random()}`
   const [componentModule, storeModule] = await loadRuntimeModules(seed)
   const { default: Component } = componentModule as { default: new (...args: any[]) => any }
-  const { Store, _getBrowserRootProxyHandler, getRootProxyHandlerFactoryForSSR, setRootProxyHandlerFactoryForSSR } =
-    storeModule as {
-      Store: new (...args: any[]) => any
-      _getBrowserRootProxyHandler: () => ProxyHandler<any>
-      getRootProxyHandlerFactoryForSSR: () => (() => ProxyHandler<any>) | null
-      setRootProxyHandlerFactoryForSSR: (factory: (() => ProxyHandler<any>) | null) => void
-    }
+  const { Store } = storeModule as { Store: new (...args: any[]) => any }
   const restoreInstrumentation = installStoreInstrumentation(
     Store,
-    _getBrowserRootProxyHandler,
-    getRootProxyHandlerFactoryForSSR,
-    setRootProxyHandlerFactoryForSSR,
+    // The traps a store has in a browser, as a server reaches them.
+    () => ({ get: rootGetValue, set: rootSetValue, deleteProperty: rootDeleteProperty }),
+    getRootProxyHandlerFactory,
+    setRootProxyHandlerFactory,
   )
   const store = createBenchmarkStore(Store)
   const App = (await compileBenchmarkComponent({ Component, store })) as {
@@ -740,44 +734,42 @@ async function compileBenchmarkComponent(bindings: Record<string, unknown>): Pro
     keyedList: createInstrumentedKeyedList(runtime.keyedList as (cfg: any) => void),
     keyedListSimple: createInstrumentedKeyedList(runtime.keyedListSimple as (cfg: any) => void),
     keyedListProp: createInstrumentedKeyedList(runtime.keyedListProp as (cfg: any) => void),
+    // What marks the selected row hears the field as it is written: counted here.
+    observeDirect: (root: object, prop: string, handler: (value: unknown) => void) =>
+      (runtime.observeDirect as (...args: unknown[]) => (() => void) | undefined)(root, prop, (value: unknown) => {
+        bumpStoreCounter('directObserverNotifications')
+        return handler(value)
+      }),
+    // A list by one field follows the array and its rows itself, and is handed no record of what was
+    // written. Counted here: each time it ran, and each row it showed again for a write to its object.
+    fieldRows: (...args: unknown[]) => {
+      const patch = args[5] as (...row: unknown[]) => void
+      args[5] = (...row: unknown[]) => {
+        if (activeBenchmarkCounters) {
+          bumpStoreCounter('queue')
+          bumpStoreCounter('queueUpdate')
+        }
+        return patch(...row)
+      }
+      const after = args[10] as (() => void) | undefined
+      args.length = 11
+      args[10] = () => {
+        if (activeBenchmarkCounters) {
+          bumpStoreCounter('flushes')
+          bumpStoreCounter('observerCallbacks')
+        }
+        after?.()
+      }
+      return (runtime.fieldRows as (...args: unknown[]) => void)(...args)
+    },
   }
   const transformed = await transformGeaSourceToEvalBody(BENCHMARK_SOURCE, BENCHMARK_SOURCE_URL)
-  assert.match(transformed, /\b__kl_reconcile\s*=/, 'benchmark-shaped keyed lists should inline the prop kernel')
-  assert.doesNotMatch(
-    transformed,
-    /__kl_reconcile\(__kl_resolve\(\), changes\)/,
-    'list observers should pass the observed array value instead of re-resolving and copying it',
-  )
   assert.match(
     transformed,
-    /let __kl_reconcile = \(arr\) => \{\s*if \(Array\.isArray\(arr\) && arr\.length\) __kl_init\(arr\);\s*\}/,
-    'empty benchmark lists should keep the compact kernel cold until rows exist',
+    /\bfieldRows\(parent\d+, \w+, "data", "id", __ki_L0, __kp_L0, __view_L0, d, \(field\) => /,
+    'benchmark-shaped keyed lists should be shown by the list by one field of the runtime',
   )
-  assert.match(
-    transformed,
-    /const __kl_init = \(firstArr\) =>/,
-    'compact benchmark list setup should be lazily initialized',
-  )
-  assert.match(
-    transformed,
-    /const __kl_raw = \(v\) => v && v\[GEA_PROXY_RAW\] \|\| v;/,
-    'benchmark-shaped row creation should read from the raw backing array',
-  )
-  assert.match(
-    transformed,
-    /const __kl_init = \(firstArr\) => \{\s*let __kl_prev = __kl_raw\(firstArr\);[\s\S]*?__kl_make\(__kl_prev\);\s*\};/,
-    'benchmark-shaped row creation should avoid per-row array proxy reads',
-  )
-  assert.match(
-    transformed,
-    /const __kl_make = \(raw\) => \{[\s\S]*?const item = raw\[i\];/,
-    'row creation should read directly from the raw array',
-  )
-  assert.doesNotMatch(
-    transformed,
-    /__kl_create\(arr\[i\]/,
-    'benchmark-shaped row creation should pass raw row objects to row factories',
-  )
+  assert.doesNotMatch(transformed, /__kl_/, 'nothing of a benchmark-shaped keyed list should be written out in place')
   assert.doesNotMatch(
     transformed,
     /\bkeyedListProp\s*\(/,
@@ -846,7 +838,9 @@ return Benchmark;
 function ownRows(root: ParentNode): HTMLTableRowElement[] {
   const tbody = root.querySelector('.test-data tbody') as HTMLTableSectionElement | null
   assert.ok(tbody, 'benchmark tbody should exist')
-  return Array.from(tbody.children) as HTMLTableRowElement[]
+  // Not `tbody.children`: in jsdom each read of its length goes through every
+  // row, and ten thousand rows took most of the time of their test.
+  return Array.from(tbody.childNodes).filter((node) => node.nodeType === 1) as HTMLTableRowElement[]
 }
 
 function rowAt(root: ParentNode, oneBasedIndex: number): HTMLTableRowElement {
@@ -1154,8 +1148,9 @@ const scenarios: Scenario[] = [
       addedRows: 1000,
       removedRows: 0,
       cloneNode: 1020,
-      appendChild: 1025,
-      insertBefore: 2,
+      // Each new row is put before the one after it.
+      appendChild: 25,
+      insertBefore: 1002,
       removeChild: 0,
       replaceChildren: 0,
       textWrites: 2200,
@@ -1169,8 +1164,9 @@ const scenarios: Scenario[] = [
       swapBranchTaken: 0,
       removeCalls: 0,
       'store.rootSets': 1,
-      'store.queue': 1,
-      'store.queueUpdate': 1,
+      // Another array: the list is given it with no record.
+      'store.queue': 0,
+      'store.queueUpdate': 0,
     },
     init: runAndClearWarmups,
     run: async (h) => clickAndFlush(h.root, '#run'),
@@ -1188,10 +1184,11 @@ const scenarios: Scenario[] = [
       addedRows: 1000,
       removedRows: 1000,
       cloneNode: 1020,
+      // The rows that were go in one step, and each new one is put before the one after it.
       appendChild: 25,
-      insertBefore: 2,
+      insertBefore: 1002,
       removeChild: 0,
-      replaceChildren: 1,
+      replaceChildren: 0,
       textWrites: 2200,
     },
     counterLimits: {
@@ -1203,8 +1200,9 @@ const scenarios: Scenario[] = [
       swapBranchTaken: 0,
       removeCalls: 0,
       'store.rootSets': 1,
-      'store.queue': 1,
-      'store.queueUpdate': 1,
+      // Another array: the list is given it with no record.
+      'store.queue': 0,
+      'store.queueUpdate': 0,
     },
     init: async (h) => {
       for (let i = 0; i < WARMUP_COUNT; i++) {
@@ -1243,8 +1241,9 @@ const scenarios: Scenario[] = [
       swapBranchChecks: 0,
       swapBranchTaken: 0,
       removeCalls: 0,
-      'store.queue': 1,
-      'store.queueUpdate': 1,
+      // Each row written is shown again, and no other.
+      'store.queue': 100,
+      'store.queueUpdate': 100,
       'store.flushes': 1,
       'store.observerCallbacks': 1,
     },
@@ -1330,9 +1329,8 @@ const scenarios: Scenario[] = [
       swapBranchChecks: 1,
       swapBranchTaken: 1,
       removeCalls: 0,
-      'store.queue': 2,
-      'store.queueAipu': 2,
-      'store.arrayIndexWrites': 2,
+      // The list compares its rows with the array: no row is shown again.
+      'store.queue': 0,
       'store.flushes': 1,
       'store.observerCallbacks': 1,
     },
@@ -1376,10 +1374,7 @@ const scenarios: Scenario[] = [
       swapBranchChecks: 0,
       swapBranchTaken: 0,
       removeCalls: 1,
-      'store.arrayMutations': 1,
-      'store.arraySplice': 1,
-      'store.queue': 1,
-      'store.queueRemove': 1,
+      'store.queue': 0,
       'store.flushes': 1,
       'store.observerCallbacks': 1,
     },
@@ -1410,8 +1405,8 @@ const scenarios: Scenario[] = [
       addedRows: 10000,
       removedRows: 0,
       cloneNode: 10020,
-      appendChild: 10025,
-      insertBefore: 2,
+      appendChild: 25,
+      insertBefore: 10002,
       removeChild: 0,
       replaceChildren: 0,
       textWrites: 20200,
@@ -1425,8 +1420,9 @@ const scenarios: Scenario[] = [
       swapBranchTaken: 0,
       removeCalls: 0,
       'store.rootSets': 1,
-      'store.queue': 1,
-      'store.queueUpdate': 1,
+      // Another array: the list is given it with no record.
+      'store.queue': 0,
+      'store.queueUpdate': 0,
     },
     init: runAndClearWarmups,
     run: async (h) => clickAndFlush(h.root, '#runlots'),
@@ -1446,8 +1442,8 @@ const scenarios: Scenario[] = [
       addedRows: 1000,
       removedRows: 0,
       cloneNode: 1020,
-      appendChild: 1025,
-      insertBefore: 2,
+      appendChild: 25,
+      insertBefore: 1002,
       removeChild: 0,
       replaceChildren: 0,
       textWrites: 2200,
@@ -1461,11 +1457,8 @@ const scenarios: Scenario[] = [
       swapBranchChecks: 0,
       swapBranchTaken: 0,
       removeCalls: 0,
-      'store.arrayMutations': 1,
-      'store.arrayPush': 1,
       'store.rootSets': 0,
-      'store.queue': 1,
-      'store.queueAppend': 1,
+      'store.queue': 0,
       'store.flushes': 1,
       'store.observerCallbacks': 1,
     },
@@ -1509,8 +1502,9 @@ const scenarios: Scenario[] = [
       swapBranchTaken: 0,
       removeCalls: 0,
       'store.rootSets': 1,
-      'store.queue': 1,
-      'store.queueUpdate': 1,
+      // Another array: the list is given it with no record.
+      'store.queue': 0,
+      'store.queueUpdate': 0,
     },
     init: async (h) => {
       await runAndClearWarmups(h)
@@ -1619,7 +1613,7 @@ describe('js-framework-benchmark operation contracts', { concurrency: false }, (
     const transformed = await transformGeaSourceToEvalBody(LIST_ONLY_CLICK_SOURCE, '/virtual/list-only-click.tsx')
     assert.match(
       transformed,
-      /\bensureClickDelegate\(parent\d+\)/,
+      /\bensureClickDelegate\((?:root|parent\d+)\)/,
       'list-scoped fast click handlers need an install call when no root click delegate is pending',
     )
   })

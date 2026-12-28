@@ -8077,7 +8077,7 @@ class InlineCoordsScan {
     // (including the position after the last piece). For a text tile,
     // these will be character clusters, for a composite tile, these
     // will be child tiles.
-    scan(positions, getRects) {
+    scan(positions, getRects, recursed = false) {
         let lo = 0, hi = positions.length - 1, seen = new Set();
         let bidi = this.bidiIn(positions[0], positions[hi]);
         let above, below;
@@ -8150,19 +8150,19 @@ class InlineCoordsScan {
         if (!closestRect) {
             let side = above && (!below || (this.y - above.bottom < below.top - this.y)) ? above : below;
             this.y = (side.top + side.bottom) / 2;
-            return this.scan(positions, getRects);
+            return this.scan(positions, getRects, true);
         }
         // Handle the case where closest matched a higher element on the
         // same line as an element below/above the coords
-        if (closestDx) {
+        if (closestDx && !recursed) {
             let { top, bottom } = closestRect;
             if (above && above.bottom > (top + top + bottom) / 3) {
                 this.y = above.bottom - 1;
-                return this.scan(positions, getRects);
+                return this.scan(positions, getRects, true);
             }
             if (below && below.top < (top + bottom + bottom) / 3) {
                 this.y = below.top + 1;
-                return this.scan(positions, getRects);
+                return this.scan(positions, getRects, true);
             }
         }
         let ltr = (bidi ? this.dirAt(positions[closestI], 1) : this.baseDir) == Direction.LTR;
@@ -9456,7 +9456,7 @@ observers.compositionend = view => {
     view.inputState.compositionFirstChange = null;
     if (browser.chrome && browser.android) {
         // Delay flushing for a bit on Android because it'll often fire a
-        // bunch of contradictory changes in a row at end of compositon
+        // bunch of contradictory changes in a row at end of composition
         view.observer.flushSoon();
     }
     else if (view.inputState.compositionPendingChange) {
@@ -21922,7 +21922,8 @@ const baseTheme = /*@__PURE__*/EditorView.baseTheme({
         content: '"···"',
         opacity: 0.5,
         display: "block",
-        textAlign: "center"
+        textAlign: "center",
+        cursor: "pointer",
     },
     ".cm-tooltip.cm-completionInfo": {
         position: "absolute",

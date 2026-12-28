@@ -1,5 +1,6 @@
 import type { Disposer } from './disposer'
 import { bind } from './bind'
+import { dropEmptyStyle } from './patch'
 import { styleProp, styleValue } from './style-value'
 
 /** Property → [value, priority], in the order they apply. */
@@ -72,6 +73,20 @@ function objectDecls(v: unknown): Decls {
   return out
 }
 
+/**
+ * Write one declaration. A value the browser does not take leaves the earlier
+ * one where it is, and a page rendered afresh would not have that one: so
+ * when the property reads as before, it is taken out and written again.
+ */
+export function setDecl(style: CSSStyleDeclaration, name: string, value: string, priority = ''): void {
+  const before = style.getPropertyValue(name)
+  style.setProperty(name, value, priority)
+  if (before && before !== value && style.getPropertyValue(name) === before) {
+    style.removeProperty(name)
+    style.setProperty(name, value, priority)
+  }
+}
+
 /** A property's value and priority as the style object holds them now. */
 function readDecl(style: CSSStyleDeclaration, name: string): string {
   const value = style.getPropertyValue(name)
@@ -107,7 +122,7 @@ function applyDecls(style: CSSStyleDeclaration, prev: Decls, next: Decls): void 
   for (const [name, [value, priority]] of next) {
     const before = kept.get(name)
     if (before === undefined || (dirty && before === '') || readDecl(style, name) !== before) {
-      style.setProperty(name, value, priority)
+      setDecl(style, name, value, priority)
     }
   }
 }
@@ -164,6 +179,7 @@ export function styleWriter(el: Element): (v: unknown) => void {
     prevText = text
     const next = text !== null ? parseStyleText(text) : objectDecls(v)
     write(style, prev, next)
+    if (!next.size && prev.size) dropEmptyStyle(el)
     prev = next
   }
 }
@@ -187,13 +203,14 @@ export function reactiveStyleProp(
     if (v == null || v === false) {
       if (prev !== undefined) {
         style.removeProperty(prop)
+        dropEmptyStyle(el)
         prev = undefined
       }
       return
     }
     const next = styleValue(prop, v)
     if (next !== prev) {
-      style.setProperty(prop, next)
+      setDecl(style, prop, next)
       prev = next
     }
   })

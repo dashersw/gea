@@ -10,6 +10,8 @@ export interface KeyedListConfigOptions {
   anchorId: Expression
   listRoot: Expression
   pendingName: string
+  /** Rows can move to another list of the site, so the list disposes them. */
+  ownsRows?: boolean
   path: Expression
   keyFn: Expression
   createEntryArrow: Expression
@@ -25,6 +27,7 @@ export function buildKeyedListConfig(options: KeyedListConfigOptions): Expressio
     t.objectProperty(t.identifier('disposer'), t.identifier(options.names.disposer)),
     t.objectProperty(t.identifier('root'), options.listRoot),
     t.objectProperty(t.identifier('pending'), t.identifier(options.pendingName)),
+    ...(options.ownsRows ? [t.objectProperty(t.identifier('ownsRows'), t.booleanLiteral(true))] : []),
     t.objectProperty(t.identifier('path'), options.path),
     t.objectProperty(t.identifier('key'), options.keyFn),
     t.objectProperty(t.identifier('createEntry'), options.createEntryArrow),

@@ -20,8 +20,16 @@ export function geaUiDevSourcePlugin(): Plugin {
   }
 }
 
+/**
+ * `GEA_BUILT=1`: the examples take `@geajs/core` and `@geajs/ui` from the
+ * built packages, as an application that installed them from npm does, and
+ * not from their sources. Run `npm run build` first.
+ */
+export const built = process.env.GEA_BUILT === '1'
+
 /** `@geajs/core/router` must resolve before the `@geajs/core` directory alias. */
 export function geaCoreAliases(packagesDir: string) {
+  if (built) return []
   return [
     { find: '@geajs/core/jsx-dev-runtime', replacement: resolve(packagesDir, 'gea/src/jsx-dev-runtime.ts') },
     { find: '@geajs/core/jsx-runtime', replacement: resolve(packagesDir, 'gea/src/jsx-runtime.ts') },
@@ -33,6 +41,7 @@ export function geaCoreAliases(packagesDir: string) {
 
 /** Resolves `@geajs/ui/name` to component source so dev only loads used modules. */
 export function geaViteAliases(exampleDir: string) {
+  if (built) return []
   const packagesDir = resolve(exampleDir, '../../packages')
   return [
     ...geaCoreAliases(packagesDir),

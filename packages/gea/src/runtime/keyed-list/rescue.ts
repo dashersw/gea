@@ -4,10 +4,18 @@
  * `createEntry` sees the matching key before that microtask runs, it pulls
  * the entry back out — DOM + disposer + subscriptions transfer intact.
  *
- * The `pending` map is **per-site**: the compiler emits one `Map<string, Entry<T>>`
- * literal per `.map()` site at module scope and threads it into every
- * `_defer` / `_deferBulk` / `_rescue` call. Two unrelated `.map()` sites
- * can't collide because they literally don't share a Map.
+ * The `pending` map says which lists may exchange rows. The compiler threads
+ * one into every `_defer` / `_deferBulk` / `_rescue` call of a `.map()` site.
+ * Two unrelated sites can't collide because they don't share a Map.
+ *
+ * A row is built by one component instance and usually reads it: a prop, a
+ * local of the template, a method. Such a row is right only in the list that
+ * built it, so its site gets one map for each list. A row that reads nothing
+ * from its component can move to the list of another instance: its site gets
+ * one map at module scope, and its lists own their rows (`ownsRows`), so that
+ * a moved row lives and dies with the list that shows it. A list torn down
+ * lets its rows go the same way as rows it removes: another list of the site
+ * can still take them in the same update.
  */
 import type { Entry } from './types'
 import { GEA_PROXY_RAW } from '../symbols'
@@ -124,6 +132,15 @@ function _schedule(): void {
 
 export function _defer<T>(pending: Pending<T>, e: Entry<T>): void {
   _untrackLive(pending, e)
+  // Another row of the same key that waits here is not taken any more: it goes now.
+  const waits = pending.get(String(e.key))
+  if (waits && waits !== e) {
+    try {
+      waits.disposer.dispose()
+    } catch {
+      /* isolated */
+    }
+  }
   pending.set(String(e.key), e)
   _toFlush.add(pending as Pending<unknown>)
   _schedule()

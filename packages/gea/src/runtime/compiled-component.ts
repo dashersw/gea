@@ -1,5 +1,6 @@
-import { classWriter, createComponentProps } from './component-props'
-import { GEA_CREATE_TEMPLATE, GEA_DOM_COMPONENT, GEA_ELEMENT, GEA_ON_PROP_CHANGE } from './symbols'
+import { classWriter } from './component-props'
+import { removeComponent, renderInto, setProps } from './component-parts'
+import { GEA_CREATE_TEMPLATE, GEA_ELEMENT, GEA_ON_PROP_CHANGE } from './symbols'
 import { GEA_CREATED_CALLED, GEA_DISPOSER, GEA_SET_PROPS } from './internal-symbols'
 import { createDisposer, type Disposer } from './disposer'
 import { getComponentId } from './component-id'
@@ -19,7 +20,6 @@ import type { Renderable } from './renderable'
  */
 type PropThunks<P> = { [K in keyof P]: () => P[K] } & { children?: () => Renderable }
 const GEA_COMPONENT_ID: unique symbol = Symbol()
-const GEA_LAST_PROP_VALUES: unique symbol = Symbol()
 
 export class CompiledComponent<P extends Record<string, any> = Record<string, any>> {
   rendered = false
@@ -29,7 +29,6 @@ export class CompiledComponent<P extends Record<string, any> = Record<string, an
   [GEA_DISPOSER] = createDisposer() as Disposer;
   [GEA_CREATED_CALLED] = false;
   [GEA_COMPONENT_ID]?: string;
-  [GEA_LAST_PROP_VALUES]?: Partial<P>;
   [GEA_ON_PROP_CHANGE]?(key: string, next: unknown): void
 
   get id(): string {
@@ -45,24 +44,7 @@ export class CompiledComponent<P extends Record<string, any> = Record<string, an
   }
 
   [GEA_SET_PROPS](thunks: PropThunks<P>): void {
-    const createdCalled = this[GEA_CREATED_CALLED]
-    const notifyPropChange = createdCalled ? this[GEA_ON_PROP_CHANGE] : undefined
-    const prevValues: Partial<P> | undefined =
-      typeof notifyPropChange === 'function' ? this[GEA_LAST_PROP_VALUES] : undefined
-    this.props = createComponentProps<P>(thunks, classWriter(this))
-    const nextValues: Partial<P> = {}
-    for (const key in thunks) nextValues[key as keyof P] = this.props?.[key as keyof P]
-    this[GEA_LAST_PROP_VALUES] = nextValues
-    if (!createdCalled) {
-      this[GEA_CREATED_CALLED] = true
-      if (this.created !== CompiledComponent.prototype.created) this.created(this.props)
-    } else if (typeof notifyPropChange === 'function') {
-      for (const key in thunks) {
-        const prev = prevValues?.[key as keyof P]
-        const next = this.props?.[key as keyof P]
-        if (next !== prev || (prev !== null && typeof prev === 'object')) notifyPropChange.call(this, key, next)
-      }
-    }
+    setProps(this, thunks, classWriter(this), CompiledComponent.prototype)
   }
 
   [GEA_CREATE_TEMPLATE](_disposer: Disposer): Renderable {
@@ -70,64 +52,26 @@ export class CompiledComponent<P extends Record<string, any> = Record<string, an
   }
 
   render(parent: Node, _index?: number): void {
-    if (!this[GEA_CREATED_CALLED]) {
-      this[GEA_CREATED_CALLED] = true
-      if (this.created !== CompiledComponent.prototype.created) this.created(this.props)
-    }
-    let node: Renderable = this[GEA_CREATE_TEMPLATE](this[GEA_DISPOSER])
-    if (node == null) node = document.createComment('')
-    if (Array.isArray(node)) {
-      const frag = document.createDocumentFragment()
-      for (const n of node) {
-        if (n == null) continue
-        if (n !== null && typeof n === 'object' && typeof (n as Node).nodeType === 'number') frag.appendChild(n as Node)
-        else frag.appendChild(document.createTextNode(String(n)))
-      }
-      node = frag
-    } else if (!(node !== null && typeof node === 'object' && typeof (node as Node).nodeType === 'number')) {
-      node = document.createTextNode(String(node))
-    }
-    // By this point `node` is always a genuine Node: either it already was one,
-    // or the branches above just replaced it with one (a fragment or a text
-    // node). TS's control-flow analysis can't carry that invariant through the
-    // `Array.isArray` / `typeof` chain above, so state it once here instead of
-    // re-asserting `as Node` at every remaining use.
-    const domNode = node as Node
-    parent.appendChild(domNode)
-    if (domNode.nodeType === 11) {
-      this[GEA_ELEMENT] = ((parent as Element).lastElementChild as HTMLElement | null) ?? null
-    } else if (domNode.nodeType === 1) {
-      this[GEA_ELEMENT] = domNode as HTMLElement
-    }
-    const el = this[GEA_ELEMENT]
-    if (el) (el as HTMLElement & { [GEA_DOM_COMPONENT]?: unknown })[GEA_DOM_COMPONENT] = this
-    this.rendered = true
-    this.onAfterRender()
+    renderInto(this, parent, CompiledComponent.prototype)
   }
 
-  onAfterRender(): void {
-    /* no-op */
-  }
+  // Nothing in it, not a comment either: a build goes by that. See `BUILD_FLAGS` in the plugin.
+  onAfterRender(): void {}
 
   created(_props?: P): void {
     /* no-op */
   }
 
   dispose(): void {
-    this[GEA_DISPOSER].dispose()
-    const e = this[GEA_ELEMENT] as HTMLElement | null
-    if (e && e.parentNode) e.parentNode.removeChild(e)
-    this[GEA_ELEMENT] = null
+    removeComponent(this)
   }
 
   $(sel: string): Element | null {
-    const e = this[GEA_ELEMENT] as HTMLElement | null
-    return e ? e.querySelector(sel) : null
+    return this[GEA_ELEMENT]?.querySelector(sel) ?? null
   }
 
   $$(sel: string): Element[] {
-    const e = this[GEA_ELEMENT] as HTMLElement | null
-    return e ? Array.from(e.querySelectorAll(sel)) : []
+    return [...(this[GEA_ELEMENT]?.querySelectorAll(sel) ?? [])]
   }
 }
 

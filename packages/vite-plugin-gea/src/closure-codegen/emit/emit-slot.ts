@@ -4,6 +4,7 @@ import { t } from '../../utils/babel-interop.ts'
 
 import { emitConditionalSlot } from './emit-conditional.ts'
 import type { EmitContext } from './emit-context.ts'
+import { contentCall } from './emit-content.ts'
 import { containsJsx } from './emit-jsx-lowering.ts'
 import { substituteBindings } from './emit-substitution.ts'
 import { emitKeyedListSlot } from '../keyed-list/emit-keyed-list.ts'
@@ -12,7 +13,9 @@ import { expressionToPathOrGetter } from './emit-reactive-source.ts'
 import { emitEventInstall } from './emit-event-install.ts'
 import { eventHandlerNeedsCurrentTarget } from './emit-event-current-target.ts'
 import { normalizeEventAttrName, type Slot } from '../generator.ts'
-import { classifyAttrKind } from '../generator/generator-attrs.ts'
+import { classifyAttrKind, STATE_PROPERTIES, styleKeysOverlap } from '../generator/generator-attrs.ts'
+import { attrWrite } from '../utils/attr-write.ts'
+import { plainText, textWrite } from '../utils/child-text.ts'
 
 export function emitSlot(slot: Slot, stmts: Statement[], ctx: EmitContext): void {
   // Substitute destructured identifiers with their source expressions so tracking works
@@ -20,13 +23,24 @@ export function emitSlot(slot: Slot, stmts: Statement[], ctx: EmitContext): void
   if (slot.kind === 'text') {
     const markerId = t.identifier('marker' + slot.index)
     const textId = t.identifier('t' + slot.index)
-    const pathOrGetter = expressionToPathOrGetter(slot.expr, ctx)
+    // A browser build shows every value that is not a plain scalar through
+    // the generic content slot.
+    const content = !!ctx.web && !ctx.oneShotProps && !canUseScalarTextHelper(slot.expr as Expression)
+    const pathOrGetter = content ? null : expressionToPathOrGetter(slot.expr, ctx)
     if ((slot as any).directText) {
       // Template HTML emitted a text-node placeholder at this position;
       // the marker walk already points at the Text node. Skip createTextNode
       // + replaceWith entirely — alias `t<N>` = `marker<N>` so reactiveText
       // / patchRow emission stays identical to the comment-marker path.
       stmts.push(t.variableDeclaration('const', [t.variableDeclarator(textId, markerId)]))
+    } else if (ctx.web) {
+      // The runtime puts an empty text where the marker stands.
+      ctx.importsNeeded.add('textAt')
+      stmts.push(
+        t.variableDeclaration('const', [
+          t.variableDeclarator(textId, t.callExpression(t.identifier('textAt'), [markerId])),
+        ]),
+      )
     } else {
       stmts.push(
         t.variableDeclaration('const', [
@@ -40,7 +54,9 @@ export function emitSlot(slot: Slot, stmts: Statement[], ctx: EmitContext): void
         t.expressionStatement(t.callExpression(t.memberExpression(markerId, t.identifier('replaceWith')), [textId])),
       )
     }
-    if (ctx.oneShotProps) {
+    if (content) {
+      stmts.push(t.expressionStatement(contentCall(textId, slot.expr as Expression, ctx)))
+    } else if (ctx.oneShotProps) {
       stmts.push(emitTextWrite(textId, slot.expr as Expression, slot.index, ctx))
     } else {
       const helperName = canUseScalarTextHelper(slot.expr as Expression) ? 'reactiveTextValue' : 'reactiveText'
@@ -51,7 +67,7 @@ export function emitSlot(slot: Slot, stmts: Statement[], ctx: EmitContext): void
             textId,
             t.identifier(ctx.names.disposer),
             ctx.reactiveRoot,
-            pathOrGetter.value,
+            pathOrGetter!.value,
           ]),
         ),
       )
@@ -67,13 +83,48 @@ export function emitSlot(slot: Slot, stmts: Statement[], ctx: EmitContext): void
     // node. Arrow-bound handlers and bare function expressions pass through.
     let handlerExpr: Expression = slot.expr as Expression
     const isDirectPropHandler = ctx.oneShotProps && (isPropsMember(handlerExpr) || isOneShotPropLocal(handlerExpr, ctx))
-    const needsCurrentTarget = isDirectPropHandler ? false : eventHandlerNeedsCurrentTarget(handlerExpr)
+    const reconciles = !!ctx.web && !!ctx._inputValueExprByEventSlot?.has(slot.index)
+    const needsCurrentTarget = reconciles || (isDirectPropHandler ? false : eventHandlerNeedsCurrentTarget(handlerExpr))
+    const reconcileExpr = ctx._inputValueExprByEventSlot?.get(slot.index)
     if (t.isMemberExpression(handlerExpr) && t.isThisExpression(handlerExpr.object) && !handlerExpr.computed) {
       const ev = t.identifier('e')
       handlerExpr = t.arrowFunctionExpression([ev], t.callExpression(handlerExpr, [ev]))
+    } else if (ctx.web && !ctx.oneShotProps && handlerMayChange(handlerExpr, ctx)) {
+      // An expression gives another function when what it read changes
+      // (`store.on ? save : cancel`), so it is read again then, like any
+      // other expression of the template.
+      ctx.importsNeeded.add('reactiveHandler')
+      const read = t.callExpression(t.identifier('reactiveHandler'), [
+        t.identifier(ctx.names.disposer),
+        ctx.reactiveRoot,
+        expressionToPathOrGetter(slot.expr, ctx).value,
+      ])
+      if (reconcileExpr) {
+        const held = t.identifier('__hr' + slot.index)
+        stmts.push(t.variableDeclaration('const', [t.variableDeclarator(held, read)]))
+        handlerExpr = t.cloneNode(held)
+      } else handlerExpr = read
     }
-    const reconcileExpr = ctx._inputValueExprByEventSlot?.get(slot.index)
-    if (reconcileExpr) {
+    // The element the handler is on. A browser build takes it from the event,
+    // so the handler stays valid when a list shares it between its rows.
+    const bound = (): Expression =>
+      ctx.web ? t.memberExpression(t.identifier('e'), t.identifier('currentTarget')) : t.identifier('evt' + slot.index)
+    if (reconcileExpr && ctx.web) {
+      const ev = t.identifier('e')
+      ctx.importsNeeded.add('syncValue')
+      handlerExpr = t.arrowFunctionExpression(
+        [ev],
+        t.blockStatement([
+          t.expressionStatement(callHandler(handlerExpr, ev)),
+          t.expressionStatement(
+            t.callExpression(t.identifier('syncValue'), [
+              bound(),
+              substituteBindings(reconcileExpr, ctx.bindings) as Expression,
+            ]),
+          ),
+        ]),
+      )
+    } else if (reconcileExpr) {
       const ev = t.identifier('e')
       const valueId = t.identifier('__v')
       const stringId = t.identifier('__s')
@@ -98,18 +149,10 @@ export function emitSlot(slot: Slot, stmts: Statement[], ctx: EmitContext): void
                 ),
               ]),
               t.ifStatement(
-                t.binaryExpression(
-                  '!==',
-                  t.memberExpression(t.identifier('evt' + slot.index), t.identifier('value')),
-                  stringId,
-                ),
+                t.binaryExpression('!==', t.memberExpression(bound(), t.identifier('value')), stringId),
                 t.blockStatement([
                   t.expressionStatement(
-                    t.assignmentExpression(
-                      '=',
-                      t.memberExpression(t.identifier('evt' + slot.index), t.identifier('value')),
-                      stringId,
-                    ),
+                    t.assignmentExpression('=', t.memberExpression(bound(), t.identifier('value')), stringId),
                   ),
                 ]),
               ),
@@ -184,7 +227,10 @@ export function emitSlot(slot: Slot, stmts: Statement[], ctx: EmitContext): void
     } else if (slot.kind === 'bool') {
       const isVisible = attrName === 'visible'
       const target = isVisible ? 'display' : attrName
-      const helperName = isVisible ? 'reactiveBool' : 'reactiveBoolAttr'
+      // The state of a form control is its property. The attribute alone
+      // stops deciding it once the control has been used.
+      const state = !!ctx.web && STATE_PROPERTIES.has(attrName)
+      const helperName = isVisible ? 'reactiveBool' : state ? 'reactiveState' : 'reactiveBoolAttr'
       ctx.importsNeeded.add(helperName)
       const args = [
         elId,
@@ -224,14 +270,18 @@ export function emitSlot(slot: Slot, stmts: Statement[], ctx: EmitContext): void
         styleProps.every(
           (p) => t.isObjectProperty(p) && !p.computed && (t.isIdentifier(p.key) || t.isStringLiteral(p.key)),
         )
-      if (allStaticKeys) {
+      // Custom properties (`--*`) are case-sensitive: keep them as written.
+      const kebab = (p: any): string => {
+        const keyName = String(t.isIdentifier(p.key) ? p.key.name : p.key.value)
+        return keyName.startsWith('--') ? keyName : keyName.replace(/[A-Z]/g, (m) => '-' + m.toLowerCase())
+      }
+      // Two properties that write the same declaration (`margin` and
+      // `marginTop`) depend on their order, which separate bindings lose.
+      const separate = allStaticKeys && !(ctx.web && styleKeysOverlap((styleProps as any[]).map(kebab)))
+      if (separate) {
         ctx.importsNeeded.add('reactiveStyleProp')
         for (const p of styleProps as any[]) {
-          const keyName = t.isIdentifier(p.key) ? p.key.name : p.key.value
-          // Custom properties (`--*`) are case-sensitive: keep them as written.
-          const kebabKey = String(keyName).startsWith('--')
-            ? String(keyName)
-            : String(keyName).replace(/[A-Z]/g, (m) => '-' + m.toLowerCase())
+          const kebabKey = kebab(p)
           const valSource = expressionToPathOrGetter(p.value as Expression, ctx)
           stmts.push(
             t.expressionStatement(
@@ -259,10 +309,12 @@ export function emitSlot(slot: Slot, stmts: Statement[], ctx: EmitContext): void
         )
       }
     } else if (slot.kind === 'value') {
-      ctx.importsNeeded.add('reactiveValueRead')
+      // The value of a <select> depends on the options it holds.
+      const helperName = ctx.web && slot.payload?.tag === 'select' ? 'reactiveSelectValue' : 'reactiveValueRead'
+      ctx.importsNeeded.add(helperName)
       stmts.push(
         t.expressionStatement(
-          t.callExpression(t.identifier('reactiveValueRead'), [
+          t.callExpression(t.identifier(helperName), [
             elId,
             t.identifier(ctx.names.disposer),
             ctx.reactiveRoot,
@@ -285,6 +337,27 @@ export function emitSlot(slot: Slot, stmts: Statement[], ctx: EmitContext): void
     const target = substituteBindings(slot.expr, ctx.bindings)
     if (t.isMemberExpression(target) || t.isIdentifier(target)) {
       stmts.push(t.expressionStatement(t.assignmentExpression('=', target as any, elId)))
+      // A branch or a row that goes away takes its element with it: the ref
+      // holds nothing then, unless another element took it meanwhile.
+      if (ctx.web && !ctx.oneShotProps) {
+        stmts.push(
+          t.expressionStatement(
+            t.callExpression(t.memberExpression(t.identifier(ctx.names.disposer), t.identifier('add')), [
+              t.arrowFunctionExpression(
+                [],
+                t.blockStatement([
+                  t.ifStatement(
+                    t.binaryExpression('===', t.cloneNode(target as any, true), t.cloneNode(elId)),
+                    t.expressionStatement(
+                      t.assignmentExpression('=', t.cloneNode(target as any, true), t.nullLiteral()),
+                    ),
+                  ),
+                ]),
+              ),
+            ]),
+          ),
+        )
+      }
     }
     return
   }
@@ -350,6 +423,32 @@ function emitSpreadSlot(slot: Slot, stmts: Statement[], ctx: EmitContext): void 
       ]),
     ),
   )
+}
+
+/** `handler(event)`: what the handler does, where it is one expression over an event of the same name. */
+function callHandler(handler: Expression, event: t.Identifier): Expression {
+  if (
+    t.isArrowFunctionExpression(handler) &&
+    !handler.async &&
+    !t.isBlockStatement(handler.body) &&
+    handler.params.length === 1 &&
+    t.isIdentifier(handler.params[0], { name: event.name })
+  )
+    return handler.body
+  return t.callExpression(handler, [event])
+}
+
+/**
+ * Whether a handler is an expression that can give another function later:
+ * anything but a function written in place and a plain name, once the names
+ * the template declares are replaced by what they stand for.
+ */
+function handlerMayChange(expr: Expression, ctx: EmitContext): boolean {
+  const resolved = substituteBindings(expr, ctx.bindings) as Expression
+  if (t.isArrowFunctionExpression(resolved) || t.isFunctionExpression(resolved)) return false
+  if (t.isIdentifier(resolved)) return false
+  if (isThisMethod(resolved)) return false
+  return true
 }
 
 function isThisMethod(expr: any): boolean {
@@ -434,17 +533,11 @@ function emitTextWrite(textId: Expression, expr: Expression, slotIndex: number, 
     )
   }
   const value = t.identifier('__v' + slotIndex)
+  if (ctx.web) return t.blockStatement(textWrite(textId, expr, true, value.name))
   return t.blockStatement([
     t.variableDeclaration('const', [t.variableDeclarator(value, expr)]),
     t.expressionStatement(
-      t.assignmentExpression(
-        '=',
-        t.memberExpression(textId, t.identifier('nodeValue')),
-        t.templateLiteral(
-          [t.templateElement({ raw: '', cooked: '' }), t.templateElement({ raw: '', cooked: '' }, true)],
-          [t.logicalExpression('??', t.cloneNode(value), t.stringLiteral(''))],
-        ),
-      ),
+      t.assignmentExpression('=', t.memberExpression(textId, t.identifier('nodeValue')), plainText(t.cloneNode(value))),
     ),
   ])
 }
@@ -465,6 +558,7 @@ function emitAttrWrite(
     return [t.expressionStatement(t.callExpression(attrTarget, [t.stringLiteral(attrName), expr]))]
   }
   const value = t.identifier('__v' + slotIndex)
+  if (ctx.web) return attrWrite(elId, attrName, expr, value.name)
   return [
     t.variableDeclaration('const', [t.variableDeclarator(value, expr)]),
     t.ifStatement(
@@ -493,6 +587,24 @@ function emitDirectFnSlot(slot: Slot, stmts: Statement[], ctx: EmitContext): voi
   const callee =
     args.length === 0 ? (ctx.directFnFactoryAliases?.get(slot.payload.tag) ?? slot.payload.tag) : slot.payload.tag
   const appendOnly = slot.payload.appendOnly
+  if (ctx.web) {
+    // The components of a parent that holds nothing else come in together.
+    const target = t.identifier((appendOnly ? 'parent' : 'anchor') + (appendOnly ? appendOnly.groupId : slot.index))
+    const node = t.callExpression(t.identifier(callee), args)
+    const groups = (ctx._appendGroups ??= new Map())
+    const group = appendOnly?.position && groups.get(appendOnly.element)
+    if (group) group.arguments.push(node)
+    else {
+      const call = t.callExpression(t.memberExpression(target, t.identifier(appendOnly ? 'append' : 'replaceWith')), [
+        node,
+      ])
+      if (appendOnly) groups.set(appendOnly.element, call)
+      stmts.push(t.expressionStatement(call))
+    }
+    if (appendOnly && appendOnly.position === appendOnly.total - 1) groups.delete(appendOnly.element)
+    emitDirectFnEventInstalls(slot, t.identifier('root'), stmts, ctx)
+    return
+  }
   if (appendOnly) {
     const parentId = t.identifier('parent' + appendOnly.groupId)
     const fragId = t.identifier('__f' + appendOnly.groupId)

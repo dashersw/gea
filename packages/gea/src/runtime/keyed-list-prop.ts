@@ -1,7 +1,8 @@
 import { GEA_PROXY_RAW } from './symbols'
 import type { Change } from '../store'
-import { GEA_DIRTY, GEA_DIRTY_PROPS, prepareDirtyFields } from './dirty-symbols'
+import { prepareDirtyFields, rowChanged, rowShown } from './dirty-symbols'
 import type { Disposer } from './disposer'
+import { followRows } from './list-rows'
 
 // A top-level FUNCTION DECLARATION, not a `const` holding an arrow: an
 // unannotated module-scope callable const has no sealed binding subject
@@ -63,174 +64,37 @@ export function keyedListProp(cfg: PropKeyedListConfig): void {
       entries.push(entry)
       byKey.set(entry.key, entry)
       frag.appendChild(entry.element)
-      if (item && typeof item === 'object') {
-        ;(item as any)[GEA_DIRTY] = false
-        ;(item as any)[GEA_DIRTY_PROPS]?.clear()
-      }
+      if (item && typeof item === 'object') rowShown(item, true)
     }
     container.insertBefore(frag, anchor)
   }
 
-  let prevArrRef: any = firstArr
-
-  const patchDirtyItems = (arr: any[]): boolean => {
-    let patched = false
+  // Each row of `arr` stands where its entry does. The rows that were
+  // replaced or written to are patched.
+  const patchStale = (arr: any[]): void => {
     const raw = (arr as any)[GEA_PROXY_RAW] || arr
     for (let i = 0; i < raw.length; i++) {
       const item = raw[i]
-      if (item && typeof item === 'object' && item[GEA_DIRTY]) {
-        patchEntry(entries[i], item, i)
-        item[GEA_DIRTY] = false
-        item[GEA_DIRTY_PROPS]?.clear()
+      const marked = item && typeof item === 'object'
+      if (entries[i].item !== item || (marked && rowChanged(item))) {
+        // The row as the list was given it: its bindings keep reading the store.
+        patchEntry(entries[i], arr[i], i)
         entries[i].item = item
-        patched = true
       }
+      if (marked) rowShown(item)
     }
-    return patched
   }
 
+  // The list goes by the keys: it compares the array with the rows it shows.
+  // What it is told with only names the rows that were written to.
   const reconcile = (arr: any[], changes?: Change[]): void => {
     prepareDirtyFields(changes)
-    if (arr === prevArrRef && entries.length === arr.length) {
-      let structural = false
-      let aipuOnly = changes && changes.length > 0
-      if (changes && changes.length > 0) {
-        for (let i = 0; i < changes.length; i++) {
-          const change = changes[i]
-          if (
-            change.type === 'append' ||
-            change.type === 'remove' ||
-            change.type === 'delete' ||
-            change.type === 'reorder'
-          ) {
-            structural = true
-            aipuOnly = false
-            break
-          }
-          if (!change.aipu) aipuOnly = false
-          else structural = true
-        }
-      }
-
-      if (aipuOnly && changes!.length > 1 && changes!.length < 3) {
-        const a = changes![0].arix as number
-        const b = changes![1].arix as number
-        if (a >= 0 && b >= 0 && a < entries.length && b < entries.length && a !== b) {
-          const entryA = entries[a]
-          const entryB = entries[b]
-          const newAKey = keyFn(arr[a], a)
-          const newBKey = keyFn(arr[b], b)
-          if (entryA.key === newBKey && entryB.key === newAKey) {
-            const refB = entryB.element.nextSibling
-            container.insertBefore(entryB.element, entryA.element)
-            if (refB) container.insertBefore(entryA.element, refB)
-            else container.appendChild(entryA.element)
-            entries[a] = entryB
-            entries[b] = entryA
-            if (unwrap(arr[a]) !== entryB.item) patchEntry(entryB, arr[a], a)
-            if (unwrap(arr[b]) !== entryA.item) patchEntry(entryA, arr[b], b)
-            prevArrRef = arr
-            return
-          }
-        }
-      }
-
-      if (!structural) {
-        patchDirtyItems(arr)
-        return
-      }
-    }
-
-    if (entries.length === arr.length && changes && changes.length > 0) {
-      let structural = false
-      for (let i = 0; i < changes.length; i++) {
-        const change = changes[i]
-        if (
-          change.type === 'append' ||
-          change.type === 'remove' ||
-          change.type === 'delete' ||
-          change.type === 'reorder' ||
-          change.aipu
-        ) {
-          structural = true
-          break
-        }
-      }
-      if (!structural && patchDirtyItems(arr)) {
-        prevArrRef = arr
-        return
-      }
-    }
-
-    if (changes && changes.length > 0 && entries.length < arr.length) {
-      let onlyAppends = true
-      let appendCount = 0
-      for (let i = 0; i < changes.length; i++) {
-        if (changes[i].type !== 'append') {
-          onlyAppends = false
-          break
-        }
-        appendCount += (changes[i].count as number) || 0
-      }
-      if (onlyAppends && appendCount === arr.length - entries.length) {
-        const start = entries.length
-        const frag = container.ownerDocument!.createDocumentFragment()
-        for (let i = start; i < arr.length; i++) {
-          const entry = createEntry(arr[i], i)
-          entries.push(entry)
-          byKey.set(entry.key, entry)
-          frag.appendChild(entry.element)
-        }
-        container.insertBefore(frag, anchor)
-        prevArrRef = arr
-        return
-      }
-    }
-
-    if (changes && changes.length > 0 && entries.length > arr.length) {
-      let onlyRemoves = true
-      let totalRemoved = 0
-      for (let i = 0; i < changes.length; i++) {
-        const change = changes[i]
-        if (change.type !== 'remove') {
-          onlyRemoves = false
-          break
-        }
-        totalRemoved += (change.count as number) || 0
-      }
-      if (onlyRemoves && entries.length - arr.length === totalRemoved) {
-        if (changes.length < 2 && (changes[0].count as number) === 1) {
-          const idx = changes[0].start as number
-          if (idx >= 0 && idx < entries.length) {
-            removeEntry(entries[idx])
-            entries.splice(idx, 1)
-          }
-          prevArrRef = arr
-          return
-        }
-        const removed: number[] = []
-        for (let i = 0; i < changes.length; i++) {
-          const start = changes[i].start as number
-          const count = changes[i].count as number
-          for (let j = 0; j < count; j++) removed.push(start + j)
-        }
-        removed.sort((a, b) => b - a)
-        for (let i = 0; i < removed.length; i++) {
-          const idx = removed[i]
-          if (idx >= 0 && idx < entries.length) {
-            removeEntry(entries[idx])
-            entries.splice(idx, 1)
-          }
-        }
-        prevArrRef = arr
-        return
-      }
-    }
-
     const newLen = arr.length
     const oldLen = entries.length
 
-    if (oldLen === 0 && newLen > 0) {
+    if (oldLen === 0) {
+      if (newLen === 0) return
+      // Every row is new.
       const nextEntries = new Array<PropEntry>(newLen)
       const frag = container.ownerDocument!.createDocumentFragment()
       for (let i = 0; i < newLen; i++) {
@@ -241,12 +105,8 @@ export function keyedListProp(cfg: PropKeyedListConfig): void {
       }
       container.insertBefore(frag, anchor)
       entries = nextEntries
-      prevArrRef = arr
       return
     }
-
-    const newKeys = new Array<any>(newLen)
-    for (let i = 0; i < newLen; i++) newKeys[i] = keyFn(arr[i], i)
 
     if (newLen === 0) {
       if (container.childNodes.length === oldLen + 1) {
@@ -257,39 +117,16 @@ export function keyedListProp(cfg: PropKeyedListConfig): void {
       }
       entries = []
       byKey.clear()
-      prevArrRef = arr
       return
     }
 
-    if (newLen === oldLen) {
-      let diffA = -1
-      let diffB = -1
-      let diffCount = 0
-      for (let i = 0; i < newLen; i++) {
-        if (entries[i].key !== newKeys[i]) {
-          if (diffCount === 0) diffA = i
-          else if (diffCount === 1) diffB = i
-          diffCount++
-          if (diffCount > 2) break
-        }
-      }
-      if (diffCount === 2 && entries[diffA].key === newKeys[diffB] && entries[diffB].key === newKeys[diffA]) {
-        const entryA = entries[diffA]
-        const entryB = entries[diffB]
-        const refB = entryB.element.nextSibling
-        container.insertBefore(entryB.element, entryA.element)
-        if (refB) container.insertBefore(entryA.element, refB)
-        else container.appendChild(entryA.element)
-        entries[diffA] = entryB
-        entries[diffB] = entryA
-        if (unwrap(arr[diffA]) !== entryB.item) patchEntry(entryB, arr[diffA], diffA)
-        if (unwrap(arr[diffB]) !== entryA.item) patchEntry(entryA, arr[diffB], diffB)
-        prevArrRef = arr
-        return
-      }
-    }
+    const newKeys = new Array<any>(newLen)
+    let same = newLen === oldLen
+    for (let i = 0; i < newLen; i++) if ((newKeys[i] = keyFn(arr[i], i)) !== entries[i]?.key) same = false
+    // The same keys in the same places: only the rows that are out of date are shown again.
+    if (same) return patchStale(arr)
 
-    if (oldLen > 0 && newLen > 0 && container.childNodes.length === oldLen + 1) {
+    if (container.childNodes.length === oldLen + 1) {
       let disjoint = true
       for (let i = 0; i < newLen; i++) {
         if (byKey.has(newKeys[i])) {
@@ -310,7 +147,6 @@ export function keyedListProp(cfg: PropKeyedListConfig): void {
         nextNodes[newLen] = anchor
         ;(container as any).replaceChildren(...nextNodes)
         entries = nextEntries
-        prevArrRef = arr
         return
       }
     }
@@ -342,8 +178,12 @@ export function keyedListProp(cfg: PropKeyedListConfig): void {
       if (!entry) {
         entry = createEntry(arr[i], i)
         byKey.set(entry.key, entry)
-      } else if (entry.item !== unwrap(arr[i])) {
-        patchEntry(entry, arr[i], i)
+      } else {
+        // A row that stays is patched when it was replaced or written to.
+        const item = unwrap(arr[i])
+        const marked = item && typeof item === 'object' && rowChanged(item)
+        if (entry.item !== item || marked) patchEntry(entry, arr[i], i)
+        if (marked) rowShown(item)
       }
       if (entry.element.parentNode !== container || entry.element.nextSibling !== nextRef) {
         container.insertBefore(entry.element, nextRef)
@@ -353,13 +193,12 @@ export function keyedListProp(cfg: PropKeyedListConfig): void {
     }
 
     entries = nextEntries
-    prevArrRef = arr
   }
 
-  if (root && typeof root.observe === 'function') {
-    const off = root.observe(prop, (_value: any, changes?: Change[]) => {
-      reconcile(resolveArr(), changes)
-    })
+  if (root) {
+    const off = followRows(root, [prop], (arr: any[], changes?: Change[]) =>
+      reconcile(Array.isArray(arr) ? arr : [], changes),
+    )
     disposer.add(off)
   }
 }

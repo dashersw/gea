@@ -1,5 +1,11 @@
 # @geajs/ui
 
+## 0.2.12
+
+### Patch Changes
+
+- Import the compiled runtime from `@geajs/core/compiler-runtime`. The package no longer carries its own copy of the runtime, which did not follow fields the components write after their first render: the label of a `Select` stayed at its placeholder after a choice. Requires `@geajs/core` 1.5.5 or later.
+
 ## 0.2.11
 
 ### Patch Changes

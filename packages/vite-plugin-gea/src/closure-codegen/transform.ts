@@ -73,6 +73,8 @@ export interface TransformFileOptions {
   directClassComponents?: Set<string>
   directFactoryComponents?: Set<string>
   resolveClassModule?: ResolveClassModule
+  /** The list field of the module `source` names, as this file imports it, when it is written out as a list store. */
+  listStoreField?: (source: string) => string | undefined
   enableTinyReactiveComponents?: boolean
   /** Compiling for the embedded/native (geatsc/IR) backend. See EmitContext.embedded. */
   embedded?: boolean
@@ -83,6 +85,25 @@ export interface TransformFileOptions {
    * itself compiler output. The returned map then points at the user's file.
    */
   inputSourceMap?: unknown
+}
+
+/**
+ * The default imports of the module `ast`, each one that names a list store
+ * with the field that has its list. `listStoreField` answers for what an
+ * import names.
+ */
+export function listStoreImportsOf(
+  ast: File,
+  listStoreField: (source: string) => string | undefined,
+): Map<string, string> {
+  const imports = new Map<string, string>()
+  for (const node of ast.program.body) {
+    if (!t.isImportDeclaration(node) || node.importKind === 'type') continue
+    const local = node.specifiers.find((specifier) => t.isImportDefaultSpecifier(specifier))?.local.name
+    const field = local && listStoreField(node.source.value)
+    if (field) imports.set(local!, field)
+  }
+  return imports
 }
 
 export function transformFile(source: string, _filename?: string, options: TransformFileOptions = {}): TransformResult {
@@ -99,6 +120,7 @@ export function transformFile(source: string, _filename?: string, options: Trans
   const ctx = createEmitContext(undefined, parameterNames(ast))
   ctx.irTemplates = []
   ctx.embedded = options.embedded
+  ctx.web = !options.embedded
   ctx.directFnComponents = collectDirectFnComponents(ast)
   ctx.directFnComponentParams = collectDirectFnComponentParams(ast, ctx.directFnComponents)
   ctx.directFnStringProps = collectDirectFnStringProps(ast, ctx.directFnComponents)
@@ -107,6 +129,8 @@ export function transformFile(source: string, _filename?: string, options: Trans
   ctx.directClassComponents = new Set(localComponentNames)
   for (const name of options.directClassComponents ?? []) ctx.directClassComponents.add(name)
   ctx.directFactoryComponents = new Set(options.directFactoryComponents)
+  // A list store is the default export of its module.
+  if (options.listStoreField) ctx.listStoreImports = listStoreImportsOf(ast, options.listStoreField)
   // Best-effort props shape per locally-declared component, derived from its
   // JSX call sites in this module — see transform-component-props.ts. Used
   // below to give the rewritten `extends CompiledXxx<...>` clause a real type
@@ -413,7 +437,8 @@ export function transformFile(source: string, _filename?: string, options: Trans
       if (writes?.length !== 0) {
         const helper = writes?.length === 1 ? 'writeProp' : 'writeProps'
         ctx.importsNeeded.add(helper)
-        const args: t.Expression[] = [t.identifier('props')]
+        // The function is given what it takes away when it goes, after its props.
+        const args: t.Expression[] = [t.identifier('props'), t.identifier(ctx.names.disposer)]
         if (writes) args.push(...writes.map((name) => t.stringLiteral(name)))
         fnDecl.body.body.unshift(t.expressionStatement(t.callExpression(t.identifier(helper), args)))
       }

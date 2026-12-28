@@ -4,9 +4,14 @@
  * wrappers share this shape: compute the value, write it via `apply`, and
  * re-run on source change.
  *
- * - Static path (string[]): `readPath` + `subscribe`, closure tracks prev.
- * - Dynamic getter (() => unknown): `withTracking` scope re-runs on any
- *   tracked-path change.
+ * Either way it is one binding that follows what it reads: see
+ * `with-tracking`. A static path (string[]) is read with `readPath`, a
+ * getter is called. One that throws while the page is being updated
+ * (`store.user.name` once `user` is null) shows nothing, as `undefined`
+ * would, and is read again when what it read changes.
+ *
+ * The binding holds what it reads and what it writes to: no function is
+ * made for it here.
  *
  * (Keep per-binding withTracking: batching into one effect per row WOULD
  * reduce allocation overhead on 01_run1k / 09_clear1k but triggers every
@@ -16,17 +21,28 @@
  */
 
 import type { Disposer } from './disposer'
-import { readPath, subscribe } from './subscribe'
-import { withTracking } from './with-tracking'
+import { readPath } from './subscribe'
+import { begin, Tracker } from './with-tracking'
+
+function show(binding: Tracker): void {
+  const get = binding.get!
+  const apply = binding.apply!
+  let value: unknown
+  try {
+    value = typeof get === 'function' ? get() : readPath(binding.root, get)
+  } catch (error) {
+    // An expression that throws has no value. The binding shows nothing
+    // until it has one again; the error goes where the binding sends it.
+    apply(undefined)
+    throw error
+  }
+  apply(value)
+}
 
 /**
  * `root` is `object`, not `any`: every call site hands in a concrete
  * component/store `this` (see `subscribe.ts`'s doc comment — the same
- * reasoning applies here, one level up). `object` also happens to be exactly
- * what both downstream calls need: `readPath`/`subscribe` accept the wider
- * `object | null | undefined` (object is a subtype, no cast needed), and
- * `withTracking` requires `object` outright — so no assertion is needed at
- * either call site.
+ * reasoning applies here, one level up).
  */
 export function bind(
   disposer: Disposer,
@@ -34,14 +50,5 @@ export function bind(
   pathOrGetter: readonly string[] | (() => unknown),
   apply: (v: unknown) => void,
 ): void {
-  if (Array.isArray(pathOrGetter)) {
-    apply(readPath(root, pathOrGetter))
-    const off = subscribe(root, pathOrGetter, apply)
-    disposer.add(off)
-    return
-  }
-  const getter = pathOrGetter as () => unknown
-  withTracking(disposer, root, () => {
-    apply(getter())
-  })
+  begin(disposer, new Tracker(show, root, pathOrGetter, apply))
 }

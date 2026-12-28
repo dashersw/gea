@@ -59,7 +59,7 @@ export default class App extends Component {
     const { code, changed } = transformFile(src)
     assert.equal(changed, true)
     assert.match(code, /ensureClickDelegate\(root\)/)
-    assert.match(code, /evt\d+\.__gc = h\d+/)
+    assert.match(code, /root\.__gc = \(\) => console\.log\('x'\)/)
     assert.match(code, /class App extends CompiledStaticElementComponent/)
     assert.doesNotMatch(code, /CompiledStaticComponent/)
   })
@@ -159,7 +159,7 @@ export class B extends Component { template() { return <em>{this.n}</em> } }`
     assert.match(code, /_tpl0/)
     assert.match(code, /_tpl1/)
     // B has reactive text
-    assert.match(code, /reactiveTextValue\(t0, d, this, \["n"\]\)/)
+    assert.match(code, /reactiveTextValue\(marker0, d, this, \["n"\]\)/)
   })
 
   it('transforms component with event handler', () => {
@@ -172,7 +172,7 @@ export class App extends Component {
     const { code } = transformFile(src)
     // Click handlers that do not read currentTarget use the smallest delegated path.
     assert.match(code, /ensureClickDelegate\(root\)/)
-    assert.match(code, /evt\d+\.__gc = h\d+/)
+    assert.match(code, /root\.__gc = \(\) => this\.count\+\+/)
   })
 
   it('inlines local static function components as direct DOM factories', () => {
@@ -192,8 +192,7 @@ export default class App extends Component {
 }`
     const { code } = transformFile(src)
     assert.match(code, /function Button\(id, text, click\)/)
-    assert.match(code, /const __n0 = Button\("run", "Run", \(\) => store\.run\(\)\)/)
-    assert.match(code, /parent0\.appendChild\(__n0\)/)
+    assert.match(code, /root\.append\(Button\("run", "Run", \(\) => store\.run\(\)\)\)/)
     assert.match(code, /ensureClickDelegate\(/)
     assert.doesNotMatch(code, /mount\(/)
     assert.doesNotMatch(code, /reactiveText\(/)
@@ -213,8 +212,8 @@ export default class App extends Component {
 }`
     const { code } = transformFile(src)
     assert.match(code, /mount\(/)
-    assert.match(code, /reactiveText\(t0, d, props, \(\) => props\.count\)/)
-    assert.doesNotMatch(code, /const __n0 = Note\(\{/)
+    assert.match(code, /reactiveContent\(marker0, d, props, \(\) => props\.count\)/)
+    assert.doesNotMatch(code, /append\(Note\(/)
   })
 
   it('keeps direct function child prop getters lexical when they read this.props', () => {
@@ -230,7 +229,7 @@ export default class Card extends Component {
     })
 
     assert.match(code, /Object\.defineProperty\(__fp\d+, __k\d+,/)
-    assert.match(code, /Icon\(__fp\d+, __fd\d+\)/)
+    assert.match(code, /placeFn\(Icon, __fp\d+, d, anchor\d+\)/)
     assert.doesNotMatch(code, /get type\(\)\s*\{\s*return this\.props\.type/)
   })
 
@@ -243,7 +242,7 @@ export default function Toolbar() {
       directClassComponents: new Set(['Button']),
     })
 
-    assert.match(code, /const __c\d+ = new Button\(\)/)
+    assert.match(code, /placeClass\(Button, anchor\d+, d, this, \{/)
     assert.doesNotMatch(code, /mount\(/)
   })
 
@@ -258,15 +257,14 @@ export default function Toolbar() {
     assert.match(code, /import\s+\{[^}]*GEA_STATIC_TEMPLATE[^}]*\}\s+from\s+["']virtual:gea-compiler-runtime["']/)
   })
 
-  it('relational-class optimization: store.X === item.Y → one subscribe at list scope', () => {
-    const src = `import { Component } from '@geajs/core'
+  const relationalRows = (key: string) => `import { Component } from '@geajs/core'
 import store from './store.ts'
 export default class App extends Component {
   template() {
     return (
       <table><tbody>
         {store.data.map((item) => (
-          <tr class={store.selected === item.id ? 'danger' : ''}>
+          <tr ${key}class={store.selected === item.id ? 'danger' : ''}>
             <td>{item.id}</td>
           </tr>
         ))}
@@ -274,7 +272,34 @@ export default class App extends Component {
     )
   }
 }`
-    const { code } = transformFile(src)
+
+  it('relational-class optimization: store.X === item.<key> → one subscribe at list scope', () => {
+    const { code } = transformFile(relationalRows('key={item.id} '))
+    // One subscribe for the list. The rows are found in the index the list
+    // keeps by key, so every row that has the key takes the class.
+    assert.match(code, /classOfRows\(__byKey_r0 && __byKey_r0\.get\(__rel_r0\), ""\)/)
+    assert.match(code, /classOfRows\(__byKey_r0 && __byKey_r0\.get\(v\), "danger"\)/)
+    // A row that is not chosen has no class attribute, when it is made and
+    // when it stops being the one.
+    assert.match(code, /parseTemplateRoot\("<tr><td>/)
+    assert.match(code, /root\.className = "danger"/)
+    // Must NOT emit a binding for each row
+    assert.doesNotMatch(code, /reactiveClass(Name)?\(/)
+  })
+
+  it('relational-class: a row compared by a field that is not known to be its key gets its own binding', () => {
+    // Without `key` a row is keyed by its id, by itself or by its place, so
+    // the index by key does not say which rows have an id.
+    const { code } = transformFile(relationalRows(''))
+    assert.match(
+      code,
+      /reactiveClassName\(root, d, this, \(\) => store\.selected === readItem\(__geaItemObservable\)\.id \? 'danger' : ''\)/,
+    )
+    assert.doesNotMatch(code, /classOfRows\(|relationalClass/)
+  })
+
+  it('relational-class optimization: a native build keeps the table of rows by the compared field', () => {
+    const { code } = transformFile(relationalRows(''), 'App.tsx', { embedded: true })
     // List-scope shared map + one subscribe
     assert.match(code, /const __rowEls_r0 = \{\}/)
     assert.match(code, /relationalClassProp\(d, store, "selected", __rowEls_r0, "danger", store\.selected\)/)
@@ -371,7 +396,8 @@ describe('selective prop write support', () => {
 
   it('uses the supplied key for renamed bindings and avoids the one-shot factory even for constant inputs', () => {
     const code = compile('function Child({ count: n, label }) { return <button click={() => n++}>{label}{n}</button> }')
-    assert.match(code, /writeProp\(props, "count"\)/)
+    // The function is given its disposer after its props: what follows the parent is taken away with it.
+    assert.match(code, /writeProp\(props, d, "count"\)/)
     assert.match(code, /mount\(Child,/)
   })
 
@@ -381,7 +407,7 @@ describe('selective prop write support', () => {
     const multi = compile(
       'function Child(p) { return <button click={() => { p.count++; p.label = "ok" }}>{p.count}</button> }',
     )
-    assert.match(multi, /writeProps\(props, "count", "label"\)/)
+    assert.match(multi, /writeProps\(props, d, "count", "label"\)/)
   })
 
   it('handles aliases, bracket accesses and multiple writes without repeating keys', () => {
@@ -395,7 +421,7 @@ describe('selective prop write support', () => {
   it('allows every supplied key for dynamic writes or escaped props', () => {
     for (const action of ['p[p.key]++', 'mutate(p)']) {
       const code = compile(`function Child(p) { return <button click={() => ${action}}>{p.count}</button> }`)
-      assert.match(code, /writeProps\(props\)/)
+      assert.match(code, /writeProps\(props, d\)/)
     }
   })
 })

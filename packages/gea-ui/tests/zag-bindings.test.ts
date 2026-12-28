@@ -67,6 +67,10 @@ function installDom() {
   }
   dom.window.requestAnimationFrame = raf
   dom.window.cancelAnimationFrame = caf
+  // A machine starts in `onAfterRender`, with its elements in the page, and
+  // asks the window of those elements for its observers.
+  dom.window.ResizeObserver = ResizeObserverStub
+  dom.window.IntersectionObserver = IntersectionObserverStub
   dom.window.HTMLElement.prototype.scrollIntoView = function () {}
   dom.window.HTMLElement.prototype.hasPointerCapture = function () {
     return false

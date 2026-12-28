@@ -32,7 +32,35 @@ export function applyPatchRowPlan(
   return { patch, init: inlineStmts }
 }
 
-function pruneExtractedCreateItemStatements(keep: Statement[], deadBindings: Set<string>): Statement[] {
+/**
+ * The captures no statement names any more. A capture that an extracted
+ * binding no longer needs can still be named by another statement: an event
+ * handler on the same element takes the element from it.
+ */
+function unused(keep: Statement[], candidates: Set<string>): Set<string> {
+  const dead = new Set(candidates)
+  for (let changed = true; changed; ) {
+    changed = false
+    const names = (node: t.Node): void => {
+      t.traverseFast(node, (inner) => {
+        if (t.isIdentifier(inner) && dead.delete(inner.name)) changed = true
+      })
+    }
+    for (const stmt of keep) {
+      if (isDeadReplaceWith(stmt, dead)) continue
+      if (!t.isVariableDeclaration(stmt)) names(stmt)
+      else {
+        for (const d of stmt.declarations) {
+          if (d.init && !(t.isIdentifier(d.id) && dead.has(d.id.name))) names(d.init)
+        }
+      }
+    }
+  }
+  return dead
+}
+
+function pruneExtractedCreateItemStatements(keep: Statement[], candidates: Set<string>): Statement[] {
+  const deadBindings = unused(keep, candidates)
   const keep2: Statement[] = []
   for (const stmt of keep) {
     if (t.isVariableDeclaration(stmt)) {

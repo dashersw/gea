@@ -1,6 +1,11 @@
 import type { Disposer } from './disposer'
 import { bind } from './bind'
-import { patch } from './patch'
+import { patchText } from './patch'
+
+// The template holds a placeholder character at a text position. A first
+// value of `undefined` must still replace it, so it cannot be the initial
+// "previous" value.
+const UNSET = {}
 
 export function reactiveTextValue(
   node: Text | Element,
@@ -8,10 +13,20 @@ export function reactiveTextValue(
   root: object,
   pathOrGetter: readonly string[] | (() => unknown),
 ): void {
-  let prev: unknown = undefined
+  let prev: unknown = UNSET
   bind(d, root, pathOrGetter, (v) => {
-    prev = patch(node, 'text', prev, v)
+    prev = patchText(node, prev, v)
   })
+}
+
+function removeAll(nodes: Node[] | null): void {
+  if (nodes) for (const n of nodes) n.parentNode?.removeChild(n)
+}
+
+/** `next` stands where `live` stood. */
+function swap(live: Node, next: Node): Node {
+  live.parentNode?.replaceChild(next, live)
+  return next
 }
 
 export function reactiveText(
@@ -20,7 +35,7 @@ export function reactiveText(
   root: object,
   pathOrGetter: readonly string[] | (() => unknown),
 ): void {
-  let prev: unknown = undefined
+  let prev: unknown = UNSET
   let live: Node = node
   // For array children (`.map(...)` returning DOM nodes), remember the live
   // set so we can replace on subsequent renders.
@@ -31,45 +46,35 @@ export function reactiveText(
       const frag = document.createDocumentFragment()
       const nodes: Node[] = []
       for (const item of v) {
-        if (item == null) continue
-        if (typeof (item as Node).nodeType === 'number') {
-          frag.appendChild(item as Node)
-          nodes.push(item as Node)
-        } else {
-          const tn = document.createTextNode(String(item))
-          frag.appendChild(tn)
-          nodes.push(tn)
-        }
+        if (item == null || item === true || item === false) continue
+        const n = typeof (item as Node).nodeType === 'number' ? (item as Node) : document.createTextNode(String(item))
+        frag.appendChild(n)
+        nodes.push(n)
       }
       // Tear down previous array.
-      if (liveChildren) {
-        for (const n of liveChildren) if (n.parentNode) n.parentNode.removeChild(n)
-        liveChildren = null
-      }
-      const parent = live.parentNode
-      if (parent) parent.insertBefore(frag, live)
+      removeAll(liveChildren)
+      // The nodes stand in for the text position, which shows nothing
+      // meanwhile: neither the placeholder nor an earlier scalar or node.
+      if (live.nodeType === 3) live.nodeValue = ''
+      else if (live.nodeType !== 8 && live !== node) live = swap(live, document.createTextNode(''))
+      prev = ''
+      live.parentNode?.insertBefore(frag, live)
       liveChildren = nodes
       return
     }
     // Scalar value arriving after an array — clear the array first.
-    if (liveChildren) {
-      for (const n of liveChildren) if (n.parentNode) n.parentNode.removeChild(n)
-      liveChildren = null
-    }
+    removeAll(liveChildren)
+    liveChildren = null
     if (v && typeof (v as Node).nodeType === 'number') {
       if (v === live) return
-      const p = live.parentNode
-      if (p) p.replaceChild(v as Node, live)
-      live = v as Node
+      live = swap(live, v as Node)
       prev = v
       return
     }
     if (live.nodeType !== 3 && live.nodeType !== 8 && live !== node) {
-      const text = document.createTextNode('')
-      if (live.parentNode) live.parentNode.replaceChild(text, live)
-      live = text
+      live = swap(live, document.createTextNode(''))
       prev = undefined
     }
-    prev = patch(live, 'text', prev, v)
+    prev = patchText(live, prev, v)
   })
 }

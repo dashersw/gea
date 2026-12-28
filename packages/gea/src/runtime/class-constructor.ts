@@ -1,3 +1,5 @@
+import { describe } from './store-helpers'
+
 /**
  * True for a class constructor, which store proxies must return unbound:
  * binding one would break identity (`store.view === Home`) and drop its
@@ -8,11 +10,11 @@ export function isClassConstructorValue(fn: unknown): boolean {
   // The dev HMR component proxy must report its own `prototype` as writable,
   // so test the class it forwards to: `prototype.constructor`.
   try {
+    // A function whose `prototype` was put anew has the constructor of
+    // another: that one says nothing of the function.
     const proto = (fn as { prototype?: { constructor?: { prototype?: unknown } } }).prototype
     const owner = proto?.constructor
-    const ctor = typeof owner === 'function' && owner.prototype === proto ? owner : fn
-    const d = Object.getOwnPropertyDescriptor(ctor, 'prototype')
-    return !!(d && d.writable === false)
+    return describe(proto && owner?.prototype === proto ? owner : fn, 'prototype')?.writable === false
   } catch {
     return true
   }

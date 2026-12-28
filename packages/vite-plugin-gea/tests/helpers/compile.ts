@@ -10,6 +10,7 @@ import { geaPlugin } from '../../src/index'
 import { escapeHtml as geaEscapeHtml, sanitizeAttr as geaSanitizeAttr } from '../../../gea/src/xss'
 import * as geaSymbolsNs from '../../../gea/src/symbols'
 import * as geaRuntimeSymsNs from '../../../gea/src/runtime/symbols'
+import * as compilerRuntimeNs from '../../../gea/src/compiler-runtime'
 import { createDisposer, NOOP_DISPOSER } from '../../../gea/src/runtime/disposer'
 import { scheduleAfterRenderAsync } from '../../../gea/src/runtime/after-render-async'
 import { CompiledComponent } from '../../../gea/src/runtime/compiled-component'
@@ -19,7 +20,7 @@ import { CompiledReactiveComponent } from '../../../gea/src/runtime/compiled-rea
 import { CompiledStaticElementComponent } from '../../../gea/src/runtime/compiled-static-element-component'
 import { CompiledStaticComponent } from '../../../gea/src/runtime/compiled-static-component'
 import { GEA_STATIC_TEMPLATE } from '../../../gea/src/runtime/compiled-static-symbols'
-import { GEA_GETTER_DEPS, GEA_OBSERVE_DIRECT, GEA_SET_PROPS } from '../../../gea/src/runtime/internal-symbols'
+import { GEA_OBSERVE_DIRECT, GEA_SET_PROPS } from '../../../gea/src/runtime/internal-symbols'
 import { CompiledStore } from '../../../gea/src/runtime/compiled-store'
 import { assignLeanRows, CompiledLeanStore } from '../../../gea/src/runtime/compiled-lean-store'
 import { subscribe, readPath } from '../../../gea/src/runtime/subscribe'
@@ -46,8 +47,9 @@ import { delegateEventFast } from '../../../gea/src/runtime/delegate-event-fast'
 import { delegateClick, ensureClickDelegate } from '../../../gea/src/runtime/delegate-click'
 import { reactiveHtml } from '../../../gea/src/runtime/reactive-html'
 import { mount } from '../../../gea/src/runtime/mount'
+import { placeClass, placeFn, textAt } from '../../../gea/src/runtime/place'
 import { conditional } from '../../../gea/src/runtime/conditional'
-import { conditionalTruthy } from '../../../gea/src/runtime/conditional-truthy'
+import { conditionalAt, conditionalTruthy } from '../../../gea/src/runtime/conditional-truthy'
 import { keyedList, GEA_DOM_ITEM, GEA_DOM_KEY } from '../../../gea/src/runtime/keyed-list'
 import { keyedListSimple } from '../../../gea/src/runtime/keyed-list-simple'
 import { withListSync } from '../../../gea/src/runtime/keyed-list/with-list-sync'
@@ -57,6 +59,11 @@ import { createItemObservable, createItemProxy, readItem } from '../../../gea/sr
 import { GEA_DIRTY, GEA_DIRTY_PROPS } from '../../../gea/src/runtime/dirty-symbols'
 import type { GeaHmrBindings } from './gea-hmr-runtime'
 
+// Compiled code is run here one module at a time, not as a build: every part
+// of the runtime is there for all of it, as it is in a build with a module
+// that names what the part is for.
+compilerRuntimeNs.linkAll()
+
 /** Reserved — do not use these names in compileJsx* `bindings`. */
 const GEA_EVAL_RESERVED = ['__geaXss', '__geaSyms', '__geaRt'] as const
 
@@ -65,6 +72,8 @@ export const geaSymsForEval: Record<string, unknown> = { ...geaSymbolsNs, ...gea
 
 /** New runtime helpers emitted by transformFile. Made available via __geaRt param. */
 export const geaRuntimeForEval: Record<string, unknown> = {
+  // Everything compiled output may import, so a new helper needs no entry here.
+  ...compilerRuntimeNs,
   writeProp,
   writeProps,
   propWriter,
@@ -79,7 +88,6 @@ export const geaRuntimeForEval: Record<string, unknown> = {
   CompiledStaticElementComponent,
   CompiledStaticComponent,
   GEA_STATIC_TEMPLATE,
-  GEA_GETTER_DEPS,
   GEA_OBSERVE_DIRECT,
   GEA_SET_PROPS,
   CompiledStore,
@@ -119,7 +127,11 @@ export const geaRuntimeForEval: Record<string, unknown> = {
   delegateClick,
   ensureClickDelegate,
   mount,
+  placeClass,
+  placeFn,
+  textAt,
   conditional,
+  conditionalAt,
   conditionalTruthy,
   keyedList,
   keyedListSimple,
@@ -137,7 +149,8 @@ export const geaRuntimeForEval: Record<string, unknown> = {
 
 export function buildEvalPrelude(): string {
   const symKeys = Object.keys(geaSymsForEval).filter((k) => k !== 'default')
-  const rtKeys = Object.keys(geaRuntimeForEval)
+  // A symbol that the runtime also exports is declared once.
+  const rtKeys = Object.keys(geaRuntimeForEval).filter((k) => k !== 'default' && !symKeys.includes(k))
   return [
     'const geaEscapeHtml = __geaXss.geaEscapeHtml;',
     'const geaSanitizeAttr = __geaXss.geaSanitizeAttr;',
@@ -180,13 +193,16 @@ export async function transformGeaSourceToEvalBody(source: string, id: string): 
   const result = await transform?.call({} as never, source, id)
   assert.ok(result)
 
-  let code = typeof result === 'string' ? result : result.code
+  return evalBodyOf(typeof result === 'string' ? result : result.code)
+}
 
+/** What the compiler wrote for a module, as the body of a function: without its types, imports and exports. */
+export async function evalBodyOf(code: string): Promise<string> {
   const esbuild = await import('esbuild')
   const stripped = await esbuild.transform(code, { loader: 'ts', target: 'esnext' })
   code = stripped.code
 
-  return code
+  return keepRuntimeAliases(code)
     .replace(/^import .*;$/gm, '')
     .replace(/^import\s+[\s\S]*?from\s+['"][^'"]+['"];?\s*$/gm, '')
     .replace(/^import\s+['"][^'"]+['"];?\s*$/gm, '')
@@ -198,6 +214,24 @@ export async function transformGeaSourceToEvalBody(source: string, id: string): 
     .replace(/export function\s+/g, 'function ')
     .replace(/^export type\s+[^;]+;?\s*$/gm, '')
     .replace(/export\s*\{[^}]*\}\s*;?/g, '')
+}
+
+/**
+ * The runtime is in scope under its own names (see `buildEvalPrelude`). What
+ * compiled code imports under another name, as a compiled store does with
+ * `reportError as __report`, is declared under that name.
+ */
+function keepRuntimeAliases(code: string): string {
+  return code.replace(
+    /^import\s*\{([^}]*)\}\s*from\s*["']virtual:gea-compiler-runtime["'];?\s*$/gm,
+    (_all, names: string) =>
+      names
+        .split(',')
+        .map((part) => part.trim().match(/^(\w+)\s+as\s+(\w+)$/))
+        .filter((alias): alias is RegExpMatchArray => alias !== null)
+        .map((alias) => `const ${alias[2]} = ${alias[1]};`)
+        .join('\n'),
+  )
 }
 
 function parseNamedImportBindings(namesStr: string): string[] {
@@ -244,7 +278,7 @@ export async function transformGeaSourceToEvalBodyForHmr(
 
   code = hmrPrelude + code
 
-  return code
+  return keepRuntimeAliases(code)
     .replace(/^import .*;$/gm, '')
     .replace(/^import\s+[\s\S]*?from\s+['"][^'"]+['"];?\s*$/gm, '')
     .replace(/^import\s+['"][^'"]+['"];?\s*$/gm, '')

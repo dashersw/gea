@@ -1,5 +1,10 @@
+import { bind } from '../runtime/bind'
 import { Component } from '../runtime/component'
+import type { Disposer } from '../runtime/disposer'
+import { reactiveAttr } from '../runtime/reactive-attr'
+import { reactiveText } from '../runtime/reactive-text'
 import { GEA_CREATE_TEMPLATE } from '../runtime/symbols'
+import { subscribe } from '../runtime/subscribe'
 import { GEA_PROXY_RAW } from '../runtime/symbols'
 import { getDefaultRouter } from './context'
 
@@ -16,8 +21,9 @@ export interface LinkProps {
 }
 
 interface LinkPrivate {
-  clickHandler: ((e: MouseEvent) => void) | null
   observerRemover: (() => void) | null
+  /** The `class` prop as it is now, without the `active` the link adds. */
+  base: string
 }
 
 const _lp = new WeakMap<object, LinkPrivate>()
@@ -30,45 +36,60 @@ function lp(link: Link): LinkPrivate {
   const key = rawLink(link)
   let p = _lp.get(key)
   if (!p) {
-    p = { clickHandler: null, observerRemover: null }
+    p = { observerRemover: null, base: '' }
     _lp.set(key, p)
   }
   return p
 }
 
+/** The link no longer hears its element `el`, nor the router. */
+function release(link: Link, el: any): void {
+  const p = lp(link)
+  if (el?.__geaLinkHandler) {
+    el.removeEventListener('click', el.__geaLinkHandler)
+    delete el.__geaLinkHandler
+  }
+  p.observerRemover?.()
+  p.observerRemover = null
+}
+
 export default class Link extends Component<LinkProps> {
-  _createLinkTemplate() {
-    const props = (this.props || {}) as LinkProps
+  // What the link shows follows its props, as in a compiled template: each
+  // is read again when what it was computed from changes.
+  _createLinkTemplate(d: Disposer) {
+    const props = (): LinkProps => (this.props || {}) as LinkProps
     const el = document.createElement('a')
     el.id = this.id
-    if (props.to != null) el.setAttribute('href', props.to)
-    if (props.class) el.setAttribute('class', props.class)
-    if (props.target) el.setAttribute('target', props.target)
-    if (props.rel) el.setAttribute('rel', props.rel)
-    const content = props.children ?? props.label ?? ''
-    if (content) {
-      if (typeof content === 'string') el.textContent = content
-      else if (typeof (content as any).nodeType === 'number') el.appendChild(content as any)
-      else el.textContent = String(content)
-    }
+    reactiveAttr(el, d, this, 'href', () => props().to)
+    reactiveAttr(el, d, this, 'target', () => props().target || null)
+    reactiveAttr(el, d, this, 'rel', () => props().rel || null)
+    const p = lp(this)
+    bind(
+      d,
+      this,
+      // Whether the link is active depends on `to` and `exact` too.
+      () => {
+        const now = props()
+        return [now.class, now.to, now.exact]
+      },
+      (read) => {
+        const given = read ? (read as unknown[])[0] : undefined
+        p.base = given ? String(given) : ''
+        _updateActive(this, getDefaultRouter(), el)
+      },
+    )
+    // A boolean shows nothing, as in a template. A number shows, 0 included.
+    const content = el.appendChild(document.createTextNode(''))
+    reactiveText(content, d, this, () => props().children ?? props().label ?? '')
     return el
   }
 
   onAfterRender() {
     const el = this.el as HTMLAnchorElement
     if (!el) return
-    const p = lp(this)
+    release(this, el)
 
-    const prev = (el as any).__geaLinkHandler as ((e: MouseEvent) => void) | undefined
-    if (prev) {
-      el.removeEventListener('click', prev)
-    }
-    if (p.observerRemover) {
-      p.observerRemover()
-      p.observerRemover = null
-    }
-
-    p.clickHandler = (e: MouseEvent) => {
+    const onClick = (e: MouseEvent) => {
       const to = this.props.to
       if (!to) return
       if (to.startsWith('http://') || to.startsWith('https://')) return
@@ -80,31 +101,18 @@ export default class Link extends Component<LinkProps> {
         this.props.replace ? router.replace(to) : router.push(to)
       }
     }
-    ;(el as any).__geaLinkHandler = p.clickHandler
-    el.addEventListener('click', p.clickHandler)
+    ;(el as any).__geaLinkHandler = onClick
+    el.addEventListener('click', onClick)
 
     const router = getDefaultRouter()
     if (router) {
       _updateActive(this, router)
-      p.observerRemover = router.observe('path', () => _updateActive(this, router))
+      lp(this).observerRemover = subscribe(router, ['path'], () => _updateActive(this, router))
     }
   }
 
   dispose() {
-    const el = this.el as HTMLAnchorElement | null
-    if (el) {
-      const prev = (el as any).__geaLinkHandler as ((e: MouseEvent) => void) | undefined
-      if (prev) {
-        el.removeEventListener('click', prev)
-        delete (el as any).__geaLinkHandler
-      }
-    }
-    const p = lp(this)
-    p.clickHandler = null
-    if (p.observerRemover) {
-      p.observerRemover()
-      p.observerRemover = null
-    }
+    release(this, this.el)
     super.dispose()
   }
 }
@@ -116,22 +124,18 @@ Object.defineProperty(Link.prototype, GEA_CREATE_TEMPLATE, {
   configurable: true,
 })
 
-function _updateActive(link: Link, router: any): void {
-  const el = link.el as HTMLAnchorElement
+function _updateActive(link: Link, router: any, el = link.el as HTMLAnchorElement | null): void {
   if (!el) return
-  const to = link.props.to
-  const active = link.props.exact ? router.isExact(to) : router.isActive(to)
+  const props = (link.props || {}) as LinkProps
+  const to = props.to
+  const active = !!router && to != null && !!(props.exact ? router.isExact(to) : router.isActive(to))
   if (active) {
     el.setAttribute('data-active', '')
   } else {
     el.removeAttribute('data-active')
   }
-  const raw = el.getAttribute('class') ?? ''
-  const base = raw
-    .replace(/\bactive\b/g, '')
-    .replace(/\s+/g, ' ')
-    .trim()
-  const nextClass = active ? (base ? `${base} active` : 'active') : base
+  const base = lp(link).base
+  const nextClass = active && !base.split(/\s+/).includes('active') ? (base ? `${base} active` : 'active') : base
   if (nextClass) el.setAttribute('class', nextClass)
   else el.removeAttribute('class')
 }

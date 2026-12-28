@@ -27,8 +27,9 @@ export default class Outlet extends Component<{ router?: Router | null }> {
 
     if (!router) return
 
-    bindRouteHost(this, state, router, () => updateNestedRouteHost(this, routeHostState(this)))
-    updateNestedRouteHost(this, state)
+    const update = () => updateNestedRouteHost(this, state)
+    bindRouteHost(this, state, router, update)
+    update()
   }
 
   dispose() {

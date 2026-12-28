@@ -36,6 +36,20 @@ export function isMapWithJsxBody(n: any): boolean {
 }
 
 /**
+ * True for `cond ? xs.map(...) : ys.map(...)`, and for a list arm paired with
+ * a string literal or another such ternary. Each list arm then keeps its own
+ * keyed rows. Left as a text slot, the expression rebuilds every row whenever
+ * anything it reads changes.
+ */
+export function isListTernary(n: any): boolean {
+  if (!t.isConditionalExpression(n)) return false
+  // An optional call has no list branch to compile to.
+  const list = (arm: any) => t.isCallExpression(arm) && t.isMemberExpression(arm.callee) && isMapWithJsxBody(arm)
+  const arm = (a: any) => list(a) || t.isStringLiteral(a) || isListTernary(a)
+  return (list(n.consequent) || list(n.alternate)) && arm(n.consequent) && arm(n.alternate)
+}
+
+/**
  * Check if a class declaration has a `template()` method and return it.
  * Returns null if the class does not have a template method (non-component).
  */

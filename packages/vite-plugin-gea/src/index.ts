@@ -2,11 +2,13 @@ import type { Plugin, ResolvedConfig } from 'vite'
 import { parseModule } from './parse/parser.ts'
 import { transform } from './pipeline.ts'
 import { transformCompiledStoreModule } from './closure-codegen/transform/transform-store.ts'
+import { listStoreFieldOf } from './closure-codegen/transform/list-store-imports.ts'
 import { transformDottedObserveCalls } from './closure-codegen/transform/transform-observe-paths.ts'
 import { transformStaticRootMount } from './closure-codegen/transform/transform-static-root-mount.ts'
 import { minifyGeaSymbolForKeys } from './symbol-key-minify.ts'
+import { keepsCollection } from './keeps-collection.ts'
 import { createHash } from 'node:crypto'
-import { dirname, posix, relative, resolve } from 'node:path'
+import { dirname, posix, relative, resolve, sep } from 'node:path'
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import type { GeaIrBundleV1, GeaIrComponent, GeaIrModule, GeaIrStore } from './closure-codegen/ir.ts'
@@ -48,7 +50,135 @@ export interface GeaPluginOptions {
     enabled: boolean
     outFile?: string
   }
+  /**
+   * Parts of the runtime that a build carries only where a module the plugin
+   * compiles names what the part is for:
+   *
+   * - `observe`: `store.observe(path, handler)` on a compiled store.
+   * - `collections`: a `Map`, a `Set` or a `Date` in a store. One that a
+   *   module makes and uses up where it stands, as `new Date().toISOString()`
+   *   or a local that is only read, does not count.
+   * - `frozen`: an object in a store that is frozen or sealed, or that has a
+   *   key defined with `Object.defineProperty`.
+   * - `silent`: `store.silent(fn)`.
+   * - `methods`: a method that changes an array or searches it, called on
+   *   an array in a store: `push`, `pop`, `shift`, `unshift`, `splice`,
+   *   `sort`, `reverse`, `indexOf`, `lastIndexOf`, `includes`. A module that
+   *   imports a package has the build carry it as well, since the package
+   *   can call one on what it is given.
+   * - `keys`: `delete` of a key of an object in a store, and a question
+   *   about one key of it by itself: `Object.hasOwn`, `hasOwnProperty`,
+   *   `Object.getOwnPropertyDescriptor`. A module that imports a package
+   *   has the build carry it as well.
+   *
+   * Name a part here when the page needs it and only code the plugin does
+   * not compile says so: a dependency that hands the application a `Map`, a
+   * script loaded apart from the bundle that calls `observe`. A page that
+   * needs a part it does not have throws an error that names the part.
+   * `'all'` carries every part. It also keeps what a build leaves out when
+   * no module of the build uses it, such as the call of `onAfterRender()`
+   * where no component has one: name it when code that is built apart from
+   * the bundle uses the components or the stores of the bundle.
+   */
+  runtime?: RuntimePart[] | 'all'
 }
+
+export type RuntimePart = 'observe' | 'collections' | 'frozen' | 'silent' | 'methods' | 'keys'
+
+// What a module names when the page can need a part, and what the runtime
+// exports to have the part answer. A module that names a Map, a Set or a Date
+// is then read: see `keepsCollection`.
+const RUNTIME_PARTS: Record<RuntimePart, [named: RegExp, link: string]> = {
+  observe: [/\bobserve\b/, 'linkObserve'],
+  collections: [/\b(?:new|extends)\s+(?:Map|Set|Date)\b|\bMap\.groupBy\b|\bstructuredClone\b/, 'linkHeld'],
+  frozen: [/\b(?:freeze|seal|preventExtensions|definePropert(?:y|ies))\b/, 'linkClosed'],
+  silent: [/\bsilent\b/, 'linkSilent'],
+  methods: [
+    // One of the methods by name, or an import of a package other than the runtime.
+    /\b(?:push|pop|shift|unshift|splice|sort|reverse|indexOf|lastIndexOf|includes)\b|\b(?:from|import)\s*\(?\s*['"](?!@geajs\/core\b)[^./'"]/,
+    'linkMethods',
+  ],
+  keys: [
+    // The same: by name, or a package.
+    /\b(?:delete|deleteProperty|getOwnPropertyDescriptors?|hasOwn(?:Property)?|propertyIsEnumerable)\b|\b(?:from|import)\s*\(?\s*['"](?!@geajs\/core\b)[^./'"]/,
+    'linkKeys',
+  ],
+}
+
+// What the runtime asks the build: see `page` in the runtime. Each name
+// stands where the runtime does something that only a part of it needs, and
+// the answer is whether the build carries that part: whether what is left of
+// the modules of the build, in any of its chunks, has what `carried` finds.
+//
+// The runtime's own files are minified when the package is published, and a
+// build can lower their syntax, so a part is found by what both leave as it
+// is: the name of a property that is assigned, a text, a regular expression.
+// What an application wrote can match as well, and then the question stays
+// in the build, which is what every build had before.
+const BUILD_FLAGS: [name: string, carried: RegExp][] = [
+  // `watch`, the handlers an application passed to `observe`.
+  ['__GEA_OBSERVE__', /\.waits\s*=[^=]/],
+  // `held-objects`.
+  ['__GEA_HELD__', /\.reports\s*=[^=]/],
+  // `closed`.
+  ['__GEA_CLOSED__', /\.given\s*=[^=]/],
+  // `silent`.
+  ['__GEA_SILENT__', /\.hushed\s*=[^=]/],
+  // `array-methods`: what runs a method that changes an array.
+  ['__GEA_METHODS__', /\(sort\|reverse\)\$/],
+  // The `Store` class, and a store that tells of an array assigned to its own field.
+  ['__GEA_STORE_CLASS__', /\bsuper\(2\)/],
+  ['__GEA_ARRAY_STORES__', /\bsuper\(3\)/],
+  // `field-rows`.
+  ['__GEA_FIELD_ROWS__', /\.born\s*=[^=]/],
+  // `rowClickHandler`, and the attribute the compiler writes for it.
+  ['__GEA_ROW_CLICKS__', /data-gea-click/],
+  // `after-render`: a component has an `onAfterRender` of its own. A method
+  // or a function of that name that is not the empty hook of a base class,
+  // an assignment to the name, a key of that name, or the name as a string.
+  // A call (`x.onAfterRender()`) and a comparison of two hooks are neither.
+  [
+    '__GEA_AFTER_RENDER__',
+    /(?<![.\w$])onAfterRender\s*\((?!\s*\)\s*\{\s*\})|\bonAfterRender\s*(?:=(?!=)|:)|['"]onAfterRender['"]/,
+  ],
+  // `ssr`: the traps of a server that renders pages.
+  ['__GEA_SSR__', /\.rootTraps\s*=[^=]/],
+  // `slots`: the page has more of the store runtime than list stores.
+  ['__GEA_SLOTS__', /\.wrote\s*=[^=]/],
+  // Someone hears what a list store writes: the rest of the store runtime,
+  // or another list store. Answered below, by how many list stores there are.
+  ['__GEA_TOLD__', /\.wrote\s*=[^=]/],
+]
+// What each list store the compiler writes out has once: see `__reorder` in `transform-store`.
+const LIST_STORE = /type:\s*["'`]reorder["'`]/g
+
+interface RenderedChunks {
+  [fileName: string]: {
+    imports?: string[]
+    dynamicImports?: string[]
+    modules?: Record<string, { code?: string | null; renderedLength?: number }>
+  }
+}
+// The runtime as a module the build leaves outside: what it carries is not known here.
+const RUNTIME_OUTSIDE = /^@geajs\/core(?:\/|$)/
+
+// A module that names what a part is for has the runtime carry the part
+// before anything else in the module runs. It stays on the first line: no
+// line moves.
+function runtimeLinks(parts: RuntimePart[]): string {
+  const names = parts.map((part) => RUNTIME_PARTS[part][1])
+  return (
+    `import { ${names.map((name) => `${name} as __gea_${name}`).join(', ')} } from ${JSON.stringify(COMPILER_RUNTIME_ID)};` +
+    names.map((name) => `__gea_${name}();`).join('')
+  )
+}
+// The runtime's own files, where the plugin is run on them in this
+// repository: they name `observe` to define it.
+const CORE_SOURCE_DIR = resolve(pluginDir, '../../gea/src') + sep
+// The runtime's own modules, wherever a build takes them from.
+const CORE_MODULE = /[\\/](?:@geajs[\\/]core|packages[\\/]gea)[\\/]|^\0/
+
+type Transformed = { code: string; map?: unknown } | null | undefined
 
 export function geaPlugin(options: GeaPluginOptions = {}): Plugin {
   const envIrOutFile = process.env.GEA_IR_OUT || process.env.GEA_IR_FILE
@@ -57,6 +187,11 @@ export function geaPlugin(options: GeaPluginOptions = {}): Plugin {
   const componentModules = new Set<string>()
   let isServeCommand = false
   let shouldMinifyGeaSymbolKeys = false
+  // The answers to `BUILD_FLAGS` for the build that is being written out.
+  // What the build carries, once its chunks are known: `false` where that cannot be told.
+  let buildFlags: Record<string, boolean> | false | undefined
+  // A module of this build is a list store, or names what one registers with.
+  let listStoreSeen = false
   let resolvedConfig: ResolvedConfig | null = null
   const irModules = new Map<string, GeaIrModule>()
   const irComponents = new Map<string, GeaIrComponent>()
@@ -214,8 +349,19 @@ export function geaPlugin(options: GeaPluginOptions = {}): Plugin {
         /* ignore */
       }
     },
-    resolveId(id) {
-      if (id === COMPILER_RUNTIME_ID) return RESOLVED_COMPILER_RUNTIME_ID
+    resolveId(id, importer) {
+      if (id === COMPILER_RUNTIME_ID) {
+        // A library that leaves @geajs/core to the application leaves the
+        // runtime to it as well, and imports it by name. What a binding
+        // reads is noted by the one runtime the stores and components of the
+        // page are made by: a copy inside the library would follow nothing
+        // they do.
+        if (typeof this?.resolve !== 'function') return RESOLVED_COMPILER_RUNTIME_ID
+        return this.resolve(CORE_COMPILER_RUNTIME, importer, { skipSelf: true }).then(
+          (runtime) => (runtime?.external ? runtime : RESOLVED_COMPILER_RUNTIME_ID),
+          () => RESOLVED_COMPILER_RUNTIME_ID,
+        )
+      }
       if (id === RECONCILE_ID) return RESOLVED_RECONCILE_ID
       if (id === HMR_RUNTIME_ID) return RESOLVED_HMR_RUNTIME_ID
       if (id === STORE_REGISTRY_ID) return RESOLVED_STORE_REGISTRY_ID
@@ -236,9 +382,9 @@ export function geaPlugin(options: GeaPluginOptions = {}): Plugin {
         })
         if (runtime && !runtime.external) return compilerRuntimeSource(runtime.id, CORE_COMPILER_RUNTIME)
 
-        // External or unresolvable (library builds that externalize @geajs/core,
-        // core's own build, no such export): inline the runtime file next to
-        // core or the plugin.
+        // Unresolvable (core's own build, no such export): inline the runtime
+        // file next to core or the plugin. A library that leaves @geajs/core
+        // to the application does not come here: see `resolveId`.
         const resolvedCore = await this.resolve('@geajs/core', undefined, { skipSelf: true })
         const fromCoreEntry = resolvedCore?.id ? compilerRuntimePathFromCoreEntry(resolvedCore.id) : null
         const candidates = [
@@ -259,7 +405,29 @@ export function geaPlugin(options: GeaPluginOptions = {}): Plugin {
     transform(code, id) {
       const isSSR = hasSSREnvironment(this)
       const cleanId = id.split('?')[0]
+      // A package that was compiled before it was published can have a list store.
+      if (!listStoreSeen && /\blistStores\b/.test(code) && !CORE_MODULE.test(cleanId)) listStoreSeen = true
       if (!cleanId.match(/\.(js|jsx|ts|tsx)$/) || cleanId.includes('node_modules')) return null
+      // The parts of the runtime this module has the build carry.
+      const asked = (part: RuntimePart): boolean =>
+        options.runtime === 'all' ||
+        !!options.runtime?.includes(part) ||
+        // Code the compiler writes out for the embedded target calls `observe` itself.
+        (part === 'observe' && !!irOptions?.enabled)
+      const parts: RuntimePart[] =
+        // Not a module that a bundler or another plugin made up, nor the runtime's own.
+        /^\s*(?:import|export)\b/m.test(code) && !id.startsWith('\0') && !cleanId.startsWith(CORE_SOURCE_DIR)
+          ? (Object.keys(RUNTIME_PARTS) as RuntimePart[]).filter(
+              (part) =>
+                asked(part) || (RUNTIME_PARTS[part][0].test(code) && (part !== 'collections' || keepsCollection(code))),
+            )
+          : []
+      let links = parts.length ? runtimeLinks(parts) : ''
+      const link = <T extends Transformed>(out: T): T | { code: string; map: null } => {
+        if (!links) return out
+        if (!out) return { code: links + code, map: null }
+        return { ...out, code: links + out.code }
+      }
       let transformedCode = code
       let changed = false
       if (irOptions?.enabled) {
@@ -295,6 +463,7 @@ export function geaPlugin(options: GeaPluginOptions = {}): Plugin {
         for (const storeIr of storeResult?.irs ?? (storeResult?.ir ? [storeResult.ir] : [])) {
           recordStoreIr(cleanId, storeIr)
         }
+        if (storeResult?.listStore) listStoreSeen = true
         if (storeResult?.changed) {
           // A store-only module is done. A MIXED module (maps' index.device.tsx
           // declares its stores next to the component and the top-level
@@ -302,7 +471,14 @@ export function geaPlugin(options: GeaPluginOptions = {}): Plugin {
           // component passes on the store-transformed code, or the component
           // loses its IR (no mounted renderer) and the mount stays dynamic.
           const mixedModule = /\bextends\s+(Component|ReactiveComponent)\b|\bmount\s*\(/.test(storeResult.code)
-          if (!mixedModule) return { code: storeResult.code, map: null }
+          if (!mixedModule) {
+            // A list store changes its array itself: its methods are no calls on a value of the stores.
+            if (storeResult.listStore) {
+              const rest = parts.filter((part) => part !== 'methods' || asked(part))
+              links = rest.length ? runtimeLinks(rest) : ''
+            }
+            return link({ code: storeResult.code, map: null })
+          }
           transformedCode = storeResult.code
           changed = true
         }
@@ -311,10 +487,10 @@ export function geaPlugin(options: GeaPluginOptions = {}): Plugin {
         // Keep the component boundary in dev; retain this optimization for builds.
         const rootMountResult = isServeCommand
           ? null
-          : transformStaticRootMount(transformedCode, cleanId, resolveImportPath)
+          : transformStaticRootMount(transformedCode, cleanId, resolveImportPath, !irOptions?.enabled)
         if (rootMountResult?.changed) {
           for (const file of rootMountResult.watchFiles ?? []) this.addWatchFile?.(file)
-          return { code: rootMountResult.code, map: null }
+          return link({ code: rootMountResult.code, map: null })
         }
       }
 
@@ -349,6 +525,14 @@ export function geaPlugin(options: GeaPluginOptions = {}): Plugin {
             return
           }
         },
+        listStoreField: (importer, source) => {
+          // As a store module is written out above: not at all on a server.
+          if (isSSR || !source.startsWith('.')) return
+          const file = resolveImportPath(importer, source)
+          if (!file) return
+          this.addWatchFile?.(file)
+          return listStoreFieldOf(file, resolveImportPath, !!irOptions?.enabled)
+        },
         registerStoreModule: (fp) => storeModules.add(fp),
         registerComponentModule: (fp) => componentModules.add(fp),
       })
@@ -362,9 +546,9 @@ export function geaPlugin(options: GeaPluginOptions = {}): Plugin {
         // keep-alives are provably pure) — without this it gets tree-shaken
         // and the typed mount call references a class that no longer exists.
         if (result.ir?.components.some((component) => component.reactiveState)) {
-          return { code: result.code, map: result.map ?? null, moduleSideEffects: 'no-treeshake' }
+          return link({ code: result.code, map: result.map ?? null, moduleSideEffects: 'no-treeshake' })
         }
-        return result
+        return link(result)
       }
 
       // For non-component files (like router.ts) that import from component
@@ -374,20 +558,60 @@ export function geaPlugin(options: GeaPluginOptions = {}): Plugin {
         const componentDeps = findComponentDeps(transformedCode, cleanId)
         if (componentDeps.length > 0) {
           const accepts = componentDeps.map((dep) => `  import.meta.hot.accept('${dep}', () => {});`).join('\n')
-          return {
+          return link({
             code: transformedCode + `\nif (import.meta.hot) {\n${accepts}\n}\n`,
             map: null,
-          }
+          })
         }
       }
 
-      if (changed) return { code: transformedCode, map: null }
+      if (changed) return link({ code: transformedCode, map: null })
 
-      return null
+      return link(null)
     },
-    renderChunk(code) {
+    renderStart() {
+      buildFlags = undefined
+    },
+    renderChunk(code, _chunk, _options, meta?: { chunks?: RenderedChunks }) {
       if (!shouldMinifyGeaSymbolKeys) return null
-      const next = minifyGeaSymbolForKeys(code)
+      let next = minifyGeaSymbolForKeys(code)
+      // Every module of the build was seen by now: see `page` in the runtime.
+      if (!irOptions?.enabled) {
+        next = next.replace(/\b__GEA_LIST_STORES__\b/g, listStoreSeen ? '1' : '0')
+        // The other names go by what is left of the build, over all of its
+        // chunks. A bundler that does not show them leaves the names as they
+        // are: the page asks then, as it does where nothing builds it.
+        if (/\b__GEA_[A-Z_]+__\b/.test(next) && meta?.chunks) {
+          if (buildFlags === undefined) {
+            const flags: Record<string, boolean> = {}
+            let listStores = 0
+            // `runtime: 'all'`: a page that code built apart from it uses as well asks for itself.
+            let known = options.runtime !== 'all'
+            for (const chunk of Object.values(meta.chunks)) {
+              // A library that leaves the runtime to the application that uses it.
+              if ([...(chunk.imports ?? []), ...(chunk.dynamicImports ?? [])].some((id) => RUNTIME_OUTSIDE.test(id)))
+                known = false
+              for (const module of Object.values(chunk.modules ?? {})) {
+                const rendered = module.code
+                if (rendered == null) {
+                  // Nothing of the module is left, or the bundler does not show what is.
+                  if (module.renderedLength !== 0) known = false
+                  continue
+                }
+                for (const [name, carried] of BUILD_FLAGS) flags[name] ||= carried.test(rendered)
+                listStores += rendered.match(LIST_STORE)?.length ?? 0
+              }
+            }
+            flags.__GEA_TOLD__ ||= listStores > 1
+            buildFlags = known && flags
+          }
+          if (buildFlags) {
+            for (const [name] of BUILD_FLAGS) {
+              next = next.replace(new RegExp(`\\b${name}\\b`, 'g'), buildFlags[name] ? '1' : '0')
+            }
+          }
+        }
+      }
       return next === code ? null : { code: next, map: null }
     },
     async generateBundle(_options, bundle) {

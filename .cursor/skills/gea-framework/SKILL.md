@@ -40,6 +40,7 @@ Key rules:
 - Mutate properties directly — `this.count++` triggers reactivity automatically.
 - Use **getters** for derived/computed values — they re-evaluate on each access.
 - Array mutations (`push`, `pop`, `splice`, `sort`, `reverse`, `shift`, `unshift`) are intercepted and produce fine-grained change events.
+- An object or array has **one value** in the stores, wherever it is read (a field, a getter, a list row, a child's props, another store): `store.picked === store.items[1]` after `store.picked = store.items[1]`, and `store.items.indexOf(store.picked)` finds it. A change belongs to the object: what read a field of it is updated when that field is written, whichever field, getter or store it was reached through.
 - Replacing an array with a superset (same prefix + new items) is detected as an efficient `append` operation.
 
 ### Components
@@ -114,7 +115,7 @@ export default class TodoItem extends Component {
   template({ todo, onToggle, onRemove }) {
     const { editing, editText } = this
     return (
-      <li class={`todo-item ${editing ? 'editing' : ''}`}>
+      <li class={{ 'todo-item': true, editing }}>
         <span dblclick={this.startEditing}>{todo.text}</span>
         {/* ... */}
       </li>
@@ -360,11 +361,11 @@ Gea JSX differs from React JSX in several ways:
 | Checked inputs     | `checked={bool}` + `change={fn}`            | `checked={bool}` + `onChange={fn}`              |
 | Conditional render | `{cond && <Child />}`                       | Same                                            |
 | Lists with keys    | `{arr.map(item => <Item key={item.id} />)}` | Same                                            |
-| Dynamic classes    | ``class={`btn ${active ? 'on' : ''}`}``     | Same (with `className`)                         |
+| Dynamic classes    | `class={{ btn: true, on: active }}`         | ``className={`btn ${active ? 'on' : ''}`}``     |
 
-Both native-style (`click`, `change`) and React-style (`onClick`, `onChange`) event attribute names are supported for recognized lowercase events in the compiler's `EVENT_NAMES` list. Native-style is preferred by convention — and required for recognized camelCase events (such as `@geajs/mobile` gestures), because the compiler lowercases the name after `on`. For events outside `EVENT_NAMES`, `on*` attributes register a delegated lowercase listener (requiring `{ bubbles: true }` on `CustomEvent`), while unrecognized bare names are treated as HTML attributes; use an explicit event listener for non-bubbling or arbitrary camelCase custom events.
+Both native-style (`click`, `change`) and React-style (`onClick`, `onChange`) event attribute names are supported. Native-style is preferred by convention — and required for camelCase events (such as `@geajs/mobile` gestures), because the compiler lowercases the name after `on`. A bare name is a listener when it is a DOM event (`load`, `toggle`, `paste`, `pointerenter`, `scrollend`, the media events and the rest of the compiler's `EVENT_NAMES` list); any other bare name is an HTML attribute. A name that starts with `on` is always a listener, which is how an event your own code dispatches is heard: `onMyEvent` listens to `myevent`. An event that does not bubble reaches the handler on the element it happened on.
 
-Supported event attributes include mouse, keyboard, form, drag, touch, pointer, wheel, scroll, animation, and transition events: `click`, `dblclick`, `input`, `change`, `submit`, `keydown`, `keyup`, `blur`, `focus`, `pointerdown`, `pointerup`, `pointermove`, `touchstart`, `touchmove`, `touchend`, `wheel`, `scroll`, `dragstart`, `dragend`, `dragover`, `dragleave`, `drop`, `animationstart`, `animationend`, `transitionstart`, `transitionend`, and related variants.
+A handler is an expression like any other: `click={store.editing ? save : edit}` follows the store, and a call that makes the handler, such as `input={debounce(search)}`, runs once.
 
 With `@geajs/mobile` (use native-style names, e.g. `longTap={fn}`, not `onLongTap={fn}`): `tap`, `longTap`, `swipeRight`, `swipeUp`, `swipeLeft`, `swipeDown`.
 
@@ -425,8 +426,9 @@ The Gea compiler throws clear errors for JSX patterns it cannot compile. These a
 | `<Obj.Comp />` | Member-expression JSX tags are not supported | Import or bind the component to a plain identifier (`<Comp />`) |
 | `let x = 0; x++` directly before `return` in `template()` or a function component | Reassigning top-level locals inside `template()` or a function component is not supported | Store mutable state on a class field (`this.x`) or in a `Store` |
 | `function Foo([a])` | Non-identifier/object props parameter in function component | Name the parameter (`props`) or destructure an object (`{ label }`) |
+| `<div><tr>…</tr></div>`, `<a><a>…</a></a>`, `<button><button>…`, `<select><div>…` | An HTML parser does not keep this part of the template where it is written, so it cannot be rendered | Nest the elements the way HTML allows (a row inside a table, no link inside a link) |
 
-Spreading onto a component tag (`<Comp {...props} />`) is not supported yet, and it raises no error: the compiler drops the spread, so the component receives none of those props ([#198](https://github.com/dashersw/gea/issues/198)). Pass the props individually.
+Spreading onto a component tag (`<Comp {...user} />`) gives the component a prop for each key of the object. A prop is looked up in the object when it is read, so the component follows the object like a prop written out by name: a key that is written, added or removed later, or another object in its place, updates what reads the prop. A prop written out after the spread wins over the same key of the object, one written before it gives way, and what stands between the tags is the `children` whatever the object has.
 
 ## Rendering
 

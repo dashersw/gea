@@ -7,17 +7,30 @@ import {
   prepareRowCallback,
   restoreBindings,
 } from '../keyed-list/keyed-list-params.ts'
-import { useObservableItem } from '../keyed-list/keyed-list-item-reader.ts'
+import { bindRenderedIndex, useObservableItem } from '../keyed-list/keyed-list-item-reader.ts'
+import { rowReadsOwner } from '../keyed-list/row-owner.ts'
+import { buildGenericRow } from '../keyed-list/generic-row.ts'
 
 import type { EmitContext } from './emit-context.ts'
 import { compileJsxToBlock } from './emit-core.ts'
 
 export function buildMapBranchFn(mapExpr: any, ctx: EmitContext): Expression {
+  // A row can move to another instance of the component only when it reads
+  // nothing from the instance that built it. See emitKeyedListSlot.
   const arrowExpr = prepareRowCallback(mapExpr.arguments[0])
   const params = arrowExpr.params
   const body = t.isBlockStatement(arrowExpr.body) ? arrowExpr.body : null
-  const returned: any = body ? body.body.find((s: any) => t.isReturnStatement(s))?.argument : arrowExpr.body
-  if (!returned || !(t.isJSXElement(returned) || t.isJSXFragment(returned))) {
+  // In a browser build, a callback that is more than one element is a
+  // generic row: a condition, a body of statements, a text.
+  const generic = !!ctx.web && !(t.isJSXElement(arrowExpr.body) || t.isJSXFragment(arrowExpr.body))
+  // A generic row stays with the list that built it.
+  const ownRows = generic || !!ctx.rowParams?.size || rowReadsOwner(mapExpr.arguments[0], ctx)
+  const returned: any = generic
+    ? undefined
+    : body
+      ? body.body.find((s: any) => t.isReturnStatement(s))?.argument
+      : arrowExpr.body
+  if (!generic && (!returned || !(t.isJSXElement(returned) || t.isJSXFragment(returned)))) {
     return t.arrowFunctionExpression(
       [t.identifier(ctx.names.disposer)],
       t.callExpression(t.memberExpression(t.identifier('document'), t.identifier('createComment')), [
@@ -25,34 +38,63 @@ export function buildMapBranchFn(mapExpr: any, ctx: EmitContext): Expression {
       ]),
     )
   }
-  ctx.importsNeeded.add('keyedList')
+  // Only rows that can go on in another list take the code that hands rows over.
+  const helper = ownRows ? 'keyedListSimple' : 'keyedList'
+  ctx.importsNeeded.add(helper)
   const row = buildKeyedListParams({ params, body: returned }, ctx.names)
   const itemParam = row.keyItemName ?? ctx.names.item
   const idxParam = row.keyIdxName
   // Branch lists without an explicit key retain their positional semantics.
-  const keyExpr = row.substitutedKeyExpr ?? t.identifier(idxParam)
+  const keyBody = row.substitutedKeyExpr ?? t.identifier(idxParam)
+  // A destructured row parameter binds its names in the key function and in
+  // the row factory. Everything else names the row `itemParam`.
+  const pattern = t.isIdentifier(row.itemParam) ? null : row.itemParam
+  const keyFn = t.arrowFunctionExpression(
+    [pattern ? t.cloneNode(pattern, true) : t.identifier(itemParam), t.identifier(idxParam)],
+    keyBody,
+  )
+  const keyExpr: Expression = pattern
+    ? t.callExpression(t.cloneNode(keyFn, true), [t.identifier(itemParam), t.identifier(idxParam)])
+    : keyBody
   // Recursively compile the item JSX as a sub-block (nested template).
   // This path always needs the item-proxy + row disposer: reactive bindings
   // inside createItem register deps via withTracking, and those deps live in
   // row-scoped disposers.
-  const saved = installRowBindings(ctx, row)
-  const createItemBlock = compileJsxToBlock(returned, ctx)
-  restoreBindings(ctx, saved)
-  const createItemFn = t.arrowFunctionExpression(
-    [t.identifier(itemParam), t.identifier(idxParam), t.identifier(ctx.names.disposer)],
-    createItemBlock,
-  )
+  const saved = installRowBindings(ctx, row, mapExpr.callee.object)
+  let createItemFn: Expression
+  try {
+    const item = pattern ? t.cloneNode(pattern, true) : t.identifier(itemParam)
+    createItemFn = generic
+      ? buildGenericRow(arrowExpr, item, t.identifier(idxParam), mapExpr.callee.object, ctx)
+      : t.arrowFunctionExpression(
+          [item, t.identifier(idxParam), t.identifier(ctx.names.disposer)],
+          compileJsxToBlock(returned, ctx),
+        )
+  } finally {
+    restoreBindings(ctx, saved)
+  }
   ctx.importsNeeded.add('createItemObservable')
   useObservableItem(createItemFn, ctx.importsNeeded)
-  ctx.importsNeeded.add('_rescue')
+  // A keyed row can move. A row that shows its index then reads the one it
+  // has now. An index used as the key stays with its position.
+  const moves =
+    !!params[1] &&
+    !!row.substitutedKeyExpr &&
+    !t.isIdentifier(row.substitutedKeyExpr, { name: idxParam }) &&
+    bindRenderedIndex(createItemFn, ctx.importsNeeded)
+  if (!ownRows) ctx.importsNeeded.add('_rescue')
   ctx.importsNeeded.add('GEA_PROXY_RAW')
   const listId = 'L' + ctx.listCounter++
   const rqName = '__rq_' + listId
-  ctx.templateDecls.push(
-    t.variableDeclaration('const', [
-      t.variableDeclarator(t.identifier(rqName), t.newExpression(t.identifier('Map'), [])),
-    ]),
-  )
+  // One map for the site when its rows can move between instances, or one
+  // for each list of it.
+  const reusable = t.variableDeclaration('const', [
+    t.variableDeclarator(t.identifier(rqName), t.newExpression(t.identifier('Map'), [])),
+  ])
+  if (!ownRows) {
+    ctx.templateDecls.push(reusable)
+    ctx.importsNeeded.add('createDisposer')
+  }
   const ciName = '__ki_' + listId
   const sourceExpr = mapExpr.callee.object
 
@@ -73,9 +115,10 @@ export function buildMapBranchFn(mapExpr: any, ctx: EmitContext): Expression {
     )
 
   // createEntry: rescue → alloc disposer+obs+proxy → call createItem → return entry.
-  const createEntryBody: Statement[] = []
-  createEntryBody.push(
+  const createEntryBody: Statement[] = [
     t.variableDeclaration('const', [t.variableDeclarator(t.identifier('__k'), t.cloneNode(keyExpr, true))]),
+  ]
+  const rescue: Statement[] = [
     t.variableDeclaration('const', [
       t.variableDeclarator(
         t.identifier('__r'),
@@ -86,11 +129,58 @@ export function buildMapBranchFn(mapExpr: any, ctx: EmitContext): Expression {
         ]),
       ),
     ]),
-    t.ifStatement(t.identifier('__r'), t.blockStatement([t.returnStatement(t.identifier('__r'))])),
+    t.ifStatement(
+      t.identifier('__r'),
+      t.blockStatement([
+        // The reused row may stand for another object with the same key.
+        t.variableDeclaration('const', [
+          t.variableDeclarator(t.identifier('__raw'), unwrapExpr(t.identifier(itemParam))),
+        ]),
+        t.ifStatement(
+          t.binaryExpression(
+            '!==',
+            t.memberExpression(t.identifier('__r'), t.identifier('item')),
+            t.identifier('__raw'),
+          ),
+          t.blockStatement([
+            t.expressionStatement(
+              t.assignmentExpression(
+                '=',
+                t.memberExpression(t.identifier('__r'), t.identifier('item')),
+                t.identifier('__raw'),
+              ),
+            ),
+            t.expressionStatement(
+              t.assignmentExpression(
+                '=',
+                t.memberExpression(
+                  t.memberExpression(t.identifier('__r'), t.identifier('obs')),
+                  t.identifier('current'),
+                ),
+                t.identifier(itemParam),
+              ),
+            ),
+            t.expressionStatement(
+              t.callExpression(
+                t.memberExpression(t.memberExpression(t.identifier('__r'), t.identifier('obs')), t.identifier('_fire')),
+                [],
+              ),
+            ),
+          ]),
+        ),
+        t.returnStatement(t.identifier('__r')),
+      ]),
+    ),
+  ]
+  if (!ownRows) createEntryBody.push(...rescue)
+  createEntryBody.push(
     t.variableDeclaration('const', [
       t.variableDeclarator(
         t.identifier('__rd'),
-        t.callExpression(t.memberExpression(t.identifier(ctx.names.disposer), t.identifier('child')), []),
+        // Rows that can move belong to the list that shows them.
+        ownRows
+          ? t.callExpression(t.memberExpression(t.identifier(ctx.names.disposer), t.identifier('child')), [])
+          : t.callExpression(t.identifier('createDisposer'), []),
       ),
     ]),
     t.variableDeclaration('const', [
@@ -100,22 +190,47 @@ export function buildMapBranchFn(mapExpr: any, ctx: EmitContext): Expression {
       ),
     ]),
     t.variableDeclaration('const', [t.variableDeclarator(t.identifier('__li'), t.identifier('__obs'))]),
-    t.variableDeclaration('const', [
-      t.variableDeclarator(
-        t.identifier('__el'),
-        t.callExpression(t.identifier(ciName), [t.identifier('__li'), t.identifier(idxParam), t.identifier('__rd')]),
-      ),
-    ]),
-    t.returnStatement(
-      t.objectExpression([
-        t.objectProperty(t.identifier('key'), t.identifier('__k')),
-        t.objectProperty(t.identifier('item'), unwrapExpr(t.identifier(itemParam))),
-        t.objectProperty(t.identifier('element'), t.identifier('__el')),
-        t.objectProperty(t.identifier('disposer'), t.identifier('__rd')),
-        t.objectProperty(t.identifier('obs'), t.identifier('__obs')),
-      ]),
-    ),
   )
+  const entryProps = [
+    t.objectProperty(t.identifier('key'), t.identifier('__k')),
+    t.objectProperty(t.identifier('item'), unwrapExpr(t.identifier(itemParam))),
+    t.objectProperty(t.identifier('element'), generic ? t.nullLiteral() : t.identifier('__el')),
+    t.objectProperty(t.identifier('disposer'), t.identifier('__rd')),
+    t.objectProperty(t.identifier('obs'), t.identifier('__obs')),
+  ]
+  if (moves) {
+    createEntryBody.push(
+      t.variableDeclaration('const', [
+        t.variableDeclarator(
+          t.identifier('__position'),
+          t.callExpression(t.identifier('createItemObservable'), [t.identifier(idxParam)]),
+        ),
+      ]),
+    )
+    entryProps.push(t.objectProperty(t.identifier('position'), t.identifier('__position')))
+  }
+  const rowArgs = [t.identifier('__li'), t.identifier(moves ? '__position' : idxParam), t.identifier('__rd')]
+  if (generic) {
+    // The row factory takes its entry: it replaces the entry's element later.
+    createEntryBody.push(
+      t.variableDeclaration('const', [t.variableDeclarator(t.identifier('__e'), t.objectExpression(entryProps))]),
+      t.expressionStatement(
+        t.assignmentExpression(
+          '=',
+          t.memberExpression(t.identifier('__e'), t.identifier('element')),
+          t.callExpression(t.identifier(ciName), [...rowArgs, t.identifier('__e')]),
+        ),
+      ),
+      t.returnStatement(t.identifier('__e')),
+    )
+  } else {
+    createEntryBody.push(
+      t.variableDeclaration('const', [
+        t.variableDeclarator(t.identifier('__el'), t.callExpression(t.identifier(ciName), rowArgs)),
+      ]),
+      t.returnStatement(t.objectExpression(entryProps)),
+    )
+  }
   const createEntryFn = t.arrowFunctionExpression(
     [t.identifier(itemParam), t.identifier(idxParam)],
     t.blockStatement(createEntryBody),
@@ -153,12 +268,14 @@ export function buildMapBranchFn(mapExpr: any, ctx: EmitContext): Expression {
     t.objectProperty(t.identifier('anchor'), t.identifier('anchor')),
     t.objectProperty(t.identifier('disposer'), t.identifier(ctx.names.disposer)),
     t.objectProperty(t.identifier('root'), ctx.reactiveRoot),
-    t.objectProperty(t.identifier('pending'), t.identifier(rqName)),
+    ...(ownRows
+      ? []
+      : [
+          t.objectProperty(t.identifier('pending'), t.identifier(rqName)),
+          t.objectProperty(t.identifier('ownsRows'), t.booleanLiteral(true)),
+        ]),
     t.objectProperty(t.identifier('path'), t.arrowFunctionExpression([], sourceExpr)),
-    t.objectProperty(
-      t.identifier('key'),
-      t.arrowFunctionExpression([t.identifier(itemParam), t.identifier(idxParam)], keyExpr),
-    ),
+    t.objectProperty(t.identifier('key'), keyFn),
     t.objectProperty(t.identifier('createEntry'), createEntryFn),
     t.objectProperty(t.identifier('patchEntry'), patchEntryFn),
   ])
@@ -190,7 +307,7 @@ export function buildMapBranchFn(mapExpr: any, ctx: EmitContext): Expression {
       t.callExpression(t.memberExpression(t.identifier('root'), t.identifier('appendChild')), [t.identifier('anchor')]),
     ),
     t.variableDeclaration('const', [t.variableDeclarator(t.identifier(ciName), createItemFn)]),
-    t.expressionStatement(t.callExpression(t.identifier('keyedList'), [config])),
+    t.expressionStatement(t.callExpression(t.identifier(helper), [config])),
     t.returnStatement(t.identifier('root')),
   ])
   return t.arrowFunctionExpression([t.identifier(ctx.names.disposer)], body2)

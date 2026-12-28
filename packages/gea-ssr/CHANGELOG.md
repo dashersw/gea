@@ -1,5 +1,11 @@
 # @geajs/ssr
 
+## 1.1.1
+
+### Patch Changes
+
+- Merge the text nodes the server's parser leaves on each side of a character reference (`a &amp; b`), as a browser does. A compiled template finds its nodes by position, so a binding after such text was attached to the wrong node on the server.
+
 ## 1.1.0
 
 ### Minor Changes

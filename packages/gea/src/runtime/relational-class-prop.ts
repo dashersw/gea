@@ -1,29 +1,24 @@
 import type { Disposer } from './disposer'
-import { GEA_OBSERVE_DIRECT } from './internal-symbols'
+import { observeDirect } from './compiled-lean-store'
+import { classOfRows } from './keyed-list/one-key'
+import { subscribe } from './subscribe'
 
 export function relationalClassProp(
   d: Disposer,
   root: any,
   prop: string,
-  map: Record<string, Element> | ((key: any) => Element | undefined),
+  map: Record<string, Element> | ((key: any) => unknown),
   cls: string,
   initial: unknown,
 ): void {
-  const lookup: (k: any) => Element | undefined =
+  const lookup: (k: any) => unknown =
     typeof map === 'function' ? (map as any) : (k) => (map as Record<string, Element>)[k]
   let prev: any = initial
   const flip = (val: unknown): void => {
     if (val === prev) return
-    const p = lookup(prev)
-    if (p) (p as any).className = ''
-    const n = lookup(val)
-    if (n) (n as any).className = cls
+    classOfRows(lookup(prev), '')
+    classOfRows(lookup(val), cls)
     prev = val
   }
-  const observeDirect = root?.[GEA_OBSERVE_DIRECT]
-  if (typeof observeDirect === 'function') {
-    d.add(observeDirect.call(root, prop, flip) as () => void)
-  } else if (root && typeof root.observe === 'function') {
-    d.add(root.observe(prop, (val: unknown) => flip(val)))
-  }
+  if (root) d.add(observeDirect(root, prop, flip) || subscribe(root, [prop], (val: unknown) => flip(val)))
 }

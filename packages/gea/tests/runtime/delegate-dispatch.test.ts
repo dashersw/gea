@@ -3,12 +3,14 @@
  *
  * Handlers stashed by `delegateClick`, `delegateEvent` and `delegateEventFast`
  * run in one walk: innermost first, every handler on the path, stopped by
- * `stopPropagation()`. Non-bubbling types only run the target's handler.
+ * `stopPropagation()`. Non-bubbling types only run the target's handler, and
+ * so does an event that does not bubble of a type that is heard both ways.
+ * A type the browser always sends bubbling has one listener, on the way up.
  */
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { createDisposer } from '../../src/runtime/disposer'
-import { eventRow, rowClickHandler } from '../../src/runtime/delegate-dispatch'
+import { delegateOn, ensureDelegate, eventRow, rowClickHandler } from '../../src/runtime/delegate-dispatch'
 import { GEA_DOM_ITEM } from '../../src/runtime/keyed-list-symbols'
 import { delegateClick } from '../../src/runtime/delegate-click'
 import { delegateEvent } from '../../src/runtime/delegate-event'
@@ -28,7 +30,7 @@ function click(el: Element): void {
   el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
 }
 
-it('upgrades a click-only document without another listener, including during propagation', () => {
+it('upgrades a click-only document without more listeners, including during propagation', () => {
   const { root, outer, inner } = tree()
   const original = document.addEventListener
   const log: string[] = []
@@ -60,11 +62,45 @@ it('upgrades a click-only document without another listener, including during pr
         },
       ],
     ])
+    // A click always bubbles: one listener, for its way up.
+    assert.equal(listeners, 1)
     click(inner)
     delegateClick(root, [[root, () => log.push('root')]])
     click(inner)
     assert.equal(listeners, 1)
     assert.deepEqual(log, ['child', 'parent', 'child', 'parent', 'root'])
+  } finally {
+    document.addEventListener = original
+    root.remove()
+  }
+})
+
+it('installs one listener for a type that always or never bubbles, and two for any other', () => {
+  const { root } = tree()
+  const original = document.addEventListener
+  const installed: Record<string, boolean[]> = {}
+  try {
+    document.addEventListener = function (...args: Parameters<Document['addEventListener']>) {
+      ;(installed[args[0]] ??= []).push(args[2] === true)
+      return original.call(this, ...args)
+    }
+    // What the runtime works out from the name, for a handler that came in a spread.
+    for (const type of ['wheel', 'keyup', 'pointerleave', 'canplay', 'my-own']) ensureDelegate(root, type)
+    // What the compiler passes for a handler it wrote out.
+    delegateOn(root, 'dragover')
+    delegateOn(root, 'ended', 2)
+    delegateOn(root, 'pointerenter', 1)
+    // `true` marks a listener for the way down.
+    assert.deepEqual(installed, {
+      wheel: [false],
+      keyup: [false],
+      pointerleave: [true],
+      canplay: [false, true],
+      'my-own': [false, true],
+      dragover: [false],
+      ended: [false, true],
+      pointerenter: [true],
+    })
   } finally {
     document.addEventListener = original
     root.remove()
@@ -309,17 +345,72 @@ describe('delegate dispatch – non-bubbling types', () => {
   }
 })
 
+describe('delegate dispatch – a type the browser always sends bubbling', () => {
+  for (const type of ['input', 'click', 'keydown', 'change']) {
+    it(`hears a ${type} event on its way up only: one made without \`bubbles\` is not heard`, () => {
+      const { root, outer, inner } = tree()
+      const log: string[] = []
+      try {
+        delegateEvent(
+          root,
+          type,
+          [
+            [outer, () => log.push('outer')],
+            [inner, () => log.push('inner')],
+          ],
+          createDisposer(),
+        )
+        inner.dispatchEvent(new Event(type))
+        assert.deepEqual(log, [])
+        inner.dispatchEvent(new Event(type, { bubbles: true }))
+        assert.deepEqual(log, ['inner', 'outer'])
+      } finally {
+        root.remove()
+      }
+    })
+  }
+})
+
+describe('delegate dispatch – an event that does not bubble, of a type that is heard both ways', () => {
+  for (const type of ['load', 'toggle', 'made-up']) {
+    it(`runs the target's own ${type} handler, and an ancestor's only when the event bubbles`, () => {
+      const { root, outer, inner } = tree()
+      const log: string[] = []
+      try {
+        delegateEvent(
+          root,
+          type,
+          [
+            [outer, () => log.push('outer')],
+            [inner, () => log.push('inner')],
+          ],
+          createDisposer(),
+        )
+        inner.dispatchEvent(new Event(type))
+        assert.deepEqual(log, ['inner'])
+        log.length = 0
+        inner.dispatchEvent(new Event(type, { bubbles: true }))
+        assert.deepEqual(log, ['inner', 'outer'])
+      } finally {
+        root.remove()
+      }
+    })
+  }
+})
+
 it('coalesces nested delegated work until the outer trusted handler exits', async () => {
-  const { ensureDelegate, scheduleEventFlush } = await import('../../src/runtime/delegate-dispatch')
+  const { scheduleEventFlush } = await import('../../src/runtime/delegate-dispatch')
   const { root, outer, inner } = tree()
   const order: string[] = []
   let dispatch!: (e: Partial<Event>) => void
   const type = 'test-batch'
   const original = document.addEventListener
   try {
-    document.addEventListener = ((name: string, handler: typeof dispatch) => {
+    // The type is one the runtime does not know: it is heard both ways.
+    // The listener for the way up is the one that is driven here.
+    document.addEventListener = ((name: string, handler: typeof dispatch, down?: boolean) => {
       assert.equal(name, type)
-      dispatch = handler
+      if (!down) dispatch = handler
     }) as typeof original
     ensureDelegate(root, type)
     Object.assign(inner, {

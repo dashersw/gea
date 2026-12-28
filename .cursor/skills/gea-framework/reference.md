@@ -150,7 +150,7 @@ interface StoreChange {
 
 ### silent(fn)
 
-Executes a function that may mutate the store without triggering observers. Pending changes are discarded after the function returns.
+Runs a function whose writes to the store do not update the page and call no observer. Records of them are not kept.
 
 ```ts
 store.silent(() => {
@@ -159,7 +159,17 @@ store.silent(() => {
 })
 ```
 
-Useful for drag-and-drop, bulk imports, or any case where you manage DOM updates yourself.
+Useful for drag-and-drop, bulk imports, or any case where you manage DOM updates yourself. A list goes on following its array: a row that came in silently is shown the next time the list changes, and a later write to it updates it. A place that read an object or an array that was replaced or changed silently is brought up to date with the next ordinary write to a store. A number or a string written silently stays as shown until that field is written again. Every store has `silent(fn)` and `flushSync()`.
+
+### What a write tells
+
+- A write that changes nothing updates nothing: the same value, `NaN` over `NaN`, a `sort` of what is in order, a `pop` of an empty array.
+- A place in the page that writes to what it reads (`{store.renders++}`, a getter that sorts in place) runs again until it writes nothing new, and is stopped with a reported error after 100 runs in one update.
+- The function passed to `sort` gets the values the store has for the rows.
+- An observer is called with the value the store hands out (`value === store.field`), and with `undefined` for a nested path that ends early.
+- Two rows with one key (the same object twice, two objects with one id) are each shown and kept; such a list is compared row by row at every change.
+- `<Comp {...object} />` gives the component a prop per key, looked up when the prop is read.
+- Freeze an object that is in a store through the store (`Object.freeze(store.config)`): it stays tracked.
 
 ### Intercepted Array Methods
 
@@ -171,7 +181,7 @@ These array methods on store properties are intercepted to produce fine-grained 
 | `pop()`                                | `remove`                                      |
 | `shift()`                              | `remove`                                      |
 | `unshift(...items)`                    | `reorder`                                     |
-| `splice(start, deleteCount, ...items)` | `remove` when deleting, otherwise `reorder` or `append` |
+| `splice(start, deleteCount, ...items)` | `remove` when it only deletes, otherwise `reorder` |
 | `sort(compareFn?)`                     | `reorder`                                     |
 | `reverse()`                            | `reorder`                                     |
 

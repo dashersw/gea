@@ -34,7 +34,9 @@ import { bind } from './bind'
 import { ensureDelegate } from './delegate-dispatch'
 import { classWriter } from './reactive-class'
 import { styleWriter } from './reactive-style'
+import { dropEmptyStyle } from './patch'
 import { valueWriter } from './reactive-value'
+import { attrText } from './attr-value'
 import { sanitizeAttr } from '../xss'
 
 type Write = (v: unknown) => void
@@ -105,8 +107,84 @@ export function spreadEventNames(): ReadonlySet<string> {
     'transitionend',
     'transitionrun',
     'transitioncancel',
+    'auxclick',
+    'focusin',
+    'focusout',
+    'beforeinput',
+    'invalid',
+    'formdata',
+    'select',
+    'selectstart',
+    'selectionchange',
+    'search',
+    'copy',
+    'cut',
+    'paste',
+    'compositionstart',
+    'compositionupdate',
+    'compositionend',
+    'scrollend',
+    'touchcancel',
+    'dragenter',
+    'gotpointercapture',
+    'lostpointercapture',
+    'pointerrawupdate',
+    'load',
+    'error',
+    'abort',
+    'toggle',
+    'beforetoggle',
+    'close',
+    'cancel',
+    'play',
+    'pause',
+    'playing',
+    'ended',
+    'waiting',
+    'seeking',
+    'seeked',
+    'timeupdate',
+    'durationchange',
+    'volumechange',
+    'ratechange',
+    'loadstart',
+    'loadeddata',
+    'loadedmetadata',
+    'canplay',
+    'canplaythrough',
+    'progress',
+    'stalled',
+    'suspend',
+    'emptied',
+    'encrypted',
+    'waitingforkey',
+    'enterpictureinpicture',
+    'leavepictureinpicture',
+    'cuechange',
+    'slotchange',
+    'animationcancel',
+    'fullscreenchange',
+    'fullscreenerror',
+    'contextlost',
+    'contextrestored',
+    'beforematch',
+    'securitypolicyviolation',
+    'contentvisibilityautostatechange',
   ]))
 }
+
+/** The compiler's `eventTypeOf` (vite-plugin-gea/src/utils/events.ts): the
+ * event an `on` name listens to, from the name in lower case. */
+export function spreadEventType(lower: string): string {
+  if (lower === 'doubleclick') return 'dblclick'
+  if (lower === 'begin') return 'beginEvent'
+  if (lower === 'end') return 'endEvent'
+  if (lower === 'repeat') return 'repeatEvent'
+  return lower
+}
+
+// The compiler's STATE_PROPERTIES: the attribute and the property of that name.
+export const SPREAD_STATE: ReadonlySet<string> = new Set(['checked', 'selected', 'indeterminate', 'muted'])
 
 // The compiler's BOOL_ATTRS (generator-attrs.ts), kept equal by the same test.
 export const SPREAD_BOOL_ATTRS: ReadonlySet<string> = new Set([
@@ -117,12 +195,39 @@ export const SPREAD_BOOL_ATTRS: ReadonlySet<string> = new Set([
   'hidden',
   'required',
   'autofocus',
+  'autoFocus',
   'multiple',
   'selected',
   'open',
   'indeterminate',
-  'contenteditable',
-  'contentEditable',
+  'allowfullscreen',
+  'allowFullScreen',
+  'async',
+  'autoplay',
+  'autoPlay',
+  'controls',
+  'default',
+  'defer',
+  'disablepictureinpicture',
+  'disablePictureInPicture',
+  'disableremoteplayback',
+  'disableRemotePlayback',
+  'formnovalidate',
+  'formNoValidate',
+  'inert',
+  'ismap',
+  'isMap',
+  'itemscope',
+  'itemScope',
+  'loop',
+  'muted',
+  'nomodule',
+  'noModule',
+  'novalidate',
+  'noValidate',
+  'playsinline',
+  'playsInline',
+  'reversed',
 ])
 
 const NOT_ATTRIBUTES = new Set(['children', 'key', 'ref', 'dangerouslySetInnerHTML'])
@@ -167,7 +272,7 @@ const ATTRIBUTE_NAME = new RegExp(
  */
 export function spreadKeyName(key: string): string | null {
   if (NOT_ATTRIBUTES.has(key) || !ATTRIBUTE_NAME.test(key) || TEMPLATE_ONLY.has(key.toLowerCase())) return null
-  if (/^on./i.test(key)) return 'on:' + key.slice(2).toLowerCase()
+  if (/^on./i.test(key)) return 'on:' + spreadEventType(key.slice(2).toLowerCase())
   if (spreadEventNames().has(key)) return 'on:' + key
   if (key === 'className') return 'class'
   if (key === 'htmlFor') return 'for'
@@ -211,8 +316,17 @@ function patchSpread(el: Element, state: SpreadState, sources: unknown, skip: re
   }
   for (const [name, v] of next) {
     // Objects (style and class objects) can change in place, so they are
-    // always written; their writers diff against what they applied.
-    if (prev.has(name) && prev.get(name) === v && (v === null || typeof v !== 'object')) continue
+    // always written; their writers diff against what they applied. So is
+    // the state of a control, which the user changes without the spread
+    // knowing: its writer compares with the element, as a binding to it does.
+    if (
+      prev.has(name) &&
+      prev.get(name) === v &&
+      (v === null || typeof v !== 'object') &&
+      name !== 'value' &&
+      !SPREAD_STATE.has(name)
+    )
+      continue
     write(el, state, name, v)
   }
   state.values = next
@@ -257,15 +371,23 @@ function write(el: Element, state: SpreadState, name: string, v: unknown): void 
   }
   if (name === 'visible') {
     ;(el as HTMLElement).style.display = v ? '' : 'none'
+    if (v) dropEmptyStyle(el)
     return
   }
   if (SPREAD_BOOL_ATTRS.has(name)) {
-    el.toggleAttribute(name, !!v)
+    const on = !!v
+    // The state of a control is its property: see `reactive-state.ts`. An
+    // element that has no such property takes the attribute alone.
+    const state = SPREAD_STATE.has(name) && name in el ? (el as unknown as Record<string, boolean>) : undefined
+    // `indeterminate` has no attribute.
+    if (!state || name !== 'indeterminate') el.toggleAttribute(name, on)
+    if (state && state[name] !== on) state[name] = on
     return
   }
   // A function is a callback prop passed through, not an attribute value.
-  if (v == null || typeof v === 'function') el.removeAttribute(name)
-  else el.setAttribute(name, sanitizeAttr(localName(name), v))
+  const text = typeof v === 'function' ? null : attrText(name, v)
+  if (text === null) el.removeAttribute(name)
+  else el.setAttribute(name, sanitizeAttr(localName(name), text))
 }
 
 /** `xlink:href` → `href`: `sanitizeAttr` knows URL attributes by local name. */
@@ -282,6 +404,7 @@ function clear(el: Element, state: SpreadState, name: string): void {
   }
   if (name === 'visible') {
     ;(el as HTMLElement).style.display = ''
+    dropEmptyStyle(el)
     return
   }
   write(el, state, name, undefined)

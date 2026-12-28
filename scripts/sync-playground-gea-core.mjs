@@ -21,11 +21,21 @@ if (!existsSync(coreEntry) || !existsSync(compilerRuntimeEntry)) {
   process.exit(1)
 }
 
+// The text of this module is kept in the source map. It names the two files
+// from the root of the repository, where they are resolved, so the map names
+// no folder of the machine that built it.
+const coreFrom = JSON.stringify('./packages/gea/dist/index.mjs')
+const compilerRuntimeFrom = JSON.stringify('./packages/gea/dist/compiler-runtime.mjs')
+
 const entry = `
-export * from ${JSON.stringify(coreEntry)}
+export * from ${coreFrom}
 // Explicit exports take precedence over overlapping core star exports. Derive
 // this list from the built runtime so new compiler helpers cannot go missing.
-export { ${Object.keys(await import(pathToFileURL(compilerRuntimeEntry).href)).join(', ')} } from ${JSON.stringify(compilerRuntimeEntry)}
+export { ${Object.keys(await import(pathToFileURL(compilerRuntimeEntry).href)).join(', ')} } from ${compilerRuntimeFrom}
+// The playground compiles what a visitor types, one module at a time:
+// \`store.observe()\` is there for whatever they write.
+import { linkObserve as __linkObserve } from ${compilerRuntimeFrom}
+__linkObserve()
 `
 
 await build({

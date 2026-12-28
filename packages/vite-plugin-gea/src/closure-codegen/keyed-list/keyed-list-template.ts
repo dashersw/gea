@@ -35,6 +35,8 @@ export function prefillRowTemplate(
   scope: t.Statement[],
   template: RowTemplate,
   patch: t.Identifier,
+  /** The patch takes a mask, and is told to write every field. */
+  masked: boolean,
 ): boolean {
   const { cache, parse, target, block, item, init, conditions, declaration } = template
   const index = ctx.templateDecls.indexOf(declaration)
@@ -56,7 +58,9 @@ export function prefillRowTemplate(
     condition.test = t.cloneNode(match)
   }
   prep.push(
-    t.expressionStatement(t.callExpression(patch, [t.cloneNode(model), t.cloneNode(item), t.numericLiteral(-1)])),
+    t.expressionStatement(
+      t.callExpression(patch, [t.cloneNode(model), t.cloneNode(item), ...(masked ? [t.numericLiteral(-1)] : [])]),
+    ),
   )
   scope.push(...ctx.templateDecls.splice(index, 1))
   target.object = t.assignmentExpression('=', t.cloneNode(cache), t.cloneNode(model))

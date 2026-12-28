@@ -19,6 +19,10 @@ export default defineConfig({
       configureServer(server) {
         mockApiMiddleware(server)
       },
+      // A production build that is served (`vite preview`) has the same API.
+      configurePreviewServer(server) {
+        mockApiMiddleware(server)
+      },
     },
   ],
   resolve: {

@@ -1,5 +1,18 @@
 # @geajs/vite-plugin
 
+## 1.5.5
+
+### Patch Changes
+
+- **`runtime` option**: six parts of the store runtime are added to a build only for a compiled module that names what they are for: `observe` (`store.observe()` on a compiled store), `collections` (a `Map`, `Set` or `Date` in a store), `frozen` (frozen or sealed objects, and keys defined with `Object.defineProperty`), `silent` (`store.silent()`), `methods` (a method that changes or searches an array in a store, such as `push`, `splice`, `sort` or `indexOf`) and `keys` (`delete` of a key of an object in a store, and `Object.hasOwn`, `hasOwnProperty` or `Object.getOwnPropertyDescriptor` asked of one). Pass `geaPlugin({ runtime: ['observe'] })`, or `runtime: 'all'`, when only code the plugin does not compile needs a part, such as a script loaded apart from the bundle or a dependency that hands the application a `Map`. A page that needs a part its build left out throws an error that names the part and the option.
+- **A library build imports the runtime by name**: a build that leaves `@geajs/core` external imports the helpers its templates call from `@geajs/core/compiler-runtime` and no longer carries a copy of the runtime. A copy did not follow the application's stores and components: a text that read a component field written later stayed as first drawn. Rebuild component libraries with this version; they then need `@geajs/core` 1.5.5 or later.
+- Compile stores, lists and templates for the store model of `@geajs/core` 1.5.5. A binding registers what it reads, so no table of getter dependencies is emitted, and the list code handles rows that share a key.
+- Compile `<Comp {...object} />` (#198).
+- Every DOM event name and any `on*` attribute is a listener, and a handler expression follows the store. A call that makes the handler, as in `input={debounce(search)}`, runs once.
+- Read a template the way an HTML parser builds it, so that bindings find their nodes in a table without `<tbody>` and in other markup a parser rearranges. Markup a parser drops, such as a link inside a link, fails the build with a message. Adds the `parse5` dependency.
+- Write `checked`, `selected`, `indeterminate`, `muted` and `value` as properties, and attribute and style values as the JSX guide describes.
+- Upgrade `@geajs/core` and `@geajs/vite-plugin` together to 1.5.5.
+
 ## 1.5.4
 
 ### Patch Changes

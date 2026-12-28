@@ -95,29 +95,28 @@ unsubscribe()
 
 **Returns:** `() => void` — call to unsubscribe.
 
+A handler is called in a microtask after the writes, once for all of them, and hears of the writes made after it was passed to `observe`. A path that names a getter is called for every change of the store.
+
 ### StoreChange
 
 ```ts
 interface StoreChange {
-  type: 'add' | 'update' | 'delete' | 'append' | 'reorder' | 'swap'
-  property: string
-  target: any
-  pathParts: string[]
-  newValue?: any
+  prop: string           // the field of the store that changed
+  pathParts?: string[]
+  type?: 'update' | 'append' | 'remove' | 'add' | 'delete' | 'reorder'
+  start?: number         // for append and remove: the first row
+  count?: number         // for append and remove: how many rows
+  aipu?: boolean         // a row of the array was replaced in place
+  arix?: number          // the index of that row
   previousValue?: any
-  start?: number
-  count?: number
-  permutation?: number[]
-  arrayIndex?: number
-  leafPathParts?: string[]
-  isArrayItemPropUpdate?: boolean
-  otherIndex?: number
+  newValue?: any
+  target?: any
 }
 ```
 
 ### silent(fn)
 
-Executes a function that may mutate the store without triggering observers. Pending changes are discarded after the function returns.
+Runs a function whose writes to the store do not update the page and call no observer. Records of them are not kept.
 
 ```ts
 store.silent(() => {
@@ -126,21 +125,26 @@ store.silent(() => {
 })
 ```
 
-Useful for drag-and-drop, bulk imports, or any case where you manage DOM updates yourself.
+Useful for drag-and-drop, bulk imports, or any case where you manage DOM updates yourself. A list goes on following its array, and a place that read an object or an array changed silently is brought up to date with the next ordinary write to a store: see [Stores](core-concepts/stores.md#silentfn). Every store has `silent(fn)` and `flushSync()`.
 
 ### Intercepted Array Methods
 
 | Method | Change type |
 | --- | --- |
-| `push(...items)` | `append` |
-| `pop()` | `delete` |
-| `shift()` | `delete` |
-| `unshift(...items)` | `add` (per item) |
-| `splice(start, deleteCount, ...items)` | `delete` + `add` (or `append`) |
-| `sort(compareFn?)` | `reorder` with permutation |
-| `reverse()` | `reorder` with permutation |
+| `push(...items)` | `append`, with `start` and `count` |
+| `pop()` | `remove` of the last row |
+| `shift()` | `remove` of the first row |
+| `splice(start, deleteCount)` | `remove`, with `start` and `count` |
+| `splice(start, deleteCount, ...items)` | `reorder` |
+| `unshift(...items)` | `reorder` |
+| `sort(compareFn?)` | `reorder` |
+| `reverse()` | `reorder` |
 
-Iterator methods (`map`, `filter`, `find`, `findIndex`, `forEach`, `some`, `every`, `reduce`, `indexOf`, `includes`) are intercepted to provide proxied items with correct paths.
+The reading methods (`map`, `filter`, `find`, `findIndex`, `forEach`, `some`, `every`, `reduce`) hand each row to your callback as the value the store has for it. `indexOf`, `lastIndexOf` and `includes` find a row by that value, and by the object you put into the store.
+
+### One Value for One Object
+
+A store hands out one value for an object or an array wherever it is read: a field, a second field, a getter, a list row, the props of a child, another store. `store.picked === store.items[1]` holds after `store.picked = store.items[1]`, and `store.items.indexOf(store.picked)` is `1`. A change belongs to the object: what read a field of it is updated when that field is written, whichever field, getter or store the object was read or written through.
 
 ---
 
@@ -305,7 +309,7 @@ Function components are converted to class components at build time by the Vite 
 | Gea | HTML equivalent | Notes |
 | --- | --- | --- |
 | `class="foo"` | `class="foo"` | Use `class`, not `className` |
-| `` class={`btn ${active ? 'on' : ''}`} `` | Dynamic class | Template literal |
+| `class={{ btn: true, on: active }}` | `class="btn on"` | An object for classes that depend on state |
 | `value={text}` | `value="..."` | For inputs |
 | `checked={bool}` | `checked` | For checkboxes |
 | `disabled={bool}` | `disabled` | For buttons/inputs |
@@ -326,7 +330,7 @@ Function components are converted to class components at build time by the Vite 
 
 Both native-style (`click`, `change`) and React-style (`onClick`, `onChange`) names are supported.
 
-Supported: `click`, `dblclick`, `input`, `change`, `keydown`, `keyup`, `blur`, `focus`, `mousedown`, `mouseup`, `submit`, `dragstart`, `dragend`, `dragover`, `dragleave`, `drop`.
+Every DOM event can be listened to, the ones that do not bubble included (`load`, `toggle`, `focus`, `scroll`). A name that starts with `on` is always a listener: `onMyEvent` listens to `myevent`. See [JSX Syntax](core-concepts/jsx-syntax.md#event-attributes).
 
 With `@geajs/mobile`: `tap`, `longTap`, `swipeRight`, `swipeUp`, `swipeLeft`, `swipeDown`.
 
@@ -366,7 +370,7 @@ export default class Canvas extends Component {
 }
 ```
 
-Assigns the DOM element to the component property after render. Available in `onAfterRender()` and event handlers.
+Assigns the DOM element to the component property after render. Available in `onAfterRender()` and event handlers. A ref inside a condition is `null` while its element is not in the page.
 
 ---
 
@@ -391,7 +395,7 @@ Compiled into `<template>` markers with swap logic.
 </ul>
 ```
 
-The `key` prop is required. Gea uses `applyListChanges` for efficient add, delete, append, reorder, and swap operations. By default the runtime uses `item.id` when available. You can use any property as the key (`key={option.value}`), or the item itself for primitives (`key={tag}`).
+The `key` prop is required. Gea uses `applyListChanges` for efficient add, delete, append, reorder, and swap operations. By default the runtime uses `item.id` when available. You can use any property as the key (`key={option.value}`), or the item itself for primitives (`key={tag}`). Give each row a key of its own where you can. Two rows with one key, the same object twice in the array or two objects with one id, are each shown and kept, but such a list is compared row by row at every change. A class that a row takes from its key, as in `class={{ on: store.selected === item.id }}`, is given to every row that has the key.
 
 ---
 

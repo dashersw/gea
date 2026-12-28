@@ -53,7 +53,8 @@
     "example:sheet-editor": "vite dev examples/sheet-editor",
     "example:website": "npm run build:website-playground && npm run dev -w gea-website",
     "vendor:e2e-babel": "node scripts/fetch-e2e-babel-vendor.mjs",
-    "test:e2e": "node tests/e2e/run-e2e.mjs"
+    "test:e2e": "node tests/e2e/run-e2e.mjs",
+    "test:e2e:built": "GEA_BUILT=1 node tests/e2e/run-e2e.mjs"
   },
   "devDependencies": {
     "@changesets/changelog-github": "^0.6.0",

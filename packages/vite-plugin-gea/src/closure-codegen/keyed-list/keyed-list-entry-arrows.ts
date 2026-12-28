@@ -12,12 +12,18 @@ export interface KeyedListEntryArrowOptions {
   rqName: string
   needsItemProxy: boolean
   needsRowDisposer: boolean
+  /** The list disposes its rows. No component owns them. */
+  ownsRows?: boolean
+  /** The row factory takes the entry, whose element it replaces later. */
+  rowEntry?: boolean
   sharedItem?: boolean
   renderedIndex?: boolean
   patchRowExpr: Expression | null
   substitutedKeyExpr: Expression | null
   keyItemName: string | null
   keyIdxName: string
+  /** `(item, idx) => key`, with the row callback's own parameters. */
+  keyFn?: Expression
   importsNeeded: Set<string>
 }
 
@@ -91,11 +97,14 @@ function buildCreateEntryArrow(options: KeyedListEntryArrowOptions, itemId: Iden
 
   const rowDId = t.identifier('__rd')
   if (needsRowDisposer) {
+    if (options.ownsRows) importsNeeded.add('createDisposer')
     createEntryStmts.push(
       t.variableDeclaration('const', [
         t.variableDeclarator(
           rowDId,
-          t.callExpression(t.memberExpression(t.identifier(options.names.disposer), t.identifier('child')), []),
+          options.ownsRows
+            ? t.callExpression(t.identifier('createDisposer'), [])
+            : t.callExpression(t.memberExpression(t.identifier(options.names.disposer), t.identifier('child')), []),
         ),
       ]),
     )
@@ -120,20 +129,55 @@ function buildCreateEntryArrow(options: KeyedListEntryArrowOptions, itemId: Iden
     )
   }
 
+  // A row that shows its index reads it from an observable, which the list
+  // sets again when the row moves.
+  const position = t.identifier('__position')
+  if (options.renderedIndex) {
+    createEntryStmts.push(
+      t.variableDeclaration('const', [
+        t.variableDeclarator(position, t.callExpression(t.identifier('createItemObservable'), [idxId])),
+      ]),
+    )
+  }
+
   const elementId = t.identifier('__el')
+  const props = [
+    t.objectProperty(t.identifier('key'), kId),
+    t.objectProperty(t.identifier('item'), buildUnwrap(itemId)),
+    t.objectProperty(t.identifier('element'), elementId),
+    t.objectProperty(t.identifier('disposer'), rowDId),
+    t.objectProperty(t.identifier('obs'), obsId),
+  ]
+  if (options.renderedIndex) props.push(t.objectProperty(t.identifier('position'), position))
+  if (options.rowEntry) {
+    const entryId = t.identifier('__e')
+    props[2] = t.objectProperty(t.identifier('element'), t.nullLiteral())
+    createEntryStmts.push(
+      t.variableDeclaration('const', [t.variableDeclarator(entryId, t.objectExpression(props))]),
+      t.expressionStatement(
+        t.assignmentExpression(
+          '=',
+          t.memberExpression(entryId, t.identifier('element')),
+          t.callExpression(t.identifier(ciName), [
+            liveItemId,
+            options.renderedIndex ? position : idxId,
+            rowDId,
+            t.cloneNode(entryId),
+          ]),
+        ),
+      ),
+      t.returnStatement(t.cloneNode(entryId)),
+    )
+    return t.arrowFunctionExpression([itemId, idxId], t.blockStatement(createEntryStmts))
+  }
   createEntryStmts.push(
     t.variableDeclaration('const', [
-      t.variableDeclarator(elementId, t.callExpression(t.identifier(ciName), [liveItemId, idxId, rowDId])),
+      t.variableDeclarator(
+        elementId,
+        t.callExpression(t.identifier(ciName), [liveItemId, options.renderedIndex ? position : idxId, rowDId]),
+      ),
     ]),
-    t.returnStatement(
-      t.objectExpression([
-        t.objectProperty(t.identifier('key'), kId),
-        t.objectProperty(t.identifier('item'), buildUnwrap(itemId)),
-        t.objectProperty(t.identifier('element'), elementId),
-        t.objectProperty(t.identifier('disposer'), rowDId),
-        t.objectProperty(t.identifier('obs'), obsId),
-      ]),
-    ),
+    t.returnStatement(t.objectExpression(props)),
   )
 
   return t.arrowFunctionExpression([itemId, idxId], t.blockStatement(createEntryStmts))
@@ -184,21 +228,38 @@ function buildSimpleCreateEntryArrow(
   }
   const createArgs: Expression[] = [needsItemProxy ? liveItemId : itemId, options.renderedIndex ? position : idxId]
   if (needsRowDisposer) createArgs.push(rowDId)
-  createEntryStmts.push(
-    t.variableDeclaration('const', [
-      t.variableDeclarator(elementId, t.callExpression(t.identifier(ciName), createArgs)),
-    ]),
-  )
 
   const props = [
     t.objectProperty(t.identifier('key'), kId),
     t.objectProperty(t.identifier('item'), buildUnwrap(itemId)),
-    t.objectProperty(t.identifier('element'), elementId),
+    t.objectProperty(t.identifier('element'), options.rowEntry ? t.nullLiteral() : elementId),
   ]
   if (options.renderedIndex) props.push(t.objectProperty(t.identifier('position'), position))
   if (needsRowDisposer) props.push(t.objectProperty(t.identifier('disposer'), rowDId))
   if (needsItemProxy) props.push(t.objectProperty(t.identifier('obs'), obsId))
-  createEntryStmts.push(t.returnStatement(t.objectExpression(props)))
+  if (options.rowEntry) {
+    // The row factory takes the entry, after the row's disposer.
+    const entryId = t.identifier('__e')
+    if (!needsRowDisposer) createArgs.push(t.identifier('undefined'))
+    createEntryStmts.push(
+      t.variableDeclaration('const', [t.variableDeclarator(entryId, t.objectExpression(props))]),
+      t.expressionStatement(
+        t.assignmentExpression(
+          '=',
+          t.memberExpression(entryId, t.identifier('element')),
+          t.callExpression(t.identifier(ciName), [...createArgs, t.cloneNode(entryId)]),
+        ),
+      ),
+      t.returnStatement(t.cloneNode(entryId)),
+    )
+    return t.arrowFunctionExpression([itemId, idxId], t.blockStatement(createEntryStmts))
+  }
+  createEntryStmts.push(
+    t.variableDeclaration('const', [
+      t.variableDeclarator(elementId, t.callExpression(t.identifier(ciName), createArgs)),
+    ]),
+    t.returnStatement(t.objectExpression(props)),
+  )
   return t.arrowFunctionExpression([itemId, idxId], t.blockStatement(createEntryStmts))
 }
 
@@ -307,6 +368,11 @@ function buildUnwrap(expr: Expression): Expression {
 }
 
 function keyExprWith(options: KeyedListEntryArrowOptions, subject: Expression, idxSubject: Expression): Expression {
+  // A destructured row parameter has no single name to substitute. Its key
+  // function already binds the pattern, so apply it to the row.
+  if (!options.keyItemName && options.keyFn) {
+    return t.callExpression(t.cloneNode(options.keyFn, true), [subject, idxSubject])
+  }
   const keyExpr: Expression = options.substitutedKeyExpr
     ? t.cloneNode(options.substitutedKeyExpr, true)
     : options.keyItemName

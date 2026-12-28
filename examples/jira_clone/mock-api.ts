@@ -225,7 +225,7 @@ function parseBody(req: any): Promise<any> {
   })
 }
 
-export function mockApiMiddleware(server: ViteDevServer) {
+export function mockApiMiddleware(server: Pick<ViteDevServer, 'middlewares'>) {
   server.middlewares.use(async (req: any, res: any, next: any) => {
     const url = req.url || ''
     const method = req.method?.toUpperCase() || 'GET'

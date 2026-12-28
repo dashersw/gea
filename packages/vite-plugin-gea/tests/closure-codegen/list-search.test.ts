@@ -85,7 +85,7 @@ test('private list stores compile the same lookups and retain the original metho
     .replace('export class Work', 'class Work')
     .replace('get count() { return this.tasks.length }', 'active = false')
   const result = transformCompiledStoreModule(local)!
-  assert.match(result.code, /__rowProxy/)
+  assert.match(result.code, /__commitRows/)
   assert.equal(result.code.match(/findStoreRow\(/g)?.length, 2)
   assert.equal(result.ir?.runtimeBase, 'lean')
   assert.deepEqual(result.irs, [result.ir])
@@ -183,6 +183,8 @@ test('filtered counts read the list once, skip holes and stay reactive without a
     ...Object.keys(bindings),
     buildEvalPrelude() + code.replace('export default new Work()', 'return new Work()'),
   )(...Object.values(bindings))
+  // The second place is a hole.
+  // eslint-disable-next-line no-sparse-arrays
   work.tasks = [{ token: 1, active: true }, , { token: 3, active: true }, { token: 4, active: false }]
   const list = work.tasks
   const Native = globalThis.Proxy

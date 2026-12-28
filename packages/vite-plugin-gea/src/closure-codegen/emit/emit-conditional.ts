@@ -3,18 +3,27 @@ import type { Expression, Statement } from '@babel/types'
 import { t } from '../../utils/babel-interop.ts'
 
 import { collectBindings, type EmitContext } from './emit-context.ts'
+import { contentBranch } from './emit-content.ts'
 import { compileJsxToBlock } from './emit-core.ts'
 import { substituteBindings } from './emit-substitution.ts'
 import { buildMapBranchFn } from './emit-map-branch.ts'
 import type { Slot } from '../generator.ts'
 import { eagerTrackSkippedReads } from '../utils/path-helpers.ts'
-import { isJsxOrNullish } from '../generator/generator-jsx-helpers.ts'
+import { isJsxOrNullish, isListTernary } from '../generator/generator-jsx-helpers.ts'
 
 export function emitConditionalSlot(slot: Slot, stmts: Statement[], ctx: EmitContext): void {
   const anchorId = t.identifier('anchor' + slot.index)
 
   const condFn = t.arrowFunctionExpression([], eagerTrackSkippedReads(substituteBindings(slot.expr, ctx.bindings)))
   const mkTrue = buildBranchFn(slot.payload.mkTrue, ctx)
+  if (ctx.web) {
+    // One or two branches, before the anchor.
+    ctx.importsNeeded.add('conditionalAt')
+    const args = [anchorId, t.identifier(ctx.names.disposer), ctx.reactiveRoot, condFn, mkTrue]
+    if (slot.payload.mkFalse) args.push(buildBranchFn(slot.payload.mkFalse, ctx))
+    stmts.push(t.expressionStatement(t.callExpression(t.identifier('conditionalAt'), args)))
+    return
+  }
   if (!slot.payload.mkFalse) {
     ctx.importsNeeded.add('conditionalTruthy')
     stmts.push(
@@ -143,6 +152,16 @@ function buildBranchFn(branchExpr: any, ctx: EmitContext): Expression {
   //  2. `xs.map(item => <jsx/>)`: emit a wrapped keyed-list.
   //  3. Anything else: empty comment placeholder.
   const substituted = substituteBindings(branchExpr, ctx.bindings)
+  const listBranch =
+    t.isCallExpression(substituted) &&
+    t.isMemberExpression(substituted.callee) &&
+    !substituted.callee.computed &&
+    t.isIdentifier(substituted.callee.property, { name: 'map' }) &&
+    substituted.arguments.length >= 1 &&
+    (t.isArrowFunctionExpression(substituted.arguments[0]) || t.isFunctionExpression(substituted.arguments[0]))
+  // A browser build shows any other expression through the generic content
+  // slot, which follows what the expression reads.
+  if (ctx.web && !listBranch) return contentBranch(substituted as Expression, ctx)
   if (t.isIdentifier(substituted) || t.isMemberExpression(substituted)) {
     return t.arrowFunctionExpression(
       [t.identifier(ctx.names.disposer)],
@@ -180,7 +199,7 @@ function buildBranchFn(branchExpr: any, ctx: EmitContext): Expression {
 // JSX subtree.
 function isNestableConditionalExpression(node: t.Node): boolean {
   if (t.isConditionalExpression(node)) {
-    return isJsxOrNullish(node.consequent) || isJsxOrNullish(node.alternate)
+    return isJsxOrNullish(node.consequent) || isJsxOrNullish(node.alternate) || isListTernary(node)
   }
   if (t.isLogicalExpression(node) && node.operator === '&&') {
     return isJsxOrNullish(node.right)

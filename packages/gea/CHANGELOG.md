@@ -1,5 +1,29 @@
 # @geajs/core
 
+## 1.5.5
+
+### Patch Changes
+
+- **Stores follow the object and key that were read**: a binding depends on what it read, and a write tells the bindings that read that object and key, whichever field the object was reached through. An object has one value in a store, so `store.selected === store.items[0]` and `store.items.indexOf(item)` work, and a write through one reference updates what read the object through another. `Store`, compiled stores and list stores share this model. It fixes updates that were missed for an object held by two fields, an object moved between fields, a row written through a reference taken earlier and a getter that reads through other objects.
+- **`Map`, `Set` and `Date` in a store are followed**, with the objects inside a `Map` or `Set`. Frozen and sealed objects are followed too.
+- **A write that changes nothing updates nothing.** A binding that writes state it reads runs again until the state is at rest, at most 100 times in one update; then it is stopped and one error is reported.
+- **`silent()`**: a list goes on following its array after a silent change, and a binding that read an object or an array changed silently is brought up to date by the next ordinary write. `silent()` and `flushSync()` exist on every store kind.
+- **`observe()` handlers** receive the value the store hands out (`value === store.field`), hear only the writes made after they were registered, and receive `undefined` when their path ends early. A handler on a getter path runs for every change of the store. Several writes of one field of a plain `Store` in one turn give one record, with the first old value and the last new one.
+- **Six parts of the store runtime are in a build only when they are used**: `observe()` on a compiled store, `Map`/`Set`/`Date` in a store, frozen or sealed objects, `silent()`, the methods that change or search an array in a store, and `delete` and the questions about one key of an object in a store. `@geajs/vite-plugin` 1.5.5 adds each for every compiled module that names what it is for. A build whose only users are outside the compiled code needs the plugin's `runtime` option; without it the page throws an error that names the part and the option. A store that extends `Store` in a file the plugin does not compile has every part.
+- **Lists**: rows that share a key (the same object twice, or two objects with one id) are all shown and updated. Several list writes in one turn (two removals, a row removed, edited and put back, a swap with an edit) leave the page equal to a fresh render. `onItemSync` runs at the end of the update.
+- **Spread props**: `<Comp {...object} />` gives the component a prop for each key of the object and follows the object (#198).
+- **Components**: a value a component assigned to its own prop survives a parent expression that builds a new object each time it is read. Prop writes are applied with the other updates of the turn, not at once. Getters run with the store as `this`. `onAfterRender()` of a child runs once the child is in the page. A ref inside a condition is `null` while its element is not in the page. `Link` follows every one of its props.
+- **Expressions that throw during an update** show nothing; the rest of the page updates and the error is reported like an uncaught error. The first render still throws.
+- **Attributes**: `false`, `null` and `undefined` remove an attribute, except where `false` is a value of its own (`aria-*`, `data-*`, `contenteditable`, `draggable`, `spellcheck`). `checked`, `selected`, `indeterminate`, `muted` and `value` set the state of the control, in spreads too. MathML elements made in a branch or in rows are in their namespace.
+- **Styles**: a shorthand beside one of its longhands applies in the order written, and an element with no declaration left has no `style` attribute.
+- **Events**: every DOM event can be listened to, any `on*` attribute is a listener, and an event that does not bubble reaches the handler on its target. A handler expression follows the store (`click={store.editing ? save : edit}`).
+- **Text**: `true`, `false`, `null` and `undefined` as children show nothing.
+- **Array methods**: a mutating method taken off a store array (`const { push } = store.items`) still changes that array, and a `sort` comparator receives the store's values.
+- **Size**: the store runtime is larger and the router smaller. The todo example builds to 19.0 kB minified and 6.8 kB brotli (1.5.4: 17.9 kB and 6.1 kB), a counter with one store to 6.4 kB and 2.6 kB (6.4 kB and 2.5 kB), the router example to 19.1 kB and 6.7 kB (25.1 kB and 7.4 kB). The no-build `gea-runtime.js` carries every part of the store runtime: 23.3 kB, 9.5 kB gzipped (13.5 kB and 5.1 kB); `gea-router.js` is 12.6 kB, 5.0 kB gzipped (14.2 kB and 4.8 kB). A static component still compiles to DOM calls with no runtime.
+- **No-build router**: `gea-router.js` uses the runtime that `gea-runtime.js` loaded and brings none of its own. A handler passed to `router.observe()` is called, and `Link` and `RouterView` follow the stores of the page.
+- **Package files**: `dist` has one file for each module, so a production build takes only the modules an application uses.
+- Upgrade `@geajs/core` and `@geajs/vite-plugin` together to 1.5.5.
+
 ## 1.5.4
 
 ### Patch Changes

@@ -77,6 +77,22 @@ export function extractWalkAndKindsFromExprRootedAt(
       cur = cur.object
       continue
     }
+    if (propName === 'nextSibling') {
+      // `firstChild.nextSibling...`: the child that many steps after the first.
+      let count = 1
+      cur = cur.object
+      while (t.isMemberExpression(cur) && !cur.computed && t.isIdentifier(cur.property, { name: 'nextSibling' })) {
+        count++
+        cur = cur.object
+      }
+      if (!t.isMemberExpression(cur) || cur.computed || !t.isIdentifier(cur.property, { name: 'firstChild' })) {
+        return null
+      }
+      kinds.unshift({ child: count })
+      walk.unshift(count)
+      cur = cur.object
+      continue
+    }
     if (propName === 'firstElementChild') {
       kinds.unshift({ elem: 0 })
       walk.unshift(0)
@@ -101,6 +117,7 @@ export function rewriteWalksWithPrefixPiggyback(node: any, declWalks: { name: st
     (node.computed ||
       (t.isIdentifier(node.property) &&
         (node.property.name === 'firstChild' ||
+          node.property.name === 'nextSibling' ||
           node.property.name === 'firstElementChild' ||
           node.property.name === 'nextElementSibling')))
   ) {

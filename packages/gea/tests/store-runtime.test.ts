@@ -301,8 +301,8 @@ describe('Store – flushSync()', () => {
   })
 })
 
-describe('Store – cross-path proxy caching', () => {
-  it('same raw array reached via different props returns different proxies', () => {
+describe('Store – one value for an array reached through a field and through a getter', () => {
+  it('both reads give the same value, and a change through either reaches the observers of both', async () => {
     class Sub extends Store {
       items: any[] = [{ n: 1 }]
       get itemsView() {
@@ -312,8 +312,16 @@ describe('Store – cross-path proxy caching', () => {
     const s = new Sub()
     const a = (s as any).items
     const b = (s as any).itemsView
-    // Reads via different root props produce different proxy wrappers so
-    // mutations notify the correct root observer.
-    assert.notEqual(a, b)
+    assert.equal(a, b)
+    assert.equal(a[0], b[0])
+
+    const seen: string[] = []
+    s.observe('items', (_value, changes) => seen.push(...changes.map((c) => `items:${c.type}`)))
+    s.observe('itemsView', (_value, changes) => seen.push(...changes.map((c) => `view:${c.prop}:${c.type}`)))
+    b.push({ n: 2 })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    // What a getter returns is not followed: its observer receives the
+    // records of the fields of the store, as they were written.
+    assert.deepEqual(seen.sort(), ['items:append', 'view:items:append'])
   })
 })

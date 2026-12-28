@@ -28,6 +28,9 @@ async function compileSource(source: string, id: string, exportName: string, bin
   const compiledSource = `${buildEvalPrelude()}${code
     .replace(/^import .*;$/gm, '')
     .replace(/^import\s+[\s\S]*?from\s+['"][^'"]+['"];?\s*$/gm, '')
+    // A module that names what a part of the runtime is for calls for the part
+    // first. Every part is there already: see the helper.
+    .replace(/^__gea_link\w+\(\);$/gm, '')
     .replaceAll('import.meta.hot', 'undefined')
     .replaceAll('import.meta.url', '""')
     .replace(/export default class\s+/, 'class ')

@@ -11,6 +11,9 @@ function shimResizeObserver() {
     unobserve() {}
     disconnect() {}
   } as typeof ResizeObserver
+  // A machine starts in `onAfterRender`, with its elements in the page, and
+  // asks the window of those elements for the observer.
+  ;(window as unknown as { ResizeObserver: typeof ResizeObserver }).ResizeObserver = globalThis.ResizeObserver
   return () => {
     if (prev) globalThis.ResizeObserver = prev
     else delete (globalThis as unknown as { ResizeObserver?: typeof ResizeObserver }).ResizeObserver

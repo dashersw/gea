@@ -113,7 +113,8 @@ export function canUseLeanReactiveComponent(classDecl: ClassDeclaration): boolea
 export function canUseTinyReactiveComponent(classDecl: ClassDeclaration): boolean {
   if (!canUseLeanReactiveComponent(classDecl)) return false
   for (const member of classDecl.body.body as any[]) {
-    if (t.isClassMethod(member) && t.isIdentifier(member.key)) {
+    // A hook is one as a method or as a field that holds a function.
+    if ((t.isClassMethod(member) || t.isClassProperty(member)) && t.isIdentifier(member.key)) {
       if (member.key.name === 'created' || member.key.name === 'onAfterRender') return false
     }
     if (nodeContainsThisMember(member, 'id')) return false
@@ -447,6 +448,7 @@ export function rewriteFnComponent(fnDecl: any, parentCtx: EmitContext): void {
   const jsxRoot = (body[returnIdx] as any).argument
 
   const fnCtx = createEmitContext(t.identifier('props'), parentCtx.names)
+  fnCtx.web = parentCtx.web
   fnCtx.oneShotProps = parentCtx.directFnComponents?.has(fnName) === true
   const directParams = fnCtx.oneShotProps ? parentCtx.directFnComponentParams?.get(fnName) : undefined
   // Share the tpl/list counters with the parent so hoisted _tplN names don't collide

@@ -174,7 +174,8 @@ describe('generator: end-to-end emit for hello-world', () => {
     const { method, importsNeeded } = emitCreateTemplateMethod(spec, tplName)
 
     const code = generate(method).code
-    assert.match(code, /marker0 = root\.childNodes\[1\]/)
+    // The second child is reached from the first: no list of the children is made.
+    assert.match(code, /marker0 = root\.firstChild\.nextSibling;/)
     assert.match(code, /document\.createTextNode\(""\)/)
     assert.match(code, /marker0\.replaceWith\(t0\)/)
     assert.match(code, /reactiveTextValue\(t0, d, this, \["name"\]\)/)
@@ -365,14 +366,17 @@ describe('generator: structural slots (conditional, list, mount)', () => {
     const tplName = nextTemplateName()
     const { method, importsNeeded } = emitCreateTemplateMethod(spec, tplName)
     const code = generate(method).code
-    assert.match(code, /\b__kl_reconcile\s*=/)
-    assert.match(code, /subscribe\(__kl_root, \["items"\], __kl_reconcile\)/)
-    assert.ok(importsNeeded.has('subscribe'))
-    assert.doesNotMatch(code, /__kl_reconcile\(__kl_resolve\(\), changes\)/)
-    assert.match(code, /const __kl_container = parent0/)
+    // The list of the runtime shows it, which every such list of a page shares.
+    assert.match(code, /keyedListSimple\(\{/)
+    assert.ok(importsNeeded.has('keyedListSimple'))
+    assert.match(code, /path: \["items"\]/)
+    // It is no list by one field, and nothing of it is written out in place.
+    assert.doesNotMatch(code, /__kl_|\b(?:fieldRows|storeRows|itemRows)\(/)
+    assert.ok(!importsNeeded.has('fieldRows'))
+    // The list is the only child: it gets an anchor of its own.
+    assert.match(code, /parent0\.appendChild\(anchor0\)/)
     assert.doesNotMatch(code, /keyedListProp\(/)
     assert.match(code, /item\?\.id \?\? item \?\? idx/)
-    assert.ok(importsNeeded.has('GEA_DIRTY'))
   })
 
   it('<MyChild /> → mount slot', () => {
@@ -441,17 +445,15 @@ describe('generator: recursive lowering via EmitContext', () => {
     // named local (`__ki_L0`) before passing
     // specialized `createEntry` / `patchEntry` closures to the inline prop list.
     assert.match(methodCode, /__ki_L0 = \(item, idx, d\) => \{[\s\S]*const root = _tpl1_create\(\)/)
-    // Walk emission (element-chain temporarily disabled while isolating a
-    // saas-dashboard-jsdom OOM regression — emit.ts forces firstChild /
-    // childNodes[n] fallback). childNodes[0] is rewritten to `.firstChild`
-    // (faster getter; no live-NodeList allocation). Currently: directText
-    // text slot on `<li>{item.name}</li>` walks `root.firstChild`.
+    // Walk emission: each step is the child at an index, written as
+    // `.firstChild`, then `.nextSibling` for one of the next few. The
+    // directText text slot on `<li>{item.name}</li>` walks `root.firstChild`.
     assert.match(methodCode, /const __n = root\.firstChild/)
-    // Scalar-only text write: compiler now emits `__n.nodeValue = ${item.X ?? ''}`
-    // directly — the `__v && __v.nodeType` branch is gone (item-rooted text
-    // slots are assumed scalar; Node-typed slots should use `mount()`). Saves
-    // ~100ns per write on create AND update paths.
-    assert.match(methodCode, /__n\.nodeValue = `\$\{item\.name \?\? ""\}`/)
+    // Scalar-only text write, straight into the text node: item-rooted text
+    // slots are assumed scalar (a node goes through `mount()`). A boolean
+    // shows nothing, as `null` and `undefined` do.
+    assert.match(methodCode, /const __v = item\.name;/)
+    assert.match(methodCode, /__n\.nodeValue = __v === !!__v \? "" : `\$\{__v \?\? ""\}`/)
     // patchRow hoisted as `__kp_L0` — lazy-cached walk:
     assert.match(
       methodCode,

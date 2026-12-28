@@ -77,18 +77,26 @@ async function fixture(t: TestContext, template = ui) {
   const [{ default: Component }] = await loadRuntimeModules('direct-list')
   const bindings = mergeEvalBindings({})
   const code = await transformGeaSourceToEvalBody(source, '/depot.ts')
+  // The values that the stores hand out are made in the runtime. Count
+  // those made for a parcel, and for an array. A list reads its array
+  // through the store, so the array has its value from the first list on.
   const created: object[] = []
-  const counted = new Proxy(Proxy, {
+  const madeForRows = () => created.filter((made) => !Array.isArray(made))
+  const real = globalThis.Proxy
+  globalThis.Proxy = new real(real, {
     construct(target, args) {
-      created.push(args[0])
+      const made = args[0]
+      if (Array.isArray(made) || (made && 'code' in made)) created.push(made)
       return Reflect.construct(target, args)
     },
   })
+  t.after(() => {
+    globalThis.Proxy = real
+  })
   const depot = new Function(
     ...Object.keys(bindings),
-    'Proxy',
     '"use strict";\n' + buildEvalPrelude() + code.replace('export default __store', 'return __store'),
-  )(...Object.values(bindings), counted)
+  )(...Object.values(bindings))
   const Rack = await compileJsxComponent(template, '/Rack.tsx', 'Rack', { Component, depot })
   function render() {
     const app = new Rack()
@@ -104,11 +112,11 @@ async function fixture(t: TestContext, template = ui) {
       flags: () => cells('em'),
     }
   }
-  return { depot, render, created }
+  return { depot, render, created, madeForRows }
 }
 
-test('direct updates, indexed assignments, appends and removal avoid proxy construction until an item escapes', async (t) => {
-  const { depot, render, created } = await fixture(t)
+test('direct updates, indexed assignments, appends and removal make no value for a row until one escapes', async (t) => {
+  const { depot, render, created, madeForRows } = await fixture(t)
   const rack = render()
   assert.equal(depot.add(...parcels()), 5)
   await flushMicrotasks()
@@ -135,7 +143,7 @@ test('direct updates, indexed assignments, appends and removal avoid proxy const
   assert.equal(depot.dispatch(0)[0].code, 'c')
   await flushMicrotasks()
   assert.deepEqual(rack.labels(), ['a', 'e'])
-  assert.deepEqual(created, [])
+  assert.deepEqual(madeForRows(), [])
   const row = depot.first()
   row.mass = 31
   await flushMicrotasks()
@@ -144,20 +152,19 @@ test('direct updates, indexed assignments, appends and removal avoid proxy const
   rack.app.dispose()
 })
 
-test('a surviving list view regains direct delivery when the last other consumer leaves', async (t) => {
+test('a list over the field is told once for each round of writes, whoever else observes the store', async (t) => {
   const { depot, render } = await fixture(t)
   depot.parcels = parcels()
   const deliveries: string[] = []
-  const view = { patch: (_: unknown, batch: unknown[]) => deliveries.push(batch.length === 2 ? 'remove' : 'edit') }
-  const off = depot.observe('parcels', () => deliveries.push('ordinary'), GEA_PROXY_RAW, view)
+  const off = depot.observe('parcels', () => deliveries.push('list'), GEA_PROXY_RAW)
   const other = render()
   depot.increment()
   await flushMicrotasks()
-  assert.deepEqual(deliveries, ['ordinary'])
+  assert.deepEqual(deliveries, ['list'])
   other.app.dispose()
   depot.increment()
   await flushMicrotasks()
-  assert.deepEqual(deliveries, ['ordinary', 'edit'])
+  assert.deepEqual(deliveries, ['list', 'list'])
 
   const listener = () => deliveries.push('public')
   const stop = depot.observe('parcels', listener)
@@ -169,16 +176,20 @@ test('a surviving list view regains direct delivery when the last other consumer
   stop()
   depot.increment()
   await flushMicrotasks()
-  assert.deepEqual(deliveries, ['ordinary', 'edit', 'ordinary', 'root'])
+  // The handlers of the application are called before the page is brought up to date.
+  assert.deepEqual(deliveries, ['list', 'list', 'root', 'list'])
   root()
   depot.increment()
   await flushMicrotasks()
-  assert.equal(deliveries.at(-1), 'ordinary')
+  assert.deepEqual(deliveries.slice(4), ['list'])
   scalar()
   depot.dispatch(0)
   await flushMicrotasks()
-  assert.equal(deliveries.at(-1), 'remove')
+  assert.deepEqual(deliveries.slice(5), ['list'])
   off()
+  depot.increment()
+  await flushMicrotasks()
+  assert.equal(deliveries.length, 6)
 })
 
 test('a write after the last view unmounts does not produce records for future listeners', async (t) => {
@@ -207,41 +218,46 @@ test('a write after the last view unmounts does not produce records for future l
   next.app.dispose()
 })
 
-test('repeated writes to the same rows and field need one patch with final values', async (t) => {
+test('repeated writes to the same rows reach a list once, with the rows as they stand', async (t) => {
   const { depot } = await fixture(t)
   depot.parcels = parcels()
   const deliveries: unknown[] = []
-  const view = {
-    patch(_: unknown, edits: unknown[]) {
-      const field = edits[0] as string
-      const values = []
-      for (let i = 1; i < edits.length; i += 3) values.push((edits[i] as Record<string, unknown>)[field])
-      deliveries.push(values)
-    },
-  }
-  const off = depot.observe('parcels', () => deliveries.push('ordinary'), GEA_PROXY_RAW, view)
+  const off = depot.observe(
+    'parcels',
+    (rows: any[], changes: any[]) =>
+      deliveries.push([rows.map((row) => row.mass), [...new Set(changes.map((c) => c.row.code))]]),
+    GEA_PROXY_RAW,
+  )
   depot.increment()
   depot.incrementAlias()
   depot.increment()
   assert.deepEqual(deliveries, [])
   await flushMicrotasks()
-  assert.deepEqual(deliveries, [[4, 5, 6, 7, 8]])
+  assert.deepEqual(deliveries, [
+    [
+      [4, 5, 6, 7, 8],
+      ['a', 'b', 'c', 'd', 'e'],
+    ],
+  ])
   depot.weigh()
   depot.weigh()
   await flushMicrotasks()
-  assert.deepEqual(deliveries[1], [20, 32])
+  assert.deepEqual(deliveries[1], [
+    [4, 20, 6, 7, 32],
+    ['b', 'e'],
+  ])
   off()
 })
 
-test('a late public observer receives each previous and next value across repeated batches', async (t) => {
+test('a handler of the application receives each previous and next value across repeated rounds of writes', async (t) => {
   const { depot, render } = await fixture(t)
   depot.parcels = parcels()
   const rack = render()
   const records: any[] = []
-  depot.weigh()
-  depot.weigh()
-  depot.weigh()
   const off = depot.observe('parcels', (_: unknown, changes: any[]) => records.push(...changes))
+  depot.weigh()
+  depot.weigh()
+  depot.weigh()
   assert.equal(records.length, 0)
   await flushMicrotasks()
   assert.deepEqual(
@@ -262,6 +278,23 @@ test('a late public observer receives each previous and next value across repeat
     assert.deepEqual(c.pathParts, ['parcels'])
   }
   assert.deepEqual(rack.amounts(), ['1', '16', '3', '4', '40'])
+
+  // A handler hears of what is written after it was passed to `observe`,
+  // whatever observed the store before it.
+  const later: any[] = []
+  depot.weigh()
+  const stop = depot.observe('parcels', (_: unknown, changes: any[]) => later.push(...changes))
+  depot.weigh()
+  await flushMicrotasks()
+  assert.deepEqual(
+    later.map((c) => [c.row.code, c.previousValue, c.newValue]),
+    [
+      ['b', 32, 64],
+      ['e', 80, 160],
+    ],
+  )
+  assert.equal(records.length, 10)
+  stop()
   off()
   rack.app.dispose()
 })
@@ -291,13 +324,13 @@ test('equal-sized edits to disjoint rows, mixed writes and removal keep every vi
   second.app.dispose()
 })
 
-test('a late observer receives complete update and removal records in mutation order', async (t) => {
+test('a handler of the whole store receives complete update and removal records in mutation order', async (t) => {
   const { depot, render } = await fixture(t)
   depot.parcels = parcels()
   const rack = render()
   const log: any[][] = []
-  depot.weigh()
   depot.observe('', (_: unknown, changes: any[]) => log.push(changes))
+  depot.weigh()
   depot.dispatch(1)
   assert.equal(log.length, 0)
   await flushMicrotasks()
@@ -402,14 +435,14 @@ test('mixed edits and reorders update every view of a row with a reactive expres
   b.app.dispose()
 })
 
-test('disposing a view with an edit pending preserves the record for a late observer', async (t) => {
+test('disposing a view with an edit pending leaves the record for a handler of the application', async (t) => {
   const { depot, render } = await fixture(t)
   depot.parcels = parcels()
   const rack = render()
-  depot.dispatch(0)
-  rack.app.dispose()
   const log: any[] = []
   depot.observe('parcels', (_: unknown, changes: any[]) => log.push(...changes))
+  depot.dispatch(0)
+  rack.app.dispose()
   await flushMicrotasks()
   assert.equal(log.length, 1)
   assert.deepEqual([log[0].type, log[0].start, log[0].count], ['remove', 0, 1])
@@ -449,7 +482,7 @@ for (const value of ['n.mass', 'String(n.mass)']) {
 }
 
 test('for-of loops handle flags, increments, parameters and partial writes on error', async (t) => {
-  const { depot, render, created } = await fixture(t)
+  const { depot, render, madeForRows } = await fixture(t)
   const items = parcels()
   depot.parcels = items
   const rack = render()
@@ -462,7 +495,7 @@ test('for-of loops handle flags, increments, parameters and partial writes on er
   depot.reverseReady()
   await flushMicrotasks()
   assert.ok(items.every((item) => item.ready))
-  assert.deepEqual(created, [])
+  assert.deepEqual(madeForRows(), [])
   Object.defineProperty(items[2], 'mass', { writable: false })
   assert.throws(() => depot.increment(), TypeError)
   await flushMicrotasks()
@@ -596,7 +629,7 @@ test('an iterator-only store omits index handling and assigning a value skips th
 })
 
 test('shared handlers keep writes reactive and do not expose raw row references', async (t) => {
-  const { depot, created } = await fixture(t)
+  const { depot, created, madeForRows } = await fixture(t)
   const [{ default: Component }] = await loadRuntimeModules('direct-write')
   const escaped: unknown[] = []
   depot.save = (item: unknown) => escaped.push(item)
@@ -622,7 +655,7 @@ test('shared handlers keep writes reactive and do not expose raw row references'
   app.render(root)
   const button = root.querySelectorAll('button')[1]
   assert.equal(button.textContent, '2')
-  assert.deepEqual(created, [])
+  assert.deepEqual(madeForRows(), [])
   button.click()
   await flushMicrotasks()
   assert.equal(button.textContent, '3')
@@ -971,7 +1004,9 @@ test('connecting a custom element in a batch can inspect all its sibling rows', 
   rack.app.dispose()
 })
 
-test('plain keyed rows insert directly on mount and append without disturbing adjacent content', async (t) => {
+// A list that stands beside other content is shown by the list of the
+// runtime: the rows that come go in together, before what follows the list.
+test('keyed rows beside other content mount and append without disturbing it', async (t) => {
   const view = ui.replace('</ol>', '<li>summary</li></ol>')
   const { depot, render } = await fixture(t, view)
   const rows = parcels()
@@ -988,7 +1023,8 @@ test('plain keyed rows insert directly on mount and append without disturbing ad
   }
   depot.add(...rows.slice(2))
   await flushMicrotasks()
-  assert.deepEqual(inserted, [1, 1, 1])
+  // One fragment with the three rows.
+  assert.deepEqual(inserted, [11])
   assert.equal(list.firstElementChild, first)
   assert.equal(list.lastElementChild, summary)
   assert.deepEqual(rack.labels(), ['a', 'b', 'c', 'd', 'e'])
@@ -1018,9 +1054,10 @@ test('plain rows clone fully populated text even with pending field bits and use
   depot.add(second, { code: 'ash', mass: null, ready: undefined })
   await flushMicrotasks()
   assert.equal(models.size, 1)
+  // A boolean shows nothing, as `null` and `undefined` do. A number shows, 0 included.
   assert.deepEqual(texts, [
-    ['oak', '2', 'true', 'send'],
-    ['<elm>', '0', 'false', 'send'],
+    ['oak', '2', '', 'send'],
+    ['<elm>', '0', '', 'send'],
     ['ash', '', '', 'send'],
   ])
   assert.deepEqual(rack.labels(), ['oak', '<elm>', 'ash'])

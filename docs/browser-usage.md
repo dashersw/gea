@@ -2,7 +2,7 @@
 
 Gea can be used directly in the browser without any build tools, bundlers, or package managers. Load the runtime from a CDN and start writing components in a plain `<script>` tag.
 
-The no-build browser globals are ~4.1 kb gzipped for `gea-runtime.js`, plus ~4.7 kb for `gea-router.js` when routing is needed.
+The no-build browser globals are ~9.5 kb gzipped for `gea-runtime.js`, plus ~5.0 kb for `gea-router.js` when routing is needed.
 
 ## Quick Start
 
@@ -257,7 +257,7 @@ Babel Standalone adds **~200 kb gzipped** to the page. This is fine for prototyp
 
 | | Browser (no build) | Browser + Babel | Vite (compiled) |
 |---|---|---|---|
-| Bundle size | ~4.1 kb runtime global, +~4.7 kb router global | ~204 kb + runtime global | 121 B brotli hello world, 4.9 kb brotli todo JS, ~7.3 kb with router |
+| Bundle size | ~9.5 kb runtime global, +~5.0 kb router global | ~204 kb + runtime global | 121 B brotli hello world, 4.9 kb brotli todo JS, ~7.3 kb with router |
 | JSX | No (template literals) | Yes | Yes |
 | Automatic reactivity | No (manual `observe()`) | No (manual `observe()`) | Yes (compiler-generated) |
 | Build step | None | None | Vite |

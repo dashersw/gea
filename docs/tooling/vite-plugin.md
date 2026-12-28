@@ -8,7 +8,7 @@
 npm install -D @geajs/vite-plugin
 ```
 
-Requires `vite` ^7.3.1 as a peer dependency.
+Requires `vite` ^8.0.0 as a peer dependency.
 
 ## Configuration
 
@@ -23,6 +23,35 @@ export default defineConfig({
 ```
 
 No options are needed. The plugin handles everything automatically.
+
+### Options
+
+| Option | Type | Description |
+| --- | --- | --- |
+| `runtime` | `('observe' \| 'collections' \| 'frozen' \| 'silent' \| 'methods' \| 'keys')[] \| 'all'` | Parts of the store runtime to keep in the build when no compiled module names them. See below. |
+
+Six parts of the store runtime are carried by a build only when the application uses them. The plugin adds a part for every module it compiles that names what the part is for, so an application that uses one in its own code needs no option.
+
+| Part | What it is for | Added for a module that contains |
+| --- | --- | --- |
+| `observe` | `store.observe(path, handler)` on a compiled store | the word `observe` |
+| `collections` | a `Map`, a `Set` or a `Date` in a store | `new Map`, `new Set`, `new Date`, a class that extends one of them, `Map.groupBy` or `structuredClone` |
+| `frozen` | an object in a store that is frozen or sealed, or that has a key defined with `Object.defineProperty` | `freeze`, `seal`, `preventExtensions`, `defineProperty` or `defineProperties` |
+| `silent` | `store.silent(fn)` | the word `silent` |
+| `methods` | a method that changes an array in a store or searches it: `push`, `pop`, `shift`, `unshift`, `splice`, `sort`, `reverse`, `indexOf`, `lastIndexOf`, `includes` | one of those names, or an import of a package |
+| `keys` | `delete` of a key of an object in a store, and `Object.hasOwn`, `hasOwnProperty` or `Object.getOwnPropertyDescriptor` asked of one | `delete`, `hasOwn`, `hasOwnProperty`, `getOwnPropertyDescriptor`, `propertyIsEnumerable` or `deleteProperty`, or an import of a package |
+
+Name a part in `runtime` when only code the plugin does not compile needs it: a script loaded apart from the bundle, the browser console, or a dependency in `node_modules` that calls `observe` on your store or hands the application a `Map`. `'all'` keeps every part.
+
+```ts
+export default defineConfig({
+  plugins: [geaPlugin({ runtime: ['observe', 'collections'] })]
+})
+```
+
+A page that needs a part its build left out throws an error that names the part and this option. Nothing is skipped silently.
+
+A store that extends `Store` from `@geajs/core` in a file the plugin does not compile always has every part.
 
 ## What It Does
 
@@ -85,3 +114,19 @@ The plugin also adds `gea-env.d.ts` to the `compilerOptions.types` array for add
 ### Virtual Module
 
 The plugin provides `virtual:gea-reconcile` — an internal module used for keyed list reconciliation.
+
+## Building a Component Library
+
+A library of Gea components leaves `@geajs/core` to the application that uses it. Mark `@geajs/core` and its subpaths external in the library's build and list `@geajs/core` as a peer dependency:
+
+```ts
+// tsdown.config.ts
+export default defineConfig({
+  plugins: [geaPlugin()],
+  deps: { neverBundle: ['@geajs/core', /^@geajs\/core\//] }
+})
+```
+
+The compiled components then import the helpers they call from `@geajs/core/compiler-runtime`, by name, and the application's bundler resolves them to the one copy of the runtime that its own stores and components use. A library must not carry a copy of the runtime: a binding follows a value through the runtime that made it, so a second copy would not update when the application's state changes.
+
+A library built this way needs a version of `@geajs/core` at least as new as the plugin that compiled it. State that in the peer range.

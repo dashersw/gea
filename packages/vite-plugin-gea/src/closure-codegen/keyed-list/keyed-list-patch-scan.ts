@@ -10,12 +10,15 @@ export interface PatchRowPlan {
   initStmts: Statement[]
   keep: Statement[]
   deadBindings: Set<string>
+  /** Runtime helpers the writes call. */
+  helpers: Set<string>
 }
 
 export function collectPatchRowPlan(
   block: BlockStatement,
   itemName: string,
   capturePatchTargets: boolean,
+  web: boolean,
 ): PatchRowPlan {
   const walks = new Map<string, number[]>()
   const walkKindsMap = new Map<string, WalkKind[]>()
@@ -39,7 +42,13 @@ export function collectPatchRowPlan(
   }
 
   const nonDirectTextWalks = collectNonDirectTextWalks(block)
-  const plan: PatchRowPlan = { writes: new Map(), initStmts: [], keep: [], deadBindings: new Set() }
+  const plan: PatchRowPlan = {
+    writes: new Map(),
+    initStmts: [],
+    keep: [],
+    deadBindings: new Set(),
+    helpers: new Set(),
+  }
   const stashSlots = new Map<string, number>()
 
   for (const stmt of block.body) {
@@ -72,11 +81,13 @@ export function collectPatchRowPlan(
       nonDirectTextWalks,
       stashSlots,
       capturePatchTargets,
+      web,
     })
     if (result.kind === 'keep') plan.keep.push(stmt)
     else if (result.kind === 'write') {
       plan.writes.set(result.patchStmt, result.field)
       plan.initStmts.push(result.initStmt)
+      for (const helper of result.helpers) plan.helpers.add(helper)
       for (const name of result.deadBindings) plan.deadBindings.add(name)
     }
   }
@@ -87,6 +98,16 @@ export function collectPatchRowPlan(
 function collectNonDirectTextWalks(block: BlockStatement): Set<string> {
   const nonDirectTextWalks = new Set<string>()
   for (const stmt of block.body) {
+    // `const t0 = textAt(marker0)`: the runtime puts the text where the marker stands.
+    if (t.isVariableDeclaration(stmt)) {
+      for (const d of stmt.declarations) {
+        const init = d.init
+        if (!t.isCallExpression(init) || !t.isIdentifier(init.callee, { name: 'textAt' })) continue
+        const marker = init.arguments[0]
+        if (t.isIdentifier(marker)) nonDirectTextWalks.add(marker.name)
+      }
+      continue
+    }
     if (!t.isExpressionStatement(stmt) || !t.isCallExpression(stmt.expression)) continue
     const call = stmt.expression
     if (!t.isMemberExpression(call.callee) || !t.isIdentifier(call.callee.property, { name: 'replaceWith' })) continue
