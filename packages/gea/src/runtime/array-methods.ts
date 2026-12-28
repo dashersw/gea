@@ -2,6 +2,10 @@ import { ALL, keptOf, type Kept } from './kept'
 import { links } from './links'
 import { behind, isArray, same } from './store-helpers'
 
+// See `page`: the compiler puts the answer in place of the name, so it is named where it is asked.
+declare const __GEA_WRITES__: unknown
+declare const __GEA_ARRAY_CHANGES__: unknown
+
 type Method = (this: unknown, ...args: unknown[]) => unknown
 
 // The methods of an array that put rows in, take rows out, put them in
@@ -13,10 +17,10 @@ type Method = (this: unknown, ...args: unknown[]) => unknown
 // the same methods run on the value like any other method of an array, as
 // reads and writes of its places, and every write is told on its own.
 //
-// A build carries this part where a module names one of these methods: see
-// the compiler's `runtime` option. The part reaches the rest of the store
-// runtime through `links`, so a build that names a method and has no value
-// of the stores carries the part alone.
+// A build carries this part where a module of it, or one of its
+// dependencies, names one of these methods. The part reaches the rest of
+// the store runtime through `links`, so a build that names a method and has
+// no value of the stores carries the part alone.
 
 const natives = Array.prototype as unknown as Record<string, Method>
 
@@ -41,7 +45,14 @@ function mutate(obj: unknown[], k: Kept | undefined, name: string, args: unknown
       ? was.some((value, i) => !same(value, obj[i]))
       : obj.length !== before || (name === 'splice' && (result as unknown[]).length))
   ) {
-    links.tell!(k, ALL, { obj, method: name, before, after: obj.length, args, result })
+    links.tell!(
+      k,
+      ALL,
+      // What the method did, for whoever is called at the write itself: see `slots`.
+      typeof __GEA_WRITES__ === 'undefined' || !!__GEA_WRITES__
+        ? { obj, method: name, before, after: obj.length, args, result }
+        : undefined!,
+    )
   }
   return result
 }
@@ -59,7 +70,14 @@ export function storeCall(list: object, name: string, args: unknown[]): unknown 
 /** The value of an array gives these methods from now on. */
 export function linkMethods(): void {
   links.method ??= (k, name, val) => {
-    const changes = /^(push|pop|shift|unshift|splice|sort|reverse)$/.test(name)
+    // A build where no module names a method that changes an array, the
+    // application's own or a dependency's, has nothing that calls one. What
+    // is called from outside the build runs on the array like any other of
+    // its methods: the change is then made of writes to its places, as it
+    // is without this part.
+    const changes =
+      (typeof __GEA_ARRAY_CHANGES__ === 'undefined' || !!__GEA_ARRAY_CHANGES__) &&
+      /^(push|pop|shift|unshift|splice|sort|reverse)$/.test(name)
     if (val !== natives[name] || !(changes || /^(indexOf|lastIndexOf|includes)$/.test(name))) return val
     // `this` is whoever the call was made on. A method that is called on
     // nothing, `const { push } = store.items; push(row)`, runs on the array it

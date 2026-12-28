@@ -27,9 +27,11 @@ import { track } from './with-tracking'
 // Two kinds of object need more than that, and a build carries the part of
 // the runtime for each only where the page can have one: a Map, a Set or a
 // Date (`held-objects`), and an object that is frozen, sealed or has a key
-// that cannot be written (`closed`). Each names itself in `links`. Where a
-// page comes to have such an object without the part for it, the read
-// throws and says which part is missing: nothing goes unfollowed silently.
+// that cannot be written (`closed`). Each names itself in `links`. The
+// compiler reads every module of a build, the application's own and those
+// of its dependencies, for what makes such an object. One that comes all
+// the same, from outside the build, is handed out and kept as it is, like
+// any object that is no plain one.
 
 // See `page`: the compiler puts the answer in place of the name, so it is named where it is asked.
 declare const __GEA_LIST_STORES__: unknown
@@ -40,6 +42,7 @@ declare const __GEA_STORE_CLASS__: unknown
 declare const __GEA_ARRAY_STORES__: unknown
 declare const __GEA_OBSERVE__: unknown
 declare const __GEA_SSR__: unknown
+declare const __GEA_WRITES__: unknown
 
 export type Bag = Record<PropertyKey, unknown>
 export type Method = (this: unknown, ...args: unknown[]) => unknown
@@ -72,13 +75,13 @@ export function handOut<V>(val: V): V {
 }
 
 // `val` is no plain object. A Map, a Set or a Date is given to the part of
-// the runtime for them. Anything else is handed out and kept as it is.
+// the runtime for them, in a build that has it. Anything else is handed out
+// and kept as it is.
 function other(val: object, kept?: number): object {
   if (typeof __GEA_HELD__ === 'undefined' || !!__GEA_HELD__) {
     const part = kept ? links.reports : links.held
     if (PAGE || part) return part!(val) as object
   }
-  if (val instanceof Map || val instanceof Set || val instanceof Date) missing('collections')
   return val
 }
 
@@ -124,7 +127,8 @@ export function assign(
   const old = obj[prop]
   // The key came to be. Not said of an array, which is one slot.
   let add: boolean | undefined
-  // The length of an array was written: it can have lost what stood past its new end.
+  // The length of an array was written: it can have lost what stood past its
+  // new end. For whoever is called at the write itself: see `slots`.
   let result: boolean | undefined
   // What is written over itself is no change.
   if (had && same(old, value)) {
@@ -139,10 +143,19 @@ export function assign(
     // An object that nothing read through a store has no reader: only a list store can show it.
     if (!k && !(!PAGE && (typeof __GEA_LIST_STORES__ === 'undefined' || !!__GEA_LIST_STORES__) && listStores.length))
       return
-    if (array) result = prop === 'length'
-    else add = !had
+    if (array) {
+      if (typeof __GEA_WRITES__ === 'undefined' || !!__GEA_WRITES__) result = prop === 'length'
+    } else add = !had
   }
-  tell(k, array ? ALL : prop, { obj, key: prop, old, value, add, result }, add)
+  tell(
+    k,
+    array ? ALL : prop,
+    // What the write was, where a build has someone to hand it to.
+    typeof __GEA_WRITES__ === 'undefined' || !!__GEA_WRITES__
+      ? { obj, key: prop, old, value, add, result }
+      : undefined!,
+    add,
+  )
 }
 
 // ── The value ───────────────────────────────────────────────────────────
@@ -188,7 +201,7 @@ traps.get = function (this: Kept, t: object, prop: string | symbol, receiver: un
     return (typeof __GEA_METHODS__ === 'undefined' || !!__GEA_METHODS__) && (PAGE || links.method)
       ? links.method!(this, prop, val as Method)
       : /ndexOf|includes/.test(prop)
-        ? missing('methods')
+        ? missing(prop)
         : val
   }
   // A method of a store or a component runs with it as `this`, wherever it is called from.
@@ -217,11 +230,11 @@ traps.set = function (this: Kept, _t: object, prop: string | symbol, value: unkn
   // the getter or the setter a key has, wherever in the classes it is.
   const cls = obj as unknown as Record<'__lookupGetter__' | '__lookupSetter__', (key: string) => unknown>
   if (this.root && !d && (cls.__lookupGetter__(prop) || cls.__lookupSetter__(prop))) {
-    return (
-      Reflect.set(obj, prop, value, receiver) ||
-      PAGE ||
-      ((typeof __GEA_STORE_CLASS__ === 'undefined' || !!__GEA_STORE_CLASS__) && this.root === 2)
-    )
+    const done = Reflect.set(obj, prop, value, receiver)
+    // Only a store of another class answers for a write that was not taken.
+    return PAGE || typeof __GEA_STORE_CLASS__ === 'undefined' || !!__GEA_STORE_CLASS__
+      ? done || PAGE || this.root === 2
+      : done
   }
   assign(obj, this, prop, value, this.arr ? undefined : !!d)
   return true
@@ -229,8 +242,8 @@ traps.set = function (this: Kept, _t: object, prop: string | symbol, value: unkn
 
 // A key is deleted, or asked about by itself (`hasOwn`, its descriptor), by
 // the part `key-traps`: a build carries it where a module does one of the
-// two. A page that deletes without the part is told so.
-if (!PAGE) traps.deleteProperty = (): boolean => missing('keys')
+// two. See `missing`.
+if (!PAGE) traps.deleteProperty = (): boolean => missing('delete')
 
 traps.has = function (this: Kept, _t: object, prop: string | symbol): boolean {
   if (typeof prop !== 'symbol') track(this, this.arr ? ALL : KEYS)
@@ -242,27 +255,33 @@ traps.ownKeys = function (this: Kept): (string | symbol)[] {
   return ownKeys(this.obj)
 }
 
-// A store or a component defines the fields its class declares. A field
-// that is defined once something reads the store, a key of any other
-// object that is defined, an object that is closed through its value: the
-// part of the runtime for such objects puts its own traps here. See `closed`.
+// A store or a component defines the fields its class declares. A key of
+// any other object that is defined, a key that is fixed, an object that is
+// closed through its value: the part of the runtime for such objects puts
+// its own traps here. See `closed`.
 traps.defineProperty = function (this: Kept, _t: object, prop: string | symbol, descriptor: PropertyDescriptor) {
-  // A field its class declares: nothing reads the store or the component yet.
   // The part for closed objects has a trap of its own in place of this one.
   if (PAGE) return false
-  if (
-    !this.root ||
-    this.by ||
-    this.all ||
-    ((typeof __GEA_OBSERVE__ === 'undefined' || !!__GEA_OBSERVE__) && this.watch)
-  )
-    return missing('frozen')
+  if (!this.root) return missing('defineProperty')
+  const obj = this.obj
+  // Something reads the store or the component already: a class that
+  // another one extends can be read before the fields of the other are
+  // declared. Whoever read the field is told, as of a write to it.
+  const read =
+    typeof prop !== 'symbol' &&
+    (this.by || this.all || ((typeof __GEA_OBSERVE__ === 'undefined' || !!__GEA_OBSERVE__) && this.watch))
+  const before = read ? describe(obj, prop) : undefined
   if ('value' in descriptor) descriptor.value = taken(descriptor.value)
-  return Reflect.defineProperty(this.obj, prop, descriptor)
+  const done = Reflect.defineProperty(obj, prop, descriptor)
+  if (done && read) {
+    const add = !before
+    tell(this, prop, { obj, key: prop, old: before?.value, value: descriptor.value, add, defined: true }, add)
+  }
+  return done
 }
 
 traps.preventExtensions = function (): boolean {
-  return !PAGE && missing('frozen')
+  return !PAGE && missing('freeze')
 }
 
 // The value every store hands out for the object of `k`: made over the
@@ -271,12 +290,12 @@ export function standIn(k: Kept, copy?: boolean): object {
   const obj = k.obj
   let t = obj
   // An object that is closed, or has a key that is fixed and holds an object.
-  if (copy || !extensible(obj) || ((typeof __GEA_CLOSED__ === 'undefined' || !!__GEA_CLOSED__) && links.fixed?.(obj)))
-    t = k.copy = (
-      PAGE
-        ? links.copy!
-        : ((typeof __GEA_CLOSED__ === 'undefined' || !!__GEA_CLOSED__) && links.copy) || missing('frozen')
-    )(obj)
+  if (copy || !extensible(obj) || ((typeof __GEA_CLOSED__ === 'undefined' || !!__GEA_CLOSED__) && links.fixed?.(obj))) {
+    // One that came from outside the build, to a build without the part for
+    // such objects: it is handed out as it is.
+    if (!PAGE && !((typeof __GEA_CLOSED__ === 'undefined' || !!__GEA_CLOSED__) && links.copy)) return (k.proxy = obj)
+    t = k.copy = links.copy!(obj)
+  }
   return (k.proxy = new Proxy(t, k))
 }
 

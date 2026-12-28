@@ -13,6 +13,8 @@ declare const __GEA_OBSERVE__: unknown
 declare const __GEA_METHODS__: unknown
 declare const __GEA_AFTER_RENDER__: unknown
 declare const __GEA_FIELD_ROWS__: unknown
+declare const __GEA_WRITES__: unknown
+declare const __GEA_LATE__: unknown
 
 // The one way anything in the runtime follows a change: a reader subscribes
 // to a slot of an object, and a write to that slot tells it.
@@ -29,6 +31,13 @@ declare const __GEA_FIELD_ROWS__: unknown
 // when the code that wrote is done: in a microtask, or when `flush` is
 // called. A reader with `now` is called at the write itself instead, with
 // the write: a list and `observe` use it to note what happened.
+//
+// Only such a reader looks at what the write was. A build that has none,
+// and nothing else that asks (a store that writes silently, a list store),
+// does not put the write together where a field, an array or a row is
+// written: see `__GEA_WRITES__` in `page`. The compiler finds such a
+// reader by how it is written, so each one is given its hook as a method,
+// a key or an assignment of that name, written out. No comment spells one.
 //
 // A store can write silently, so that no reader runs: see `silent`. That is
 // a part of the runtime a build carries only where something asks for it.
@@ -99,12 +108,14 @@ export function keep(obj: object, root?: number): Kept {
 
 let queue: Sub[] = []
 // What runs once the readers that were told have all run: see `enqueue`.
+// Only the hook of a list asks for it (`listSync`), and a build without one
+// has the one queue: see `__GEA_LATE__` in `page`.
 let last: Sub[] = []
 let scheduled = false
 
 function one(sub: Sub, w: Write, silent: number): void {
   if ((typeof __GEA_SILENT__ === 'undefined' || !!__GEA_SILENT__) && silent) links.hushed!(sub, w, silent)
-  else if (sub.now) sub.now(w)
+  else if ((typeof __GEA_WRITES__ === 'undefined' || !!__GEA_WRITES__) && sub.now) sub.now(w)
   else enqueue(sub)
 }
 
@@ -183,7 +194,7 @@ export function rowsWritten(batch: unknown[]): void {
 export function enqueue(sub: Sub, late?: boolean): void {
   if (sub.queued || sub.dead) return
   sub.queued = true
-  ;(late ? last : queue).push(sub)
+  ;((typeof __GEA_LATE__ === 'undefined' || !!__GEA_LATE__) && late ? last : queue).push(sub)
   if (!scheduled) {
     scheduled = true
     queueMicrotask(flush)
@@ -192,7 +203,7 @@ export function enqueue(sub: Sub, late?: boolean): void {
 
 /** True when something waits to be run. */
 export function pending(): boolean {
-  return queue.length + last.length > 0
+  return typeof __GEA_LATE__ === 'undefined' || !!__GEA_LATE__ ? queue.length + last.length > 0 : queue.length > 0
 }
 
 // How often one reader runs in a flush before it is taken to be told
@@ -245,7 +256,7 @@ export function flush(readersOnly?: boolean): void {
   try {
     while (pending()) {
       let told = queue
-      if (told.length) queue = []
+      if (!(typeof __GEA_LATE__ === 'undefined' || !!__GEA_LATE__) || told.length) queue = []
       else {
         told = last
         last = []

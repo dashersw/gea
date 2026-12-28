@@ -7,6 +7,7 @@ declare const __GEA_LIST_STORES__: unknown
 declare const __GEA_ROW_CLICKS__: unknown
 declare const __GEA_SLOTS__: unknown
 import { GEA_DOM_ITEM } from './keyed-list-symbols'
+import { define, describe } from './store-helpers'
 
 /**
  * The single per-document listener behind every delegate helper.
@@ -139,13 +140,13 @@ function clickHandler(node: EventTarget): Handler | undefined {
 }
 
 function shadow(event: Event, key: string, value: unknown, writable = false) {
-  const previous = Object.getOwnPropertyDescriptor(event, key)
-  Object.defineProperty(event, key, { configurable: true, writable, value })
+  const previous = describe(event, key)
+  define(event, key, { configurable: true, writable, value })
   return previous
 }
 
 function restore(event: Event, key: string, previous: PropertyDescriptor | undefined) {
-  if (previous) Object.defineProperty(event, key, previous)
+  if (previous) define(event, key, previous)
   else Reflect.deleteProperty(event, key)
 }
 

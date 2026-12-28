@@ -68,8 +68,6 @@ A place in the page that writes to something it reads, such as `{store.renders++
 
 A function is a value too: assigning one to a field updates what reads the field, an event handler included.
 
-`Map`, `Set` and `Date` support, frozen objects, `observe()` and `silent()` are parts of the runtime that a build includes only when a module of the application uses them. If only code that the Vite plugin does not compile needs one, the page throws an error that names it and the option that adds it: see [Vite Plugin](../tooling/vite-plugin.md#options).
-
 ## One Value for One Object
 
 A store hands out one value for an object or an array, wherever you read it: in a field, in a second field that holds it too, from a getter, in a list row, in the props of a child component, in another store.
@@ -170,8 +168,6 @@ A handler is called in a microtask after the writes, once for all of them, and h
 The value a handler is called with is the one the store hands out: inside `store.observe('user', (user) => …)`, `user === store.user`. A handler of a nested path is called with `undefined` when the path ends early, as after `store.user = null` for `'user.profile.name'`.
 
 Several writes of one field of a plain `Store` in one turn give one change record: its `previousValue` is what the field had before the first write, its `newValue` what it has after the last.
-
-A build includes `observe` for compiled stores when a module of the application names it. If the only callers are outside the code the Vite plugin compiles, pass `geaPlugin({ runtime: ['observe'] })`: see [Vite Plugin](../tooling/vite-plugin.md#options).
 
 ## silent(fn)
 

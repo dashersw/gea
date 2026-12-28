@@ -6,12 +6,14 @@ import { listStoreFieldOf } from './closure-codegen/transform/list-store-imports
 import { transformDottedObserveCalls } from './closure-codegen/transform/transform-observe-paths.ts'
 import { transformStaticRootMount } from './closure-codegen/transform/transform-static-root-mount.ts'
 import { minifyGeaSymbolForKeys } from './symbol-key-minify.ts'
-import { keepsCollection } from './keeps-collection.ts'
 import { createHash } from 'node:crypto'
 import { dirname, posix, relative, resolve, sep } from 'node:path'
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import type { GeaIrBundleV1, GeaIrComponent, GeaIrModule, GeaIrStore } from './closure-codegen/ir.ts'
+import { BUILD_FLAGS, LIST_STORE } from './build-flags.ts'
+import { isCode, namedIn, oldStyleReader, PART_LINKS, PARTS, takesImports } from './runtime-parts.ts'
+import type { Need, RuntimePart } from './runtime-parts.ts'
 import {
   COMPILER_RUNTIME_ID,
   HMR_RUNTIME_ID,
@@ -51,106 +53,23 @@ export interface GeaPluginOptions {
     outFile?: string
   }
   /**
-   * Parts of the runtime that a build carries only where a module the plugin
-   * compiles names what the part is for:
+   * No build needs this. Some parts of the store runtime are carried by a
+   * build only where the page uses them, and the plugin finds that out
+   * itself: it reads every module that goes into the build, the
+   * application's own and those of the dependencies bundled with it, for
+   * what each part is for. See `runtime-parts`.
    *
-   * - `observe`: `store.observe(path, handler)` on a compiled store.
-   * - `collections`: a `Map`, a `Set` or a `Date` in a store. One that a
-   *   module makes and uses up where it stands, as `new Date().toISOString()`
-   *   or a local that is only read, does not count.
-   * - `frozen`: an object in a store that is frozen or sealed, or that has a
-   *   key defined with `Object.defineProperty`.
-   * - `silent`: `store.silent(fn)`.
-   * - `methods`: a method that changes an array or searches it, called on
-   *   an array in a store: `push`, `pop`, `shift`, `unshift`, `splice`,
-   *   `sort`, `reverse`, `indexOf`, `lastIndexOf`, `includes`. A module that
-   *   imports a package has the build carry it as well, since the package
-   *   can call one on what it is given.
-   * - `keys`: `delete` of a key of an object in a store, and a question
-   *   about one key of it by itself: `Object.hasOwn`, `hasOwnProperty`,
-   *   `Object.getOwnPropertyDescriptor`. A module that imports a package
-   *   has the build carry it as well.
+   * A part that is named here is carried whatever the build names, and
+   * `'all'` carries every part and keeps what a build leaves out when no
+   * module of it uses it, such as the call of `onAfterRender()` where no
+   * component has one. It is kept for the configurations that have it.
    *
-   * Name a part here when the page needs it and only code the plugin does
-   * not compile says so: a dependency that hands the application a `Map`, a
-   * script loaded apart from the bundle that calls `observe`. A page that
-   * needs a part it does not have throws an error that names the part.
-   * `'all'` carries every part. It also keeps what a build leaves out when
-   * no module of the build uses it, such as the call of `onAfterRender()`
-   * where no component has one: name it when code that is built apart from
-   * the bundle uses the components or the stores of the bundle.
+   * @deprecated The plugin finds the parts a build uses by itself.
    */
   runtime?: RuntimePart[] | 'all'
 }
 
-export type RuntimePart = 'observe' | 'collections' | 'frozen' | 'silent' | 'methods' | 'keys'
-
-// What a module names when the page can need a part, and what the runtime
-// exports to have the part answer. A module that names a Map, a Set or a Date
-// is then read: see `keepsCollection`.
-const RUNTIME_PARTS: Record<RuntimePart, [named: RegExp, link: string]> = {
-  observe: [/\bobserve\b/, 'linkObserve'],
-  collections: [/\b(?:new|extends)\s+(?:Map|Set|Date)\b|\bMap\.groupBy\b|\bstructuredClone\b/, 'linkHeld'],
-  frozen: [/\b(?:freeze|seal|preventExtensions|definePropert(?:y|ies))\b/, 'linkClosed'],
-  silent: [/\bsilent\b/, 'linkSilent'],
-  methods: [
-    // One of the methods by name, or an import of a package other than the runtime.
-    /\b(?:push|pop|shift|unshift|splice|sort|reverse|indexOf|lastIndexOf|includes)\b|\b(?:from|import)\s*\(?\s*['"](?!@geajs\/core\b)[^./'"]/,
-    'linkMethods',
-  ],
-  keys: [
-    // The same: by name, or a package.
-    /\b(?:delete|deleteProperty|getOwnPropertyDescriptors?|hasOwn(?:Property)?|propertyIsEnumerable)\b|\b(?:from|import)\s*\(?\s*['"](?!@geajs\/core\b)[^./'"]/,
-    'linkKeys',
-  ],
-}
-
-// What the runtime asks the build: see `page` in the runtime. Each name
-// stands where the runtime does something that only a part of it needs, and
-// the answer is whether the build carries that part: whether what is left of
-// the modules of the build, in any of its chunks, has what `carried` finds.
-//
-// The runtime's own files are minified when the package is published, and a
-// build can lower their syntax, so a part is found by what both leave as it
-// is: the name of a property that is assigned, a text, a regular expression.
-// What an application wrote can match as well, and then the question stays
-// in the build, which is what every build had before.
-const BUILD_FLAGS: [name: string, carried: RegExp][] = [
-  // `watch`, the handlers an application passed to `observe`.
-  ['__GEA_OBSERVE__', /\.waits\s*=[^=]/],
-  // `held-objects`.
-  ['__GEA_HELD__', /\.reports\s*=[^=]/],
-  // `closed`.
-  ['__GEA_CLOSED__', /\.given\s*=[^=]/],
-  // `silent`.
-  ['__GEA_SILENT__', /\.hushed\s*=[^=]/],
-  // `array-methods`: what runs a method that changes an array.
-  ['__GEA_METHODS__', /\(sort\|reverse\)\$/],
-  // The `Store` class, and a store that tells of an array assigned to its own field.
-  ['__GEA_STORE_CLASS__', /\bsuper\(2\)/],
-  ['__GEA_ARRAY_STORES__', /\bsuper\(3\)/],
-  // `field-rows`.
-  ['__GEA_FIELD_ROWS__', /\.born\s*=[^=]/],
-  // `rowClickHandler`, and the attribute the compiler writes for it.
-  ['__GEA_ROW_CLICKS__', /data-gea-click/],
-  // `after-render`: a component has an `onAfterRender` of its own. A method
-  // or a function of that name that is not the empty hook of a base class,
-  // an assignment to the name, a key of that name, or the name as a string.
-  // A call (`x.onAfterRender()`) and a comparison of two hooks are neither.
-  [
-    '__GEA_AFTER_RENDER__',
-    /(?<![.\w$])onAfterRender\s*\((?!\s*\)\s*\{\s*\})|\bonAfterRender\s*(?:=(?!=)|:)|['"]onAfterRender['"]/,
-  ],
-  // `ssr`: the traps of a server that renders pages.
-  ['__GEA_SSR__', /\.rootTraps\s*=[^=]/],
-  // `slots`: the page has more of the store runtime than list stores.
-  ['__GEA_SLOTS__', /\.wrote\s*=[^=]/],
-  // Someone hears what a list store writes: the rest of the store runtime,
-  // or another list store. Answered below, by how many list stores there are.
-  ['__GEA_TOLD__', /\.wrote\s*=[^=]/],
-]
-// What each list store the compiler writes out has once: see `__reorder` in `transform-store`.
-const LIST_STORE = /type:\s*["'`]reorder["'`]/g
+export type { RuntimePart }
 
 interface RenderedChunks {
   [fileName: string]: {
@@ -166,12 +85,16 @@ const RUNTIME_OUTSIDE = /^@geajs\/core(?:\/|$)/
 // before anything else in the module runs. It stays on the first line: no
 // line moves.
 function runtimeLinks(parts: RuntimePart[]): string {
-  const names = parts.map((part) => RUNTIME_PARTS[part][1])
+  const names = parts.map((part) => PART_LINKS[part])
   return (
     `import { ${names.map((name) => `${name} as __gea_${name}`).join(', ')} } from ${JSON.stringify(COMPILER_RUNTIME_ID)};` +
     names.map((name) => `__gea_${name}();`).join('')
   )
 }
+// An import of a package other than the runtime. Where a page is served,
+// its dependencies are bundled apart from it and are not read: a module
+// that imports one has the page carry every part.
+const PACKAGE_IMPORT = /\b(?:from|import)\s*\(?\s*['"](?!@geajs\/core\b)[^./'"]/
 // The runtime's own files, where the plugin is run on them in this
 // repository: they name `observe` to define it.
 const CORE_SOURCE_DIR = resolve(pluginDir, '../../gea/src') + sep
@@ -192,6 +115,10 @@ export function geaPlugin(options: GeaPluginOptions = {}): Plugin {
   let buildFlags: Record<string, boolean> | false | undefined
   // A module of this build is a list store, or names what one registers with.
   let listStoreSeen = false
+  // A module of this build names a method that changes an array.
+  let arrayChangeSeen = false
+  // What the old-style modules name that a module of this build imports.
+  const imported = oldStyleReader()
   let resolvedConfig: ResolvedConfig | null = null
   const irModules = new Map<string, GeaIrModule>()
   const irComponents = new Map<string, GeaIrComponent>()
@@ -407,167 +334,187 @@ export function geaPlugin(options: GeaPluginOptions = {}): Plugin {
       const cleanId = id.split('?')[0]
       // A package that was compiled before it was published can have a list store.
       if (!listStoreSeen && /\blistStores\b/.test(code) && !CORE_MODULE.test(cleanId)) listStoreSeen = true
-      if (!cleanId.match(/\.(js|jsx|ts|tsx)$/) || cleanId.includes('node_modules')) return null
+      // The modules the plugin compiles: the application's own.
+      const compiled = /\.(js|jsx|ts|tsx)$/.test(cleanId) && !cleanId.includes('node_modules')
+      // Any other module of a build is a dependency that is bundled with the
+      // application, or a module script of its page. It is read for what it
+      // names. A page that is served has its dependencies bundled apart from
+      // it, where nothing is read: see `PACKAGE_IMPORT`.
+      if (!compiled && (isSSR || !isCode(id) || (isServeCommand && cleanId.includes('node_modules')))) return null
       // The parts of the runtime this module has the build carry.
       const asked = (part: RuntimePart): boolean =>
         options.runtime === 'all' ||
         !!options.runtime?.includes(part) ||
         // Code the compiler writes out for the embedded target calls `observe` itself.
         (part === 'observe' && !!irOptions?.enabled)
-      const parts: RuntimePart[] =
-        // Not a module that a bundler or another plugin made up, nor the runtime's own.
-        /^\s*(?:import|export)\b/m.test(code) && !id.startsWith('\0') && !cleanId.startsWith(CORE_SOURCE_DIR)
-          ? (Object.keys(RUNTIME_PARTS) as RuntimePart[]).filter(
-              (part) =>
-                asked(part) || (RUNTIME_PARTS[part][0].test(code) && (part !== 'collections' || keepsCollection(code))),
-            )
-          : []
-      let links = parts.length ? runtimeLinks(parts) : ''
-      const link = <T extends Transformed>(out: T): T | { code: string; map: null } => {
-        if (!links) return out
-        if (!out) return { code: links + code, map: null }
-        return { ...out, code: links + out.code }
-      }
-      let transformedCode = code
-      let changed = false
-      if (irOptions?.enabled) {
-        recordHostCapabilities(code)
-        staticModuleShapes.set(cleanId, collectStaticModuleShape(code))
-      }
-
-      // Register stores (must happen before pipeline for cross-file tracking)
-      if (code.includes('extends Store') || code.includes('new Store(')) {
-        storeModules.add(cleanId)
-        const storeClassName = extractStoreClassName(code)
-        if (storeClassName) {
-          const hasDefaultExport = /export\s+default\s+new\s+\w+/.test(code) || /export\s+default\s+\w+/.test(code)
-          storeRegistry.set(cleanId, { className: storeClassName, hasDefaultExport })
+      // Not a module that a bundler or another plugin made up, nor the runtime's own.
+      const takes =
+        !id.startsWith('\0') &&
+        !CORE_MODULE.test(cleanId) &&
+        !cleanId.startsWith(CORE_SOURCE_DIR) &&
+        takesImports(code, id)
+      let named: Need[] | Promise<Need[]> = []
+      if (takes) {
+        const own = namedIn(code, compiled)
+        if (isServeCommand) named = PACKAGE_IMPORT.test(code) ? [...PARTS, 'changes'] : own
+        else {
+          // An old-style module cannot be given an import: what it names is told here, where it is imported.
+          const more = isSSR ? [] : imported(typeof this?.resolve === 'function' ? this : {}, code, id)
+          named = more instanceof Promise ? more.then((names) => own.concat(names)) : own.concat(more)
         }
       }
-
-      if (/\bclass\s+Component\s+extends\s+Store\b/.test(code)) return null
-
-      if (!isSSR) {
-        const observeResult = transformDottedObserveCalls(transformedCode)
-        if (observeResult?.changed) {
-          transformedCode = observeResult.code
-          changed = true
+      const compile = (named: Need[]) => {
+        const parts = takes ? PARTS.filter((part) => asked(part) || named.includes(part)) : []
+        if (parts.includes('methods') && (asked('methods') || named.includes('changes'))) arrayChangeSeen = true
+        let links = parts.length ? runtimeLinks(parts) : ''
+        const link = <T extends Transformed>(out: T): T | { code: string; map: null } => {
+          if (!links) return out
+          if (!out) return { code: links + code, map: null }
+          return { ...out, code: links + out.code }
+        }
+        if (!compiled) return link(null)
+        let transformedCode = code
+        let changed = false
+        if (irOptions?.enabled) {
+          recordHostCapabilities(code)
+          staticModuleShapes.set(cleanId, collectStaticModuleShape(code))
         }
 
-        const storeResult = transformCompiledStoreModule(
-          transformedCode,
-          cleanId,
-          resolveImportPath,
-          !!irOptions?.enabled,
-        )
-        for (const storeIr of storeResult?.irs ?? (storeResult?.ir ? [storeResult.ir] : [])) {
-          recordStoreIr(cleanId, storeIr)
+        // Register stores (must happen before pipeline for cross-file tracking)
+        if (code.includes('extends Store') || code.includes('new Store(')) {
+          storeModules.add(cleanId)
+          const storeClassName = extractStoreClassName(code)
+          if (storeClassName) {
+            const hasDefaultExport = /export\s+default\s+new\s+\w+/.test(code) || /export\s+default\s+\w+/.test(code)
+            storeRegistry.set(cleanId, { className: storeClassName, hasDefaultExport })
+          }
         }
-        if (storeResult?.listStore) listStoreSeen = true
-        if (storeResult?.changed) {
-          // A store-only module is done. A MIXED module (maps' index.device.tsx
-          // declares its stores next to the component and the top-level
-          // `mount(...)` call) must continue through the root-mount and
-          // component passes on the store-transformed code, or the component
-          // loses its IR (no mounted renderer) and the mount stays dynamic.
-          const mixedModule = /\bextends\s+(Component|ReactiveComponent)\b|\bmount\s*\(/.test(storeResult.code)
-          if (!mixedModule) {
-            // A list store changes its array itself: its methods are no calls on a value of the stores.
-            if (storeResult.listStore) {
-              const rest = parts.filter((part) => part !== 'methods' || asked(part))
-              links = rest.length ? runtimeLinks(rest) : ''
+
+        if (/\bclass\s+Component\s+extends\s+Store\b/.test(code)) return null
+
+        if (!isSSR) {
+          const observeResult = transformDottedObserveCalls(transformedCode)
+          if (observeResult?.changed) {
+            transformedCode = observeResult.code
+            changed = true
+          }
+
+          const storeResult = transformCompiledStoreModule(
+            transformedCode,
+            cleanId,
+            resolveImportPath,
+            !!irOptions?.enabled,
+          )
+          for (const storeIr of storeResult?.irs ?? (storeResult?.ir ? [storeResult.ir] : [])) {
+            recordStoreIr(cleanId, storeIr)
+          }
+          if (storeResult?.listStore) listStoreSeen = true
+          if (storeResult?.changed) {
+            // A store-only module is done. A MIXED module (maps' index.device.tsx
+            // declares its stores next to the component and the top-level
+            // `mount(...)` call) must continue through the root-mount and
+            // component passes on the store-transformed code, or the component
+            // loses its IR (no mounted renderer) and the mount stays dynamic.
+            const mixedModule = /\bextends\s+(Component|ReactiveComponent)\b|\bmount\s*\(/.test(storeResult.code)
+            if (!mixedModule) {
+              // A list store changes its array itself: its methods are no calls on a value of the stores.
+              if (storeResult.listStore) {
+                const rest = parts.filter((part) => part !== 'methods' || asked(part))
+                links = rest.length ? runtimeLinks(rest) : ''
+              }
+              return link({ code: storeResult.code, map: null })
             }
-            return link({ code: storeResult.code, map: null })
+            transformedCode = storeResult.code
+            changed = true
           }
-          transformedCode = storeResult.code
-          changed = true
-        }
 
-        // Inlining removes the mounted instance that component HMR patches.
-        // Keep the component boundary in dev; retain this optimization for builds.
-        const rootMountResult = isServeCommand
-          ? null
-          : transformStaticRootMount(transformedCode, cleanId, resolveImportPath, !irOptions?.enabled)
-        if (rootMountResult?.changed) {
-          for (const file of rootMountResult.watchFiles ?? []) this.addWatchFile?.(file)
-          return link({ code: rootMountResult.code, map: null })
-        }
-      }
-
-      const result = transform({
-        sourceFile: cleanId,
-        code: transformedCode,
-        isServe: isServeCommand,
-        isSSR,
-        // IR build (GEA_IR_OUT / options.ir) == the embedded/native geatsc
-        // backend; lets emit paths pick embedded-specific forms (e.g. the
-        // keyed-list observer re-resolving the payload-less hub field).
-        embedded: !!irOptions?.enabled,
-        hmrImportSource: HMR_RUNTIME_ID,
-        isStoreModule,
-        isComponentModule,
-        isClassComponentModule,
-        isFunctionComponentModule,
-        resolveImportPath: (importer, source) => resolveImportPath(importer, source),
-        resolveClassModule: (importer, source) => {
-          const file = resolveImportPath(importer, source)
-          if (!file) return
-          this.addWatchFile?.(file)
-          try {
-            const text = readFileSync(file, 'utf8')
-            const cached = classModules.get(file)
-            if (cached?.source === text) return { file, ast: cached.ast }
-            const ast = parseModule(text)
-            classModules.set(file, { source: text, ast })
-            return { file, ast }
-          } catch {
-            // Virtual or non-JS bases cannot be statically inspected.
-            return
+          // Inlining removes the mounted instance that component HMR patches.
+          // Keep the component boundary in dev; retain this optimization for builds.
+          const rootMountResult = isServeCommand
+            ? null
+            : transformStaticRootMount(transformedCode, cleanId, resolveImportPath, !irOptions?.enabled)
+          if (rootMountResult?.changed) {
+            for (const file of rootMountResult.watchFiles ?? []) this.addWatchFile?.(file)
+            return link({ code: rootMountResult.code, map: null })
           }
-        },
-        listStoreField: (importer, source) => {
-          // As a store module is written out above: not at all on a server.
-          if (isSSR || !source.startsWith('.')) return
-          const file = resolveImportPath(importer, source)
-          if (!file) return
-          this.addWatchFile?.(file)
-          return listStoreFieldOf(file, resolveImportPath, !!irOptions?.enabled)
-        },
-        registerStoreModule: (fp) => storeModules.add(fp),
-        registerComponentModule: (fp) => componentModules.add(fp),
-      })
-      if (result) {
-        if (result.ir) recordComponentIr(cleanId, result.ir)
-        // A ReactiveComponent's compiled class must survive into the final
-        // bundle: parents mount it as `make_shared<Class>()`, so the geatsc
-        // C++ backend needs the class definition in the bundle text. Once the
-        // lean transform splices template() out, the class is dead JS to
-        // rollup (the IR renderer does the mounting; the `void <Child>;`
-        // keep-alives are provably pure) — without this it gets tree-shaken
-        // and the typed mount call references a class that no longer exists.
-        if (result.ir?.components.some((component) => component.reactiveState)) {
-          return link({ code: result.code, map: result.map ?? null, moduleSideEffects: 'no-treeshake' })
         }
-        return link(result)
-      }
 
-      // For non-component files (like router.ts) that import from component
-      // modules, inject HMR dep-accept so updates don't propagate further
-      // and cause circular dependency TDZ errors.
-      if (isServeCommand && !isSSR) {
-        const componentDeps = findComponentDeps(transformedCode, cleanId)
-        if (componentDeps.length > 0) {
-          const accepts = componentDeps.map((dep) => `  import.meta.hot.accept('${dep}', () => {});`).join('\n')
-          return link({
-            code: transformedCode + `\nif (import.meta.hot) {\n${accepts}\n}\n`,
-            map: null,
-          })
+        const result = transform({
+          sourceFile: cleanId,
+          code: transformedCode,
+          isServe: isServeCommand,
+          isSSR,
+          // IR build (GEA_IR_OUT / options.ir) == the embedded/native geatsc
+          // backend; lets emit paths pick embedded-specific forms (e.g. the
+          // keyed-list observer re-resolving the payload-less hub field).
+          embedded: !!irOptions?.enabled,
+          hmrImportSource: HMR_RUNTIME_ID,
+          isStoreModule,
+          isComponentModule,
+          isClassComponentModule,
+          isFunctionComponentModule,
+          resolveImportPath: (importer, source) => resolveImportPath(importer, source),
+          resolveClassModule: (importer, source) => {
+            const file = resolveImportPath(importer, source)
+            if (!file) return
+            this.addWatchFile?.(file)
+            try {
+              const text = readFileSync(file, 'utf8')
+              const cached = classModules.get(file)
+              if (cached?.source === text) return { file, ast: cached.ast }
+              const ast = parseModule(text)
+              classModules.set(file, { source: text, ast })
+              return { file, ast }
+            } catch {
+              // Virtual or non-JS bases cannot be statically inspected.
+              return
+            }
+          },
+          listStoreField: (importer, source) => {
+            // As a store module is written out above: not at all on a server.
+            if (isSSR || !source.startsWith('.')) return
+            const file = resolveImportPath(importer, source)
+            if (!file) return
+            this.addWatchFile?.(file)
+            return listStoreFieldOf(file, resolveImportPath, !!irOptions?.enabled)
+          },
+          registerStoreModule: (fp) => storeModules.add(fp),
+          registerComponentModule: (fp) => componentModules.add(fp),
+        })
+        if (result) {
+          if (result.ir) recordComponentIr(cleanId, result.ir)
+          // A ReactiveComponent's compiled class must survive into the final
+          // bundle: parents mount it as `make_shared<Class>()`, so the geatsc
+          // C++ backend needs the class definition in the bundle text. Once the
+          // lean transform splices template() out, the class is dead JS to
+          // rollup (the IR renderer does the mounting; the `void <Child>;`
+          // keep-alives are provably pure) — without this it gets tree-shaken
+          // and the typed mount call references a class that no longer exists.
+          if (result.ir?.components.some((component) => component.reactiveState)) {
+            return link({ code: result.code, map: result.map ?? null, moduleSideEffects: 'no-treeshake' })
+          }
+          return link(result)
         }
+
+        // For non-component files (like router.ts) that import from component
+        // modules, inject HMR dep-accept so updates don't propagate further
+        // and cause circular dependency TDZ errors.
+        if (isServeCommand && !isSSR) {
+          const componentDeps = findComponentDeps(transformedCode, cleanId)
+          if (componentDeps.length > 0) {
+            const accepts = componentDeps.map((dep) => `  import.meta.hot.accept('${dep}', () => {});`).join('\n')
+            return link({
+              code: transformedCode + `\nif (import.meta.hot) {\n${accepts}\n}\n`,
+              map: null,
+            })
+          }
+        }
+
+        if (changed) return link({ code: transformedCode, map: null })
+
+        return link(null)
       }
-
-      if (changed) return link({ code: transformedCode, map: null })
-
-      return link(null)
+      return named instanceof Promise ? named.then(compile) : compile(named)
     },
     renderStart() {
       buildFlags = undefined
@@ -603,6 +550,8 @@ export function geaPlugin(options: GeaPluginOptions = {}): Plugin {
               }
             }
             flags.__GEA_TOLD__ ||= listStores > 1
+            flags.__GEA_WRITES__ ||= listStoreSeen || listStores > 0
+            flags.__GEA_ARRAY_CHANGES__ = arrayChangeSeen
             buildFlags = known && flags
           }
           if (buildFlags) {

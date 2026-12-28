@@ -24,35 +24,6 @@ export default defineConfig({
 
 No options are needed. The plugin handles everything automatically.
 
-### Options
-
-| Option | Type | Description |
-| --- | --- | --- |
-| `runtime` | `('observe' \| 'collections' \| 'frozen' \| 'silent' \| 'methods' \| 'keys')[] \| 'all'` | Parts of the store runtime to keep in the build when no compiled module names them. See below. |
-
-Six parts of the store runtime are carried by a build only when the application uses them. The plugin adds a part for every module it compiles that names what the part is for, so an application that uses one in its own code needs no option.
-
-| Part | What it is for | Added for a module that contains |
-| --- | --- | --- |
-| `observe` | `store.observe(path, handler)` on a compiled store | the word `observe` |
-| `collections` | a `Map`, a `Set` or a `Date` in a store | `new Map`, `new Set`, `new Date`, a class that extends one of them, `Map.groupBy` or `structuredClone` |
-| `frozen` | an object in a store that is frozen or sealed, or that has a key defined with `Object.defineProperty` | `freeze`, `seal`, `preventExtensions`, `defineProperty` or `defineProperties` |
-| `silent` | `store.silent(fn)` | the word `silent` |
-| `methods` | a method that changes an array in a store or searches it: `push`, `pop`, `shift`, `unshift`, `splice`, `sort`, `reverse`, `indexOf`, `lastIndexOf`, `includes` | one of those names, or an import of a package |
-| `keys` | `delete` of a key of an object in a store, and `Object.hasOwn`, `hasOwnProperty` or `Object.getOwnPropertyDescriptor` asked of one | `delete`, `hasOwn`, `hasOwnProperty`, `getOwnPropertyDescriptor`, `propertyIsEnumerable` or `deleteProperty`, or an import of a package |
-
-Name a part in `runtime` when only code the plugin does not compile needs it: a script loaded apart from the bundle, the browser console, or a dependency in `node_modules` that calls `observe` on your store or hands the application a `Map`. `'all'` keeps every part.
-
-```ts
-export default defineConfig({
-  plugins: [geaPlugin({ runtime: ['observe', 'collections'] })]
-})
-```
-
-A page that needs a part its build left out throws an error that names the part and this option. Nothing is skipped silently.
-
-A store that extends `Store` from `@geajs/core` in a file the plugin does not compile always has every part.
-
 ## What It Does
 
 ### JSX to HTML String Compilation

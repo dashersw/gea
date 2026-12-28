@@ -20,13 +20,13 @@ import type { Disposer } from './disposer'
 import { GEA_KEEPS_NODES } from './internal-symbols'
 import { keptOf } from './kept'
 import { tell } from './slots'
-import { isObject } from './store-helpers'
+import { isArray, isObject } from './store-helpers'
 import { trackRead, untrack, withTracking } from './with-tracking'
 
 /** The nodes and texts a value shows as, in order. */
 function parts(value: unknown, into: Array<Node | string>): void {
   if (value == null || value === '' || value === true || value === false) return
-  if (Array.isArray(value)) for (const part of value) parts(part, into)
+  if (isArray(value)) for (const part of value) parts(part, into)
   // A fragment is emptied when it is inserted. Its children are what stands in the page.
   else if ((value as Node).nodeType === 11) for (const child of (value as Node).childNodes) into.push(child)
   else into.push(typeof (value as Node).nodeType === 'number' ? (value as Node) : String(value))
@@ -130,7 +130,7 @@ function rowNode(value: unknown): Node {
   if (value == null || value === false || value === true || value === '') return document.createComment('')
   const node = value as Node
   if (typeof node.nodeType === 'number' && node.nodeType !== 11) return node
-  if (!Array.isArray(value) && typeof node.nodeType !== 'number') return document.createTextNode(String(value))
+  if (!isArray(value) && typeof node.nodeType !== 'number') return document.createTextNode(String(value))
   // Several nodes: an element that takes no box of its own holds them.
   const next: Array<Node | string> = []
   parts(value, next)
@@ -182,7 +182,7 @@ export function rowContent(
 /** The value of an expression that holds an element: nothing where it gave a boolean. */
 function withoutBooleans<T>(value: T): T {
   if (value === true || value === false) return undefined as T
-  if (Array.isArray(value) && value.some((item) => item === true || item === false)) {
+  if (isArray(value) && value.some((item) => item === true || item === false)) {
     return value.map((item) => (item === true || item === false ? undefined : item)) as T
   }
   return value

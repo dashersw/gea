@@ -1,4 +1,4 @@
-import { owns, rawValue } from './store-helpers'
+import { owns, protoOf, rawValue } from './store-helpers'
 import { isTracking } from './with-tracking'
 
 type Match<T> = (row: T) => unknown
@@ -28,7 +28,7 @@ function filterInput<T>(list: T[]): T[] | undefined {
   // A binding depends on what the match reads of each row.
   if (isTracking()) return
   const rows = rawValue(list)
-  if (Object.getPrototypeOf(rows) === arrays && !owns(rows, 'filter') && !owns(rows, 'constructor')) return rows
+  if (protoOf(rows) === arrays && !owns(rows, 'filter') && !owns(rows, 'constructor')) return rows
 }
 
 /** The result is assigned immediately to a field that unwraps its rows. */

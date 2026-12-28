@@ -1,5 +1,14 @@
 # @geajs/core
 
+## 1.5.6
+
+### Patch Changes
+
+- **No page asks for a build option.** A build never throws `This page needs geaPlugin({ runtime: [...] })` any more. The Vite plugin finds the parts of the store runtime a build uses by reading the modules that go into it: the application's own and those of the dependencies bundled with it. A `Map`, a `Set`, a `Date` or a frozen object that reaches a store from outside the build, in a build without the part for it, is kept as it is, like any object that is not a plain one.
+- **A class field declared after its component or store was read** updates what read it. A class that extends one whose constructor renders used to throw in a build without the part for frozen objects.
+- **Size**: a build leaves out more of the store runtime its page does not use: the record of what a write was, the second update queue, and the code that tells of an array method as one change where no module names such a method. The examples without dependencies build up to 4% smaller than with 1.5.5 (todo: 21.5 kB minified and 7.3 kB brotli with its CSS, 1.5.5: 21.8 kB and 7.5 kB). An application whose dependencies name `observe`, `freeze` or `defineProperty` now carries those parts: the examples built on `@geajs/ui` are 1% to 6% larger than with 1.5.5. `gea-runtime.js` is unchanged at 23.2 kB.
+- Upgrade `@geajs/core` and `@geajs/vite-plugin` together to 1.5.6.
+
 ## 1.5.5
 
 ### Patch Changes

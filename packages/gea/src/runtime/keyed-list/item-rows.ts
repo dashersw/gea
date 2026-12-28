@@ -65,7 +65,7 @@ export function itemRows(
     (row) => row.disposer.dispose(),
     place,
   )
-  const show = (now: unknown): ItemRow[] => sync(isArray(now) ? raw(now) : [])
+  const show = (list: unknown): ItemRow[] => sync(isArray(list) ? raw(list) : [])
   show((root as Record<string, unknown> | null | undefined)?.[prop])
-  disposer.add(subscribe(root, [prop], after ? (now: unknown) => after(show(now)) : show))
+  disposer.add(subscribe(root, [prop], after ? (list: unknown) => after(show(list)) : show))
 }

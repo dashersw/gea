@@ -12,6 +12,9 @@ import { rootOf, storeSet } from './values'
 // like the keys of any object, read and written through the same traps as
 // the value of a plain object. See `values`.
 
+// See `page`: the compiler puts the answer in place of the name, so it is named where it is asked.
+declare const __GEA_OBSERVE__: unknown
+
 function noop(): void {}
 
 /**
@@ -19,7 +22,7 @@ function noop(): void {}
  * followed for its observers, until something observes it again.
  */
 export function leanGone(self: object): void {
-  keptOf(self)?.watch?.sleep()
+  if (typeof __GEA_OBSERVE__ === 'undefined' || !!__GEA_OBSERVE__) keptOf(self)?.watch?.sleep()
 }
 
 /**

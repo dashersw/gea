@@ -6,8 +6,8 @@ import { track } from './with-tracking'
 
 // What a value of the stores does when a key of it is deleted, and when one
 // key is asked about by itself: `Object.hasOwn`, `hasOwnProperty`, the
-// descriptor of a key. A build carries this part where a module does one of
-// the two: see the compiler's `runtime` option. Which keys an object has,
+// descriptor of a key. A build carries this part where a module of it, or
+// one of its dependencies, does one of the two. Which keys an object has,
 // and whether a key is `in` it, are answered without it.
 
 /** The values of the stores answer for a key that is deleted or described, from now on. */

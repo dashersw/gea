@@ -6,12 +6,12 @@ import { JSDOM } from 'jsdom'
 import { build, type Plugin } from 'vite'
 import { geaPlugin, type GeaPluginOptions } from '../../src/index.ts'
 
-// Some parts of the runtime are taken by a build only where a module the
-// plugin compiles names what the part is for: `store.observe(path, handler)`,
-// a Map, Set or Date in a store, an object in a store that is frozen,
+// Some parts of the runtime are taken by a build only where a module of the
+// build names what the part is for: `store.observe(path, handler)`, a Map,
+// Set or Date in a store, an object in a store that is frozen,
 // `store.silent(fn)`. An application that has none of them does not carry
-// the part, and a page that comes to need it all the same is told which
-// part is missing.
+// the part. Nothing tells the build which parts to carry: what is done to a
+// store from outside the build, as these tests do it, is what is left over.
 
 // The modules of each build are given from here: nothing is on disk.
 const DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '__runtime_parts__')
@@ -144,8 +144,9 @@ describe('store.observe() in a build', () => {
     const { counter } = run(t, code)
     counter.add()
     assert.equal(counter.count, 1)
-    // Whoever calls it all the same is told what to do.
-    assert.throws(() => counter.observe('count', () => {}), /runtime: \['observe'\]/)
+    // Nothing in the build calls it. Whoever calls it from outside is told so.
+    assert.throws(() => counter.observe('count', () => {}), /observe is not in this build/)
+    assert.equal(/needs geaPlugin|runtime: \[/.test(code), false, 'no page asks for an option')
   })
 
   it('is there for a module that names observe', async (t) => {
@@ -157,7 +158,7 @@ describe('store.observe() in a build', () => {
     assert.deepEqual(seen, [1])
   })
 
-  it('is there with the option, for code the plugin does not compile', async (t) => {
+  it('is there with the option, for a configuration that still names it', async (t) => {
     const code = await bundle(QUIET, { runtime: ['observe'] })
     assert.equal(carriesObserve(code), true)
     const { counter } = run(t, code)
@@ -183,9 +184,13 @@ describe('a Map, a Set or a Date of a store in a build', () => {
     stock.put({ size: 3 })
     show()
     assert.equal(text(), '3')
-    // One that comes all the same is not kept without being followed.
-    assert.throws(() => stock.put(new Map()), /runtime: \['collections'\]/)
-    assert.throws(() => stock.put({ inside: new Set() }) ?? stock.held.inside, /runtime: \['collections'\]/)
+    // One that comes from outside the build is kept as it is, like any object that is no plain one.
+    const map = new Map([['a', 1]])
+    stock.put(map)
+    assert.equal(stock.held, map)
+    const inside = new Set([1])
+    stock.put({ inside })
+    assert.equal(stock.held.inside, inside)
   })
 
   it('is left out for one that is used up where it is made', async (t) => {
@@ -210,7 +215,7 @@ describe('a Map, a Set or a Date of a store in a build', () => {
     assert.equal(text(), '2')
   })
 
-  it('is there with the option, for one that code the plugin does not compile makes', async (t) => {
+  it('is there with the option, for a configuration that still names it', async (t) => {
     const code = await bundle(page('', 'stock.held?.size'), { runtime: ['collections'] }, 'main.tsx')
     assert.equal(carriesHeld(code), true)
     const { stock, show, text } = run(t, code)
@@ -236,11 +241,14 @@ describe('a frozen object of a store in a build', () => {
     stock.held.inner.n = 2
     await settle()
     assert.equal(text(), '2')
-    // An object that comes closed, or is closed or defined through its value, is not handed out unfollowed.
-    assert.throws(() => Object.freeze(stock.held), /runtime: \['frozen'\]/)
-    assert.throws(() => Object.defineProperty(stock.held, 'x', { value: 1 }), /runtime: \['frozen'\]/)
-    stock.put(Object.freeze({ inner: { n: 1 } }))
-    assert.throws(() => stock.held, /runtime: \['frozen'\]/)
+    // Nothing in the build closes an object. Whoever does so from outside, through a value of the store, is told so.
+    assert.throws(() => Object.freeze(stock.held), /freeze is not in this build/)
+    assert.throws(() => Object.defineProperty(stock.held, 'x', { value: 1 }), /defineProperty is not in this build/)
+    // One that comes closed from outside the build is kept as it is.
+    const closed = Object.freeze({ inner: { n: 1 } })
+    stock.put(closed)
+    assert.equal(stock.held, closed)
+    assert.equal(stock.held.inner.n, 1)
   })
 
   it('is there for a module that closes an object', async (t) => {
@@ -284,8 +292,8 @@ describe('store.silent() in a build', () => {
     stock.put({ size: 1 })
     show()
     assert.equal(text(), '1')
-    // Whoever calls it all the same is told what to do, and nothing is written.
-    assert.throws(() => stock.silent(() => stock.put({ size: 2 })), /runtime: \['silent'\]/)
+    // Nothing in the build calls it. Whoever calls it from outside is told so, and nothing is written.
+    assert.throws(() => stock.silent(() => stock.put({ size: 2 })), /silent is not in this build/)
     await settle()
     assert.equal(text(), '1')
   })
@@ -310,7 +318,7 @@ describe('store.silent() in a build', () => {
     assert.equal(text(), '2')
   })
 
-  it('is there with the option, for code the plugin does not compile', async (t) => {
+  it('is there with the option, for a configuration that still names it', async (t) => {
     const code = await bundle(page('', 'stock.held?.size'), { runtime: ['silent'] }, 'main.tsx')
     assert.equal(carriesSilent(code), true)
     assert.equal(carriesObserve(code), false)

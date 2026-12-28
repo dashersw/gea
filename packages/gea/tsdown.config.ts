@@ -41,6 +41,9 @@ const everyPart = Object.fromEntries(
     'SSR',
     'SLOTS',
     'TOLD',
+    'WRITES',
+    'LATE',
+    'ARRAY_CHANGES',
   ].map((part) => [`__GEA_${part}__`, 'true']),
 )
 

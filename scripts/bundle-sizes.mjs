@@ -31,6 +31,7 @@
 //   DUMPMIN=<app>     print it minified
 //   BUNDLE=1          print the minified bundle of the first application, and nothing else
 //   BUNDLE=raw        the same, not minified
+//   PARTS=<a,b>       parts of the runtime the build is told to carry: the plugin's `runtime` option
 //
 // Nothing is written to disk: the applications are given to the bundler from
 // memory, and the bundles are measured where they are.
@@ -242,7 +243,7 @@ async function report(APPS, standalone) {
       publicDir: false,
       // As the builds of the core package set it: see `runtime/page.ts`.
       define: { __GEA_PAGE__: name === 'globals' ? 'true' : 'undefined' },
-      plugins: [inMemory, geaPlugin()],
+      plugins: [inMemory, geaPlugin(process.env.PARTS ? { runtime: process.env.PARTS.split(',') } : {})],
       // `BUILT=1`: the runtime as the package has it once it is built, and not its source files.
       resolve:
         standalone || process.env.BUILT ? {} : { conditions: ['source', 'import', 'module', 'browser', 'default'] },

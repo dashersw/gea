@@ -56,6 +56,9 @@ export function plain(v: unknown): boolean {
   return proto === Object.prototype || proto === null || isArray(v)
 }
 
+// See `page`: the compiler puts the answer in place of the name, so it is named where it is asked.
+declare const __GEA_HELD__: unknown
+
 /** Answered with true by the value a store hands out for a Map, Set or Date that takes no new property. */
 export const CLOSED: unique symbol = Symbol()
 
@@ -67,7 +70,12 @@ export const CLOSED: unique symbol = Symbol()
 export function behind<V>(v: V): V {
   // Nothing that is not such a value answers to that: no check of what `v` is comes first.
   const raw = v && ((v as Record<symbol, unknown>)[GEA_PROXY_RAW] as V | undefined)
-  return raw && (plain(raw) || (v as Record<symbol, unknown>)[CLOSED]) ? raw : v
+  return raw &&
+    (plain(raw) ||
+      // Only the part for a Map, a Set or a Date answers to that: see `held-objects`.
+      ((typeof __GEA_HELD__ === 'undefined' || !!__GEA_HELD__) && (v as Record<symbol, unknown>)[CLOSED]))
+    ? raw
+    : v
 }
 
 /**

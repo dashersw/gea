@@ -11,8 +11,8 @@ import { isObject } from './store-helpers'
 // other runs with the next write that tells anyone, and shows the page as
 // the store has it then.
 //
-// It is a part of the runtime that a build takes only where a module the
-// plugin compiles names `silent`, and the `Store` class brings it itself.
+// It is a part of the runtime that a build takes only where a module of
+// the build names `silent`, and the `Store` class brings it itself.
 
 // The stores that write without telling.
 let quiet: Kept[] = []

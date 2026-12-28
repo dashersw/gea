@@ -88,12 +88,14 @@ export const links: Links = {}
 export const listStores: ((w: Write, silent?: number) => void)[] = []
 
 /**
- * The page needs a part of the runtime that the build left out: no module
- * the plugin compiled named what the part is for. `part` is its name among
- * the `runtime` option of the plugin.
+ * `what` was called for, and the build left the part of the runtime for it
+ * out. A build carries a part where a module of it names what the part is
+ * for, the application's own or one of a dependency that is bundled with
+ * it. So no code of the build comes here: only what is done to a store from
+ * outside of it.
  */
-export function missing(part: string): never {
-  throw new Error(`[gea] This page needs geaPlugin({ runtime: ['${part}'] })`)
+export function missing(what: string): never {
+  throw new Error(`[gea] ${what} is not in this build`)
 }
 
 /**

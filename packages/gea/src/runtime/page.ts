@@ -42,6 +42,9 @@ export const PAGE = typeof __GEA_PAGE__ !== 'undefined'
 //   __GEA_SSR__           a server that renders pages: `ssr`
 //   __GEA_SLOTS__         more of the store runtime than list stores: `slots`
 //   __GEA_TOLD__          that, or more than one list store
+//   __GEA_WRITES__        a reader that is called at the write itself, with what was written: see `slots`
+//   __GEA_LATE__          a reader that runs once every other has: the hook of a list, `listSync`
+//   __GEA_ARRAY_CHANGES__ a module names a method that changes an array: see `array-methods`
 //
 // The compiler answers by what is left of the runtime in the build: see
 // `BUILD_FLAGS` in the plugin.

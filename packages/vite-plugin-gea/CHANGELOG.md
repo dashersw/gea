@@ -1,5 +1,16 @@
 # @geajs/vite-plugin
 
+## 1.5.6
+
+### Patch Changes
+
+- **The plugin finds the parts of the store runtime a build uses by itself.** It reads every module that goes into the build for what each part is for: the application's own modules and those of the dependencies bundled with it. A CommonJS dependency is read from the module that imports it. A dependency that hands the application a `Map`, freezes an object, or calls `observe` on a store has the build carry the part, with no option.
+- **The `runtime` option is deprecated.** No build needs it. It is still accepted, and a part named there is carried.
+- A module that imports a package no longer has the build carry the array-method and key parts for that alone: the modules of the package are read.
+- On the dev server the application's modules are read the same way. Dependencies are pre-bundled there, so a module that imports a package has the page carry every part.
+- Answer the build questions of `@geajs/core` 1.5.6, so that a build leaves out the code of the store runtime its page does not use.
+- Upgrade `@geajs/core` and `@geajs/vite-plugin` together to 1.5.6.
+
 ## 1.5.5
 
 ### Patch Changes

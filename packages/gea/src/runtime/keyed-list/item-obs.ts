@@ -22,6 +22,9 @@ import { handOut } from '../values'
 import { track } from '../with-tracking'
 import type { ItemObservable } from './types'
 
+// See `page`: the compiler puts the answer in place of the name, so it is named where it is asked.
+declare const __GEA_WRITES__: unknown
+
 class ItemObs<T> implements ItemObservable<T> {
   current: T
   // The object behind `current` when its readers were last told.
@@ -46,7 +49,15 @@ class ItemObs<T> implements ItemObservable<T> {
     if (was === old) return
     this._was = was
     this._out = undefined
-    if (this.all) tell(this as unknown as Kept, ALL, { obj: this, key: 'current', old, value: was })
+    if (this.all) {
+      tell(
+        this as unknown as Kept,
+        ALL,
+        typeof __GEA_WRITES__ === 'undefined' || !!__GEA_WRITES__
+          ? { obj: this, key: 'current', old, value: was }
+          : undefined!,
+      )
+    }
   }
 }
 
