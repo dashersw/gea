@@ -8,6 +8,14 @@ export default defineConfig({
   markdown: {
     config(md) {
       md.use(copyOrDownloadAsMarkdownButtons)
+      // Inline code is shown as written. Without this a JSX example such as
+      // `class={{ on: active }}` is read as a template expression: the page
+      // fails to build, or shows nothing where the braces were.
+      const inlineCode = md.renderer.rules.code_inline!
+      md.renderer.rules.code_inline = (tokens, idx, options, env, self) => {
+        tokens[idx].attrSet('v-pre', '')
+        return inlineCode(tokens, idx, options, env, self)
+      }
     },
   },
   title: 'Gea',
