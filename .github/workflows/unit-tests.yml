@@ -8,6 +8,7 @@ on:
       - 'package.json'
       - 'package-lock.json'
       - 'tsconfig*.json'
+      - '.github/workflows/unit-tests.yml'
   push:
     branches: [main]
   workflow_dispatch:
@@ -30,4 +31,5 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build
+      - run: npm run ts-type-check -w @geajs/core
       - run: npm test
