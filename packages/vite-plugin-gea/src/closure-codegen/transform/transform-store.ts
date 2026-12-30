@@ -52,6 +52,14 @@ function hasUnsafeStorePattern(ast: File, storeLocalName: string): boolean {
       unsafe = true
       return
     }
+    if (
+      (t.isMemberExpression(node, { computed: true }) || t.isOptionalMemberExpression(node, { computed: true })) &&
+      t.isStringLiteral(node.property) &&
+      (node.property.value === 'flushSync' || node.property.value === 'silent')
+    ) {
+      unsafe = true
+      return
+    }
 
     if (
       (t.isMemberExpression(node) || t.isOptionalMemberExpression(node)) &&
